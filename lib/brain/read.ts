@@ -595,6 +595,34 @@ export type EmailStats = {
   events: { label: string; count: number }[];
   outcomes: { label: string; count: number }[];
   replies: number;
+  // Full analytics (email tool parity). Present once migration 0020 is applied; 0 before that.
+  bounced: number;
+  hardBounced: number;
+  softBounced: number;
+  /** Delivered estimate = accepted − bounced (no provider delivery receipts exist). */
+  deliveredEstimated: number;
+  /** Distinct messages opened (qualified, not bounced). 0 when open tracking is off (e.g. Gmail SMTP). */
+  opened: number;
+  totalOpens: number;
+  complained: number;
+  unsubscribed: number;
+  /** Rejected send attempts grouped by provider error category. */
+  failureCategories: { label: string; count: number }[];
+};
+
+/** Per-mailbox deliverability for a project's sending mailboxes (migration 0020). */
+export type Deliverability = {
+  mailboxId: string;
+  emailAddress: string;
+  provider: string;
+  connectionState: string;
+  healthState: string;
+  policyState: string;
+  sent: number;
+  bounced: number;
+  failed: number;
+  activeHolds: number;
+  bounceRate: number;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -648,10 +676,49 @@ export async function loadEmailStats(campaignIds: string[]): Promise<Map<string,
         events: countsOf(row.events_by_kind),
         outcomes: countsOf(row.outcomes_by_kind),
         replies,
+        bounced: int(row.bounced),
+        hardBounced: int(row.hard_bounced),
+        softBounced: int(row.soft_bounced),
+        deliveredEstimated: Math.max(0, sent - int(row.bounced)),
+        opened: int(row.opened),
+        totalOpens: int(row.total_opens),
+        complained: int(row.complained),
+        unsubscribed: int(row.unsubscribed),
+        failureCategories: countsOf(row.failure_categories),
       });
     }
   } catch {
     // Optional extra detail: without it the page shows what the Brain recorded.
   }
   return result;
+}
+
+/** Per-mailbox deliverability for the given campaigns. Empty if migration 0020 is not applied. */
+export async function loadDeliverability(campaignIds: string[]): Promise<Deliverability[]> {
+  const ids = [...new Set(campaignIds.filter((id) => UUID.test(id)))];
+  if (!ids.length) return [];
+  try {
+    const { data, error } = await createAdminClient().rpc("revenueos_email_deliverability", { p_campaign_ids: ids });
+    if (error || !Array.isArray(data)) return [];
+    const int = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+    return (data as Record<string, unknown>[]).map((row) => {
+      const sent = int(row.sent);
+      const bounced = int(row.bounced);
+      return {
+        mailboxId: text(row.mailbox_id),
+        emailAddress: text(row.email_address),
+        provider: text(row.provider),
+        connectionState: label(text(row.connection_state).toLowerCase()),
+        healthState: label(text(row.health_state).toLowerCase()),
+        policyState: label(text(row.policy_state).toLowerCase()),
+        sent,
+        bounced,
+        failed: int(row.failed),
+        activeHolds: int(row.active_holds),
+        bounceRate: sent > 0 ? Math.round((bounced / sent) * 1000) / 10 : 0,
+      };
+    });
+  } catch {
+    return [];
+  }
 }

@@ -12,7 +12,7 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
-import { loadEmailPlans, loadEmailStats, type EmailStats } from "@/lib/brain/read";
+import { loadDeliverability, loadEmailPlans, loadEmailStats, type Deliverability, type EmailStats } from "@/lib/brain/read";
 import {
   EmptyTool,
   ExecutionEmpty,
@@ -108,10 +108,11 @@ export default async function EmailPage(props: ExecutionPageProps) {
   const report = buildEmailReport(rows);
   // What the email tool itself recorded after the Brain handed the campaign over (counts only),
   // and the campaign as the Brain handed it over (sequence, schedule, recipients).
-  const [stats, plans, imapAddedAt] = await Promise.all([
+  const [stats, plans, imapAddedAt, deliverability] = await Promise.all([
     loadEmailStats(report.campaigns.map((c) => c.campaignId)),
     loadEmailPlans(report.campaigns.map((c) => c.taskRowId)),
     loadImapAddedAt(project.id),
+    loadDeliverability(report.campaigns.map((c) => c.campaignId)),
   ]);
   const now = Date.now();
   const dashboard = query.run ? `${base}?run=${encodeURIComponent(query.run)}` : base;
@@ -226,6 +227,8 @@ export default async function EmailPage(props: ExecutionPageProps) {
           </section>
         );
       })}
+
+      {deliverability.length > 0 && <MailboxDeliverability rows={deliverability} />}
 
       {report.campaigns.some((c) => c.campaignId && !stats.has(c.campaignId)) && (
         <div className="flex items-start gap-3 rounded-xl border bg-muted/40 p-4 text-sm">
@@ -468,7 +471,13 @@ function Sending({
   repliesReadable: boolean;
 }) {
   const percentSent = progress.total ? Math.round((progress.sent / progress.total) * 100) : null;
-  const tracked = stats.events.length > 0 || stats.outcomes.length > 0;
+  const rate = (n: number, of: number) => (of > 0 ? Math.round((n / of) * 1000) / 10 : null);
+  // Opens and delivery receipts are off for direct SMTP (e.g. Gmail): show "not tracked", not a misleading 0.
+  const openTracked = stats.opened > 0 || stats.events.some((e) => /open/i.test(e.label));
+  // Activity the tiles below don't already cover (e.g. clicks).
+  const otherActivity = [...stats.events, ...stats.outcomes].filter(
+    (e) => !/open|bounc|complain|unsubscrib|repl/i.test(e.label)
+  );
   return (
     <div className="grid gap-3">
       <SectionTitle aside={stats.status ? `Email tool: ${stats.status.toLowerCase()}` : undefined}>
@@ -520,20 +529,125 @@ function Sending({
         />
       </div>
 
-      {tracked ? (
+      <SectionTitle>Deliverability</SectionTitle>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <StatTile
+          label="Delivered (est.)"
+          value={number.format(stats.deliveredEstimated)}
+          of={number.format(stats.sent)}
+          note="Sent minus bounced — the provider sends no delivery receipt, so this is an estimate"
+        />
+        <StatTile
+          label="Opened"
+          value={openTracked ? number.format(stats.opened) : "–"}
+          percent={openTracked ? rate(stats.opened, stats.deliveredEstimated) : null}
+          note={
+            openTracked
+              ? `${number.format(stats.totalOpens)} total opens`
+              : "Open tracking is off for this mailbox (direct SMTP)"
+          }
+        />
+        <StatTile
+          label="Bounced"
+          value={number.format(stats.bounced)}
+          percent={rate(stats.bounced, stats.sent)}
+          attention={stats.bounced > 0}
+          note={
+            stats.bounced > 0
+              ? `Hard ${number.format(stats.hardBounced)} · Soft ${number.format(stats.softBounced)}`
+              : "No bounces recorded"
+          }
+        />
+        <StatTile
+          label="Complaints / Unsubscribes"
+          value={`${number.format(stats.complained)} / ${number.format(stats.unsubscribed)}`}
+          attention={stats.complained > 0}
+          note="Spam complaints / unsubscribe requests"
+        />
+      </div>
+
+      {stats.failureCategories.length > 0 && (
+        <div className="grid gap-1.5">
+          <p className="text-sm font-medium">Why sends failed</p>
+          <ul className="flex flex-wrap gap-2">
+            {stats.failureCategories.map((f) => (
+              <li key={f.label} className="rounded-lg border px-3 py-2 text-sm">
+                <span className="font-semibold tabular-nums">{number.format(f.count)}</span>{" "}
+                <span className="text-muted-foreground">{f.label.toLowerCase()}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {otherActivity.length > 0 && (
         <ul className="flex flex-wrap gap-2">
-          {[...stats.events, ...stats.outcomes].map((entry) => (
+          {otherActivity.map((entry) => (
             <li key={entry.label} className="rounded-lg border px-3 py-2 text-sm">
               <span className="font-semibold tabular-nums">{number.format(entry.count)}</span>{" "}
               <span className="text-muted-foreground">{entry.label.toLowerCase()}</span>
             </li>
           ))}
         </ul>
-      ) : (
-        <p className="text-sm text-muted-foreground">
-          No opens, clicks or bounces have been recorded for this campaign.
-        </p>
       )}
     </div>
+  );
+}
+
+/** Per-mailbox deliverability for this project's sending mailboxes (email tool parity). */
+function MailboxDeliverability({ rows }: { rows: Deliverability[] }) {
+  return (
+    <section className="grid gap-3">
+      <SectionTitle>Sending mailboxes — deliverability</SectionTitle>
+      <div className="overflow-x-auto rounded-xl border">
+        <table className="w-full min-w-[640px] text-sm">
+          <thead>
+            <tr className="border-b bg-muted/40 text-left">
+              <th className="px-3 py-2 font-medium">Mailbox</th>
+              <th className="px-3 py-2 font-medium">Health</th>
+              <th className="px-3 py-2 text-right font-medium">Sent</th>
+              <th className="px-3 py-2 text-right font-medium">Bounced</th>
+              <th className="px-3 py-2 text-right font-medium">Failed</th>
+              <th className="px-3 py-2 text-right font-medium">Holds</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((m) => (
+              <tr key={m.mailboxId} className="border-b last:border-0">
+                <td className="px-3 py-2">
+                  <div className="font-medium break-all">{m.emailAddress}</div>
+                  <div className="text-xs text-muted-foreground">
+                    {m.provider} · {m.connectionState}
+                  </div>
+                </td>
+                <td className="px-3 py-2">
+                  <span
+                    className={cn(
+                      "rounded-full px-2 py-0.5 text-xs",
+                      /healthy/i.test(m.healthState)
+                        ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                        : /disconnect/i.test(m.connectionState)
+                          ? "bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                          : "bg-muted text-muted-foreground"
+                    )}
+                  >
+                    {m.healthState || "—"}
+                  </span>
+                </td>
+                <td className="px-3 py-2 text-right tabular-nums">{number.format(m.sent)}</td>
+                <td className={cn("px-3 py-2 text-right tabular-nums", m.bounced > 0 && "text-amber-700 dark:text-amber-400")}>
+                  {number.format(m.bounced)}
+                  {m.sent > 0 && <span className="text-xs text-muted-foreground"> ({m.bounceRate}%)</span>}
+                </td>
+                <td className="px-3 py-2 text-right tabular-nums">{number.format(m.failed)}</td>
+                <td className={cn("px-3 py-2 text-right tabular-nums", m.activeHolds > 0 && "text-red-600 dark:text-red-400")}>
+                  {number.format(m.activeHolds)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }
