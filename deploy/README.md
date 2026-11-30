@@ -4,7 +4,7 @@ Two containers from `docker-compose.yml`, built on the VPS:
 
 | Container | What it runs | Reachable from |
 |---|---|---|
-| `app` | the Next.js web app | `127.0.0.1:3000` only; the VPS's existing Caddy serves **https://revenueos.b2botix.ai** |
+| `app` | the Next.js web app | `127.0.0.1:3000` only; the VPS's existing Caddy serves **https://revenueos.forgegrowth.agency** |
 | `worker` | the Brain worker, `python run_for.py work` | nothing (outbound calls only) |
 
 Supabase, OpenAI, QuickICP/Prospeo, the email tool and Quickhowl stay where they are; both
@@ -18,8 +18,8 @@ containers only call out to them. Secrets live only on the VPS in `.env` (the ap
 ## First time
 
 ### 1. DNS
-At the DNS provider of `b2botix.ai`, add an **A record**: `revenueos` → the VPS's IP address.
-Check from any machine: `nslookup revenueos.b2botix.ai` shows the VPS IP.
+At the DNS provider of `forgegrowth.agency`, add an **A record**: `revenueos` → the VPS's IP address.
+Check from any machine: `nslookup revenueos.forgegrowth.agency` shows the VPS IP.
 
 ### 2. What the VPS already has
 ```bash
@@ -62,13 +62,13 @@ The first build takes a few minutes.
 ### 6. Caddy
 Add the block from `deploy/Caddyfile.snippet` to the existing Caddyfile and reload Caddy
 (`sudo systemctl reload caddy`, or restart the Caddy container). Caddy gets the HTTPS
-certificate by itself. Open **https://revenueos.b2botix.ai** and sign in.
+certificate by itself. Open **https://revenueos.forgegrowth.agency** and sign in.
 
 If Caddy runs **in Docker**: use `reverse_proxy 172.17.0.1:3000` in the block, add
 `APP_BIND=172.17.0.1:3000` to `.env`, and run step 5 again.
 
 **Supabase:** in the Supabase dashboard → Authentication → URL Configuration, set the
-**Site URL** to `https://revenueos.b2botix.ai` and add it to **Redirect URLs**, so sign-in and
+**Site URL** to `https://revenueos.forgegrowth.agency` and add it to **Redirect URLs**, so sign-in and
 password e-mails point to the live site.
 
 ### 6b. Instead of 6: the IP address only (no domain yet)

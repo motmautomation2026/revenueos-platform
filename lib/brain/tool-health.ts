@@ -6,7 +6,7 @@ import "server-only";
  * configured right". Any HTTP reply (even 401/404) means the host is reachable; only a network error or
  * timeout means it is down. The deeper creds/config check (check_system.py) is surfaced separately (2b).
  *
- * Hosts come from env so they can change without a code edit; the defaults are the current b2botix hosts.
+ * Hosts come from env so they can change without a code edit; the defaults are the current tool hosts.
  */
 export type ToolReach = {
   key: string;
@@ -19,9 +19,9 @@ export type ToolReach = {
 };
 
 const TOOLS = [
-  { key: "data", label: "Data (QuickICP / n8n)", url: process.env.QUICKICP_HEALTH_URL ?? "https://n8n.b2botix.ai" },
-  { key: "email", label: "Email (Outly)", url: process.env.EMAIL_TOOL_HEALTH_URL ?? "https://revenueosemial.b2botix.ai" },
-  { key: "calls", label: "Calls (Quickhowl)", url: process.env.QUICKHOWL_HEALTH_URL ?? "https://revenueoscall.b2botix.ai" },
+  { key: "data", label: "Data (QuickICP / n8n)", url: process.env.QUICKICP_HEALTH_URL ?? "https://n8n.forgegrowth.agency" },
+  { key: "email", label: "Email (Outly)", url: process.env.EMAIL_TOOL_HEALTH_URL ?? "https://revenueosemail.forgegrowth.agency" },
+  { key: "calls", label: "Calls (Quickhowl)", url: process.env.QUICKHOWL_HEALTH_URL ?? "https://revenueoscall.forgegrowth.agency" },
 ];
 
 const TIMEOUT_MS = 6000;

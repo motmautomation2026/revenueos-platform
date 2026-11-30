@@ -3,7 +3,7 @@ quickhowl.py
 ============
 
 AI voice calling (Quickhowl) for MOTM Revenue OS.
-Follows the v2 payload guide for https://revenueoscall.b2botix.ai (Nov 2026): Sarvam voices only, the
+Follows the v2 payload guide for https://revenueoscall.forgegrowth.agency (Nov 2026): Sarvam voices only, the
 per-contact script comes from {placeholders} in the agent, and there is no company_profile or Prime
 (sending either is refused with 422).
 
@@ -90,7 +90,7 @@ WRITES
 
 .ENV KEYS
 ---------
-    QUICKHOWL_URL                 https://revenueoscall.b2botix.ai/api/integrations/revenueos
+    QUICKHOWL_URL                 https://revenueoscall.forgegrowth.agency/api/integrations/revenueos
     QUICKHOWL_KEY                 the X-RevenueOS-Key for calling
     QUICKHOWL_CLIENT_REFERENCE    the client account, e.g. motm-tech
     QUICKHOWL_USER_EMAIL          the account login email (must stay the same per client)

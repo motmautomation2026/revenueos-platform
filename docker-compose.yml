@@ -1,7 +1,7 @@
 # RevenueOS on one VPS: the web app and the Brain worker.
 #
 # Start or update (from this folder on the VPS):   ./deploy/deploy.sh
-# The app listens on 127.0.0.1:3000 only; the VPS's existing Caddy serves revenueos.b2botix.ai
+# The app listens on 127.0.0.1:3000 only; the VPS's existing Caddy serves revenueos.forgegrowth.agency
 # and forwards to it (deploy/Caddyfile.snippet). Nothing else is opened to the internet.
 #
 # Secrets stay on the VPS, in the same files as on a laptop:
