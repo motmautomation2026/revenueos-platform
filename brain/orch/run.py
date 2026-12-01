@@ -21,6 +21,7 @@ from runner_quickicp_accounts import RealAccountsTools, run_quickicp_accounts
 from runner_quickicp_contacts import RealContactsTools, run_quickicp_contacts
 from runner_email import RealEmailTools, run_email
 from runner_calls import RealCallTools, run_calls
+from runner_whatsapp import RealWhatsAppTools, run_whatsapp
 from orch.common import find_run, month_of
 
 
@@ -38,6 +39,7 @@ TOOL_ROUTES = {
     ("QuickICP", "contacts"): "quickicp_contacts",   # people_loop, emails, phones -> save_people
     ("Email Agent", "emails"): "email",              # email_tool launch -> samples -> approve
     ("Quickhowl", "calls"): "calls",                 # quickhowl launch -> start -> results
+    ("WhatsApp Agent", "messages"): "whatsapp",      # whatsapp_tool launch -> samples -> approve -> start
 }
 # Wired runners: name -> (runner function, toolset factory). The selftest swaps the factory for fakes.
 WIRED_RUNNERS: dict = {
@@ -48,11 +50,13 @@ WIRED_RUNNERS: dict = {
     "email": (run_email, lambda ctx: RealEmailTools(run_understanding(ctx.run), ctx.task["work_order"])),
     "calls": (run_calls, lambda ctx: RealCallTools(
         ctx.run["run_key"], ctx.task["task_id"], run_understanding(ctx.run), ctx.task["work_order"])),
+    "whatsapp": (run_whatsapp, lambda ctx: RealWhatsAppTools(
+        ctx.run["run_key"], ctx.task["task_id"], run_understanding(ctx.run), ctx.task["work_order"])),
 }
 # Every real toolset gets the run's understanding (brain_customer_runs) and THIS task's work order:
 # a run never reads data/understanding.json or data/work_orders.json (they belong to the latest plan).
 # Decisions a tool task can wait for; the runner itself reads and acts on the answer.
-TOOL_DECISION_KINDS = {"goal_check", "goal_check_final", "paid_call_unknown", "email_approve", "call_start"}
+TOOL_DECISION_KINDS = {"goal_check", "goal_check_final", "paid_call_unknown", "email_approve", "call_start", "whatsapp_send"}
 
 
 def auto_resolve_overdue(run: dict, timeout_seconds) -> list[str]:

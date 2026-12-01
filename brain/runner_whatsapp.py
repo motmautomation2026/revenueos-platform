@@ -1,0 +1,280 @@
+"""
+runner_whatsapp.py
+==================
+
+Tool runner for the WhatsApp Agent 'messages' tasks. Called by orchestrator.py 'run'.
+Wraps whatsapp_tool.py (the RevenueOS WhatsApp tool integration API) with the brain's rules.
+
+FLOW (each step recorded in brain_tool_calls)
+----
+    0. account   FREE  a phone must be LINKED for this customer (platform WhatsApp tab -> scan QR). None ->
+                       STOPPED ("connect a phone, then retry"): a task_failed decision, the human links + retries.
+    1. contacts  FREE  the people T4 recorded for THIS run that have a phone number. CRM-handled leads are
+                       dropped (contacts_split). TEST_MODE: the phones are replaced by WHATSAPP_TEST_NUMBERS.
+    2. message   FREE  one short template message (LLM), with {name}/{company} the tool fills per recipient.
+    3. request   FREE  the /launch payload (auto_start false), made ONCE; the reference is reused on later runs.
+    4. launch    PAID  store a DRAFT (nobody messaged). Crash/failure -> resent (same reference -> duplicate).
+    5. samples   FREE  up to 3 of the template filled in with real contacts, shown in the approval decision.
+    6. decision  whatsapp_send: who gets the message + 3 samples. yes -> approve + start | no -> stopped.
+    7. approve   PAID  approve the DRAFT (resent on crash).
+    8. start     PAID  start sending (the tool refuses if the phone is not connected). Resent on crash.
+    9. status    FREE  the campaign status. completed/cancelled -> done; otherwise 'running' (slow pacing:
+                       ~50/day, so the next 'run' checks again — it never blocks).
+
+PLAN DATA
+---------
+    brain_customer_runs.understanding (runner_kit.run_understanding) + THIS task's work order.
+
+DEBUGGING
+---------
+    "STOPPED: no WhatsApp phone is linked"      -> connect one on the project's WhatsApp tab, then retry
+    "STOPPED: no phone number among ... people" -> none of T4's people has a phone
+    "STOPPED: TEST_MODE but WHATSAPP_TEST_NUMBERS is not set" -> add it to the Brain env (safety)
+    Every call: Supabase brain_tool_calls where idempotency_key like '<run_key>:T*:%' (tool 'whatsapp').
+"""
+
+import os
+
+from quickicp import TEST_MODE, ToolError
+from runner_kit import RunnerContext, RunnerResult, contacts_split
+from state_store import owned_rows_output
+
+SAMPLES_IN_DECISION = 3
+DONE_STATUSES = {"completed", "cancelled"}
+
+
+# ================= REAL TOOLS =================
+
+class RealWhatsAppTools:
+    """The real WhatsApp tool: Supabase people + the integration API (account, launch, samples, approve, start)."""
+
+    def __init__(self, run_key: str, task_id: str, understanding: dict, work_order: dict):
+        self.understanding, self.work_order = understanding, work_order
+
+    def people(self, customer: str, ids: list[int]) -> list[dict]:
+        """T4's people for THIS customer, each with its company joined, in the given order."""
+        from supabase_store import COMPANY_TABLE, PEOPLE_TABLE, db
+        people = (db.table(PEOPLE_TABLE).select("*").eq("customer", customer).in_("id", ids).execute().data)
+        company_ids = sorted({p["company_id"] for p in people if p.get("company_id")})
+        companies = ({c["id"]: c for c in db.table(COMPANY_TABLE).select("*").eq("customer", customer)
+                      .in_("id", company_ids).execute().data} if company_ids else {})
+        for person in people:
+            person["company"] = companies.get(person.get("company_id")) or {}
+        order = {person_id: i for i, person_id in enumerate(ids)}
+        return sorted(people, key=lambda p: order.get(p["id"], 10**9))
+
+    def account(self, customer: str) -> dict | None:
+        """The customer's WhatsApp account + devices, or None when the tool has no account for it (404)."""
+        import whatsapp_tool
+        try:
+            return whatsapp_tool.call_api("GET", "/account", params={"client_reference": customer})
+        except ToolError as error:
+            if "HTTP 404" in str(error):
+                return None
+            raise
+
+    def write_message(self) -> str:
+        import whatsapp_tool
+        return whatsapp_tool.write_message(self.understanding, self.work_order)
+
+    def build_request(self, customer: str, recipients: list[dict], message: str) -> dict:
+        import whatsapp_tool
+        return whatsapp_tool.build_request(customer, recipients, message)
+
+    def launch(self, request: dict) -> dict:
+        import whatsapp_tool
+        return whatsapp_tool.call_api("POST", "/launch", body=request)
+
+    def samples(self, reference: str, customer: str) -> list[dict]:
+        import whatsapp_tool
+        reply = whatsapp_tool.call_api("GET", f"/campaigns/{reference}/samples",
+                                       params={"client_reference": customer})
+        return (reply.get("samples") or [])[:SAMPLES_IN_DECISION]
+
+    def approve(self, reference: str, customer: str) -> dict:
+        import whatsapp_tool
+        return whatsapp_tool.call_api("POST", f"/campaigns/{reference}/approve", body={"client_reference": customer})
+
+    def start(self, reference: str, customer: str) -> dict:
+        import whatsapp_tool
+        return whatsapp_tool.call_api("POST", f"/campaigns/{reference}/start", body={"client_reference": customer})
+
+    def status(self, reference: str, customer: str) -> dict:
+        import whatsapp_tool
+        return whatsapp_tool.call_api("GET", f"/campaigns/{reference}", params={"client_reference": customer})
+
+    def test_numbers(self) -> list[str]:
+        import whatsapp_tool
+        return whatsapp_tool.test_numbers()
+
+
+# ================= FAKE TOOLS (selftest only: no network, no LLM) =================
+
+class FakeWhatsAppTools:
+    """Canned WhatsApp tool for the selftest. Counts calls; the status walks through `statuses`."""
+
+    def __init__(self, rows, connected=True, statuses=("running", "completed"),
+                 test_numbers=("919000000001", "919000000002"), crash_launch=None, crash_start=None):
+        self.rows, self.connected, self.statuses = rows, connected, list(statuses)
+        self.numbers = list(test_numbers)
+        self.crash_launch, self.crash_start = crash_launch, crash_start
+        self.calls = {"launch": 0, "samples": 0, "approve": 0, "start": 0, "status": 0}
+        self.last = None
+
+    def people(self, customer, ids):
+        order = {pid: i for i, pid in enumerate(ids)}
+        rows = [dict(r) for r in self.rows if r["customer"] == customer and r["id"] in ids]
+        return sorted(rows, key=lambda p: order.get(p["id"], 10**9))
+
+    def account(self, customer):
+        return {"exists": True, "connected": self.connected,
+                "devices": [{"id": 1, "name": "test", "phone": "918000000000",
+                             "status": "connected" if self.connected else "disconnected"}]}
+
+    def write_message(self):
+        return "Hi {name}, this is MOTM for {company}. Would a quick chat this week help?"
+
+    def build_request(self, customer, recipients, message, device=None):
+        return {"reference": f"MOTM-{customer.upper()}-WA-selftest", "client_reference": customer,
+                "auto_start": False, "message": {"template": message}, "recipients": recipients, "device": device}
+
+    def launch(self, request):
+        from runner_quickicp_accounts import SimulatedCrash
+        self.calls["launch"] += 1
+        if self.crash_launch == self.calls["launch"]:
+            raise SimulatedCrash("crash during the WhatsApp launch")
+        self.last = request
+        return {"campaign_id": 1, "reference": request["reference"], "status": "draft",
+                "recipients_created": len(request["recipients"]), "duplicate": self.calls["launch"] > 1}
+
+    def samples(self, reference, customer):
+        self.calls["samples"] += 1
+        return [{"phone": r["phone"], "contact_name": r.get("name"),
+                 "text": f"Hi {r.get('name')}, this is MOTM for {r.get('company')}. Would a quick chat this week help?"}
+                for r in (self.last or {}).get("recipients", [])[:SAMPLES_IN_DECISION]]
+
+    def approve(self, reference, customer):
+        self.calls["approve"] += 1
+        return {"reference": reference, "status": "draft", "approved": True}
+
+    def start(self, reference, customer):
+        from runner_quickicp_accounts import SimulatedCrash
+        self.calls["start"] += 1
+        if self.crash_start == self.calls["start"]:
+            raise SimulatedCrash("crash during the WhatsApp start")
+        return {"reference": reference, "status": "running"}
+
+    def status(self, reference, customer):
+        self.calls["status"] += 1
+        status = self.statuses[min(self.calls["status"] - 1, len(self.statuses) - 1)]
+        return {"reference": reference, "status": status,
+                "messages": {"sent": len((self.last or {}).get("recipients", [])) if status == "completed" else 0},
+                "replied": 0}
+
+    def test_numbers(self):
+        return list(self.numbers)
+
+
+# ================= THE RUNNER =================
+
+def _pick(ctx: RunnerContext, tools, customer: str) -> dict:
+    """Recipients for this run (phone required, CRM-handled dropped, TEST_MODE -> our test numbers)."""
+    import whatsapp_tool
+    kept, crm_skipped = contacts_split(ctx)
+    if not kept and crm_skipped:
+        raise ToolError(f"STOPPED: all {len(crm_skipped)} contact(s) are already being worked in the CRM; "
+                        "nothing to message on WhatsApp.")
+    people = tools.people(customer, kept)
+    with_phone = [p for p in people if (p.get("phone_number") or "").strip()]
+    skipped = [{"person_id": p["id"], "name": p.get("full_name")} for p in people
+               if not (p.get("phone_number") or "").strip()]
+    if not with_phone:
+        raise ToolError(f"STOPPED: no phone number among the {len(people)} contact(s) for WhatsApp.")
+    recipients = [whatsapp_tool.to_recipient(p) for p in with_phone]
+    person_ids = [p["id"] for p in with_phone]
+    if TEST_MODE:
+        numbers = tools.test_numbers()
+        if not numbers:
+            raise ToolError("STOPPED: TEST_MODE but WHATSAPP_TEST_NUMBERS is not set; refusing to message real "
+                            "numbers in a test. Add WHATSAPP_TEST_NUMBERS to the Brain env.")
+        recipients = [{**r, "phone": numbers[i % len(numbers)]} for i, r in enumerate(recipients[:len(numbers)])]
+        person_ids = person_ids[:len(recipients)]
+    return {"recipients": recipients, "person_ids": person_ids, "skipped": skipped, "crm_skipped": crm_skipped}
+
+
+def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
+    """One call of the WhatsApp runner. Returns done / waiting / stopped / failed / running (or dry)."""
+    task, customer = ctx.task, ctx.run["customer"]
+
+    # 0. a phone must be linked (platform WhatsApp tab). None -> fail so the human connects one, then retries.
+    account = tools.account(customer)
+    if not account or not account.get("connected"):
+        raise ToolError("STOPPED: no WhatsApp phone is linked for this customer. Connect one on the project's "
+                        "WhatsApp tab (scan the QR), then answer retry.")
+    # Send from the CONNECTED device (the account may hold several; the tool rejects an ambiguous launch).
+    device = next((d.get("id") for d in (account.get("devices") or []) if d.get("status") == "connected"), None)
+
+    # 1. recipients (FREE)
+    picked = ctx.free_call("contacts", lambda: _pick(ctx, tools, customer), tool="supabase")
+
+    # 2. message (FREE, LLM) + 3. request (FREE), both made once and reused on later runs
+    message = ctx.free_call("message", tools.write_message, tool="whatsapp")
+    request = ctx.free_call("request", lambda: tools.build_request(customer, picked["recipients"], message, device),
+                            tool="whatsapp")
+    reference = request["reference"]
+
+    if ctx.dry:
+        lines = [f"Recipients:   {len(request['recipients'])}"
+                 + (" (TEST MODE: WHATSAPP_TEST_NUMBERS only)" if TEST_MODE else ""),
+                 f"Skipped:      {len(picked['skipped'])} with no phone number",
+                 f"Left out:     {len(picked['crm_skipped'])} already being worked in the CRM",
+                 f"Message:      {message}",
+                 "Would do:     store a DRAFT, then ask you before sending"]
+        return RunnerResult("dry", output={"recipients": len(request["recipients"]), "message": message, "lines": lines})
+
+    # 4. launch a DRAFT (PAID; the tool de-duplicates by our reference)
+    ctx.resendable_call("launch", f"{reference}:launch", lambda: tools.launch(request),
+                        {"reference": reference, "auto_start": False}, tool="whatsapp")
+
+    # 5./6. a human approves before anything is sent
+    started = [r for r in ctx.steps("start") if r["status"] == "done"]
+    if not started:
+        decisions = ctx.decisions("whatsapp_send")
+        decision = decisions[-1] if decisions else None
+        if decision and decision["status"] == "answered" and decision["answer"] == "no":
+            return RunnerResult.stopped(f"WhatsApp not sent (decision #{decision['id']}): {decision['reason']}. "
+                                        "The campaign stays a draft; nobody is messaged.")
+        if not (decision and decision["status"] == "answered" and decision["answer"] == "yes"):
+            samples = ctx.free_call("samples", lambda: tools.samples(reference, customer),
+                                    seq=ctx.next_seq("samples"), tool="whatsapp")
+            return RunnerResult.waiting("whatsapp_send", {
+                "text": f"{task['task_id']}: SEND WhatsApp to {len(request['recipients'])} contact(s)"
+                        + (" (TEST MODE: only WHATSAPP_TEST_NUMBERS)" if TEST_MODE else "")
+                        + "? Messages go out paced, from the linked phone. yes = send, no = stop (nobody is messaged).",
+                "reference": reference,
+                "message": message,
+                "samples": [{"name": s.get("contact_name"), "phone": s.get("phone"), "text": s.get("text")}
+                            for s in samples]})
+        # 7. approve + 8. start (PAID; resent on crash)
+        ctx.resendable_call("approve", f"{reference}:approve", lambda: tools.approve(reference, customer),
+                            {"reference": reference}, tool="whatsapp")
+        ctx.resendable_call("start", f"{reference}:start", lambda: tools.start(reference, customer),
+                            {"reference": reference}, tool="whatsapp")
+
+    # 9. status (FREE). Slow pacing: finished -> done, otherwise 'running' (the next 'run' checks again).
+    status = ctx.free_call("status", lambda: tools.status(reference, customer),
+                           seq=ctx.next_seq("status"), tool="whatsapp")
+    state = (status.get("status") or "").lower()
+    sent = (status.get("messages") or {}).get("sent", 0) or 0
+    target = len(request["recipients"])
+    if state not in DONE_STATUSES:
+        return RunnerResult.running(f"WhatsApp campaign {reference}: {sent}/{target} sent so far ({state or 'sending'}); "
+                                    "run again later.")
+
+    output = owned_rows_output(ctx.run, people_ids=picked["person_ids"], achieved=sent, target=target,
+                               reference=reference, message=message, replied=status.get("replied", 0),
+                               skipped_no_phone=picked["skipped"], skipped_crm_handled=picked["crm_skipped"],
+                               test_mode=TEST_MODE)
+    note = (f"WhatsApp campaign {reference} {state}: {sent} of {target} message(s) sent"
+            + (" (TEST MODE: WHATSAPP_TEST_NUMBERS)" if TEST_MODE else ""))
+    return RunnerResult.done(sent, target, output, note)

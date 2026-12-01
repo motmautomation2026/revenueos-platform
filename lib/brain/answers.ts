@@ -10,6 +10,7 @@ export const ALLOWED_ANSWERS: Record<string, readonly string[]> = {
   // feedback = a note the email tool rewrites the samples with (brain/runner_email.py, feedback rounds)
   email_approve: ["yes", "no", "feedback"],
   call_start: ["yes", "no"],
+  whatsapp_send: ["yes", "no"],
   paid_call_unknown: ["rerun", "skip", "stop"],
   task_failed: ["retry", "skip", "stop"],
   human_task: ["done", "skip", "stop"],
@@ -76,6 +77,7 @@ const OPTIONS: Record<string, Omit<AnswerOption, "answer">> = {
 const APPROVAL_CONFIRM: Record<string, string> = {
   email_approve: "The Brain will start sending this campaign the next time it runs.",
   call_start: "The Brain will start calling these contacts the next time it runs.",
+  whatsapp_send: "The Brain will start sending these WhatsApp messages the next time it runs.",
   plan_approval: "The Brain will treat this month plan as approved.",
 };
 
@@ -93,6 +95,9 @@ export function decisionIntro(kind: string): string {
     return "Nothing is sent until you approve. Read the sample emails below; ask for changes to have them rewritten.";
   }
   if (kind === "call_start") return "No call is made until you approve. Check who will be called first.";
+  if (kind === "whatsapp_send") {
+    return "Nothing is sent until you approve. Read the sample messages below and check who will be messaged.";
+  }
   if (kind === "paid_call_unknown") {
     return "The Brain was interrupted during a paid call and cannot tell whether it went through.";
   }
@@ -121,7 +126,11 @@ export function answerHelp(kind: string, answer: string): string {
     case "more":
       return "Search again for more. This uses more paid credits.";
     case "yes":
-      return kind === "email_approve" ? "Start sending." : kind === "call_start" ? "Start calling." : "Approve.";
+      return kind === "email_approve" || kind === "whatsapp_send"
+        ? "Start sending."
+        : kind === "call_start"
+          ? "Start calling."
+          : "Approve.";
     case "no":
       return "Do not go ahead. Nothing is sent or called.";
     case "feedback":

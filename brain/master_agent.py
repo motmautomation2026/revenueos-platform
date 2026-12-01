@@ -733,6 +733,7 @@ CHANNEL_AGENTS = {
     "email": {"Email Agent"},
     "linkedin": {"LinkedIn Agent"},
     "call": {"Quickhowl", "Human Tele Calling"},
+    "whatsapp": {"WhatsApp Agent"},
 }
 
 
@@ -831,7 +832,7 @@ def validate_plan(state: MasterState) -> dict:
             errors.append(f"{task.task_id} target '{task.target}' mentions a week or day deadline. "
                           "Use only periods from the document.")
 
-        if "outreach" in task.task_types and task.agent in ("Quickhowl", "Human Tele Calling", "Email Agent"):
+        if "outreach" in task.task_types and task.agent in ("Quickhowl", "Human Tele Calling", "Email Agent", "WhatsApp Agent"):
             if not depends_on(task, lambda t: t.agent == "QuickICP" and t.output_type == "contacts",
                               tasks_by_id, set()):
                 errors.append(f"{task.task_id} contacts prospects but no earlier QuickICP task outputs 'contacts'.")
@@ -899,7 +900,7 @@ def create_work_orders(state: MasterState) -> dict:
         "- The task has a fixed agent and output_type. Write instructions that produce exactly that output "
         "type's fields from the catalogue, and nothing else. Never change, add or remove output fields.\n"
         "- Follow what the agent does and does NOT do in the catalogue.\n"
-        "- Never mention WhatsApp, PSEO or other channels that are not listed in the agent catalogue.\n"
+        "- Never mention PSEO or other channels that are not listed in the agent catalogue.\n"
         "- CAM tasks escalate to MOTM leadership; all other agents escalate to CAM.\n"
         "- Keep the revenue goal in mind: instructions should protect lead quality and speed of follow-up.\n"
         "- Use only facts from the source document. Never invent names, numbers or claims.\n"
@@ -1066,7 +1067,7 @@ def main(document_path: str = "data/extracted.txt") -> None:
             "ai_calling_enabled": True,
             "calling_split": "Quickhowl makes first-touch calls to the full database; "
                              "Human Tele Calling handles interested, callback and technical conversations",
-            "whatsapp_enabled": False,
+            "whatsapp_enabled": True,
             "pseo_enabled": False,
         },
     }, config)

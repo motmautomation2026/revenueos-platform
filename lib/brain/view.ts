@@ -240,6 +240,7 @@ const DECISION_TITLES: Record<string, string> = {
   plan_approval: "Approve the month plan",
   email_approve: "Approve the sample emails",
   call_start: "Approve calling",
+  whatsapp_send: "Approve WhatsApp messages",
   goal_check: "Target not reached: decide what to do",
   paid_call_unknown: "A paid call may or may not have gone through",
   task_failed: "A task failed: decide what to do",
