@@ -472,7 +472,9 @@ function Sending({
 }) {
   const percentSent = progress.total ? Math.round((progress.sent / progress.total) * 100) : null;
   const rate = (n: number, of: number) => (of > 0 ? Math.round((n / of) * 1000) / 10 : null);
-  // Opens and delivery receipts are off for direct SMTP (e.g. Gmail): show "not tracked", not a misleading 0.
+  // We can't read the mailbox's open-tracking flag from here, so we never assert it is "off": we only
+  // know whether any open has been recorded. No opens yet (tracking off, OR on but nobody has opened,
+  // OR direct SMTP) all show "–" with a neutral note, not a misleading 0 and not a false "off" claim.
   const openTracked = stats.opened > 0 || stats.events.some((e) => /open/i.test(e.label));
   // Activity the tiles below don't already cover (e.g. clicks).
   const otherActivity = [...stats.events, ...stats.outcomes].filter(
@@ -544,7 +546,7 @@ function Sending({
           note={
             openTracked
               ? `${number.format(stats.totalOpens)} total opens`
-              : "Open tracking is off for this mailbox (direct SMTP)"
+              : "No opens recorded yet — opens show once a recipient opens an image-loaded email"
           }
         />
         <StatTile
