@@ -77,9 +77,9 @@ class RealWhatsAppTools:
         import whatsapp_tool
         return whatsapp_tool.write_message(self.understanding, self.work_order)
 
-    def build_request(self, customer: str, recipients: list[dict], message: str) -> dict:
+    def build_request(self, customer: str, recipients: list[dict], message: str, device=None) -> dict:
         import whatsapp_tool
-        return whatsapp_tool.build_request(customer, recipients, message)
+        return whatsapp_tool.build_request(customer, recipients, message, device)
 
     def launch(self, request: dict) -> dict:
         import whatsapp_tool
