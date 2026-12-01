@@ -157,7 +157,8 @@ export function WhatsAppLinkCard({
                 Connect a phone
               </button>
               <p className="text-xs text-muted-foreground">
-                Scanning links the phone that sends messages — the one-time step WhatsApp needs.
+                Scanning links the phone that sends messages — the one-time step WhatsApp needs. Once it&apos;s
+                connected, a <span className="font-medium">Send a test message</span> box appears here so you can check it.
               </p>
             </div>
           ) : null}
@@ -187,6 +188,10 @@ export function WhatsAppLinkCard({
                 </ol>
                 <p className="flex items-center gap-2 text-muted-foreground">
                   <Loader2 className="size-3.5 animate-spin" aria-hidden /> Waiting for the scan…
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Once the phone connects, a <span className="font-medium">Send a test message</span> box appears below so
+                  you can send yourself a sample message to check it.
                 </p>
                 <button type="button" onClick={cancel} className={cn(buttonClass, "w-fit")}>
                   Cancel
