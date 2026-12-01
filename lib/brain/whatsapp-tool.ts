@@ -1,0 +1,78 @@
+import "server-only";
+
+// Live, server-side calls to the WhatsApp tool's RevenueOS integration API. The key never reaches the
+// browser: the page and the whatsapp server actions call these; the client only ever talks to our own
+// actions. Base + key come from env so they can change without a code edit.
+
+function base(): string {
+  return (process.env.WHATSAPP_TOOL_URL ?? "https://revenueoswhatsapp.forgegrowth.agency").replace(/\/+$/, "");
+}
+
+function key(): string {
+  return process.env.WHATSAPP_TOOL_KEY ?? "";
+}
+
+type WaResult<T> = { ok: boolean; status: number; data: T };
+
+async function waFetch<T = Record<string, unknown>>(path: string, init?: RequestInit): Promise<WaResult<T>> {
+  if (!key()) return { ok: false, status: 503, data: { error: "WhatsApp tool key not configured" } as T };
+  try {
+    const res = await fetch(`${base()}/api/v1/integrations/revenueos${path}`, {
+      ...init,
+      headers: { "X-RevenueOS-Key": key(), "Content-Type": "application/json", ...(init?.headers ?? {}) },
+      cache: "no-store",
+    });
+    const data = (await res.json().catch(() => ({}))) as T;
+    return { ok: res.ok, status: res.status, data };
+  } catch {
+    return { ok: false, status: 0, data: { error: "WhatsApp tool unreachable" } as T };
+  }
+}
+
+export type WaDeviceLite = { id: number; name: string; phone: string | null; status: string };
+
+export type WaAccount = {
+  /** The tool has an account for this project (created with the project's own credentials). */
+  exists: boolean;
+  /** null when the tool is unreachable or not configured — i.e. we genuinely don't know. */
+  known: boolean;
+  email: string | null;
+  devices: WaDeviceLite[];
+  connected: boolean;
+};
+
+/** Live account + device status for the acknowledgement card. Never throws. */
+export async function waAccount(clientRef: string): Promise<WaAccount> {
+  const r = await waFetch<{ exists?: boolean; email?: string | null; devices?: WaDeviceLite[]; connected?: boolean }>(
+    `/account?client_reference=${encodeURIComponent(clientRef)}`
+  );
+  if (r.status === 404) return { exists: false, known: true, email: null, devices: [], connected: false };
+  if (!r.ok) return { exists: false, known: false, email: null, devices: [], connected: false };
+  return {
+    exists: Boolean(r.data.exists),
+    known: true,
+    email: r.data.email ?? null,
+    devices: r.data.devices ?? [],
+    connected: Boolean(r.data.connected),
+  };
+}
+
+export type WaDeviceState = { deviceId: number | null; status: string; qr: string | null; phone: string | null };
+
+/** Start linking a new phone; returns the device id to poll. */
+export async function waConnectDevice(clientRef: string): Promise<WaDeviceState> {
+  const r = await waFetch<{ device_id?: number; status?: string }>(`/devices`, {
+    method: "POST",
+    body: JSON.stringify({ client_reference: clientRef }),
+  });
+  return { deviceId: r.ok ? r.data.device_id ?? null : null, status: r.ok ? r.data.status ?? "connecting" : "error", qr: null, phone: null };
+}
+
+/** One device's live status + QR (a data URL). */
+export async function waDeviceState(clientRef: string, deviceId: number): Promise<WaDeviceState> {
+  const r = await waFetch<{ device_id?: number; status?: string; qr?: string | null; phone?: string | null }>(
+    `/devices/${deviceId}?client_reference=${encodeURIComponent(clientRef)}`
+  );
+  if (!r.ok) return { deviceId, status: "error", qr: null, phone: null };
+  return { deviceId: r.data.device_id ?? deviceId, status: r.data.status ?? "connecting", qr: r.data.qr ?? null, phone: r.data.phone ?? null };
+}

@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
-import { ExternalLink, MessageCircle, QrCode } from "lucide-react";
 import { requireProject } from "@/lib/auth";
 import { loadWhatsApp, type WhatsAppView } from "@/lib/brain/whatsapp";
+import { waAccount } from "@/lib/brain/whatsapp-tool";
 import { EmptyTool, SectionTitle, StatTile, dateTime, number } from "@/components/brain/parts";
 import { cn } from "@/lib/utils";
+import { WhatsAppLinkCard } from "./link-card";
 
 export const metadata: Metadata = { title: "WhatsApp" };
 
@@ -13,6 +14,9 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
   const { id } = await params;
   const { project } = await requireProject(id);
   const wa = await loadWhatsApp(project.id);
+  const account = wa.clientReference
+    ? await waAccount(wa.clientReference)
+    : { exists: false, known: false, email: null, connected: false, devices: [] };
 
   const intro = (
     <p className="max-w-3xl text-sm text-muted-foreground">
@@ -36,7 +40,7 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
     <div className="grid gap-6">
       {header}
 
-      <AccountCard wa={wa} />
+      <WhatsAppLinkCard projectId={project.id} account={account} toolUrl={TOOL_URL} />
 
       {nothingYet ? (
         <EmptyTool>
@@ -97,54 +101,6 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
 
 function rate(n: number, of: number): number | null {
   return of > 0 ? Math.round((n / of) * 1000) / 10 : null;
-}
-
-function AccountCard({ wa }: { wa: WhatsAppView }) {
-  const connected = wa.connected;
-  const anyDevice = wa.devices.length > 0;
-  const connectedPhones = wa.devices
-    .filter((d) => (d.status ?? "").toLowerCase() === "connected")
-    .map((d) => d.phone || d.name)
-    .filter(Boolean);
-
-  return (
-    <div
-      className={cn(
-        "grid gap-3 rounded-xl border p-4",
-        connected ? "border-emerald-500/40 bg-emerald-500/5" : "border-amber-500/50 bg-amber-500/5"
-      )}
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <MessageCircle className="size-4 text-muted-foreground" aria-hidden />
-        <span className="font-semibold">WhatsApp account</span>
-        <span className={cn("ml-auto text-sm font-medium", connected ? "text-emerald-700" : "text-amber-800")}>
-          {connected ? "Device connected" : anyDevice ? "Phone not connected" : "No device linked"}
-        </span>
-      </div>
-
-      {connected ? (
-        <p className="text-sm text-muted-foreground">
-          Sending from {connectedPhones.join(", ")}.
-        </p>
-      ) : (
-        <p className="text-sm text-muted-foreground">
-          {anyDevice
-            ? "A phone was added but is not connected. Open the WhatsApp tool and re-scan the QR to reconnect it."
-            : "This account uses the project's own email & password (same as Email and Calls). The one extra step: open the WhatsApp tool and scan the QR code to link a phone."}
-        </p>
-      )}
-
-      <a
-        href={TOOL_URL}
-        target="_blank"
-        rel="noreferrer"
-        className="inline-flex w-fit items-center gap-1.5 rounded-lg border bg-background px-3 py-1.5 text-sm font-medium outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
-      >
-        {connected ? <ExternalLink className="size-3.5" aria-hidden /> : <QrCode className="size-3.5" aria-hidden />}
-        {connected ? "Open WhatsApp tool" : "Open WhatsApp tool to link a phone"}
-      </a>
-    </div>
-  );
 }
 
 function CampaignTable({ campaigns }: { campaigns: WhatsAppView["campaigns"] }) {
