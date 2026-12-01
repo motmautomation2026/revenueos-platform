@@ -99,3 +99,18 @@ export async function waDeviceState(clientRef: string, deviceId: number): Promis
   if (!r.ok) return { deviceId, status: "error", qr: null, phone: null };
   return { deviceId: r.data.device_id ?? deviceId, status: r.data.status ?? "connecting", qr: r.data.qr ?? null, phone: r.data.phone ?? null };
 }
+
+/** Send one test WhatsApp message from a connected device. Returns the tool's message or null on success. */
+export async function waSendTest(
+  clientRef: string,
+  deviceId: number,
+  phone: string,
+  message: string
+): Promise<{ ok: boolean; error?: string }> {
+  const r = await waFetch<{ ok?: boolean; error?: string }>(`/devices/${deviceId}/test`, {
+    method: "POST",
+    body: JSON.stringify({ client_reference: clientRef, phone, message }),
+  });
+  if (r.ok && r.data.ok) return { ok: true };
+  return { ok: false, error: r.data.error ?? (r.status === 0 ? "WhatsApp tool unreachable" : "Couldn't send the test message") };
+}

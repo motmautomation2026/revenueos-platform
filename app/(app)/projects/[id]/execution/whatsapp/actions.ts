@@ -2,7 +2,7 @@
 
 import { requireProject } from "@/lib/auth";
 import { brainCustomerFor } from "@/lib/brain/read";
-import { waConnectDevice, waDeviceState, type WaDeviceState } from "@/lib/brain/whatsapp-tool";
+import { waConnectDevice, waDeviceState, waSendTest, type WaDeviceState } from "@/lib/brain/whatsapp-tool";
 
 export type WaLinkResult =
   | { ok: true; state: WaDeviceState }
@@ -37,4 +37,23 @@ export async function pollWhatsAppDevice(input: unknown): Promise<WaLinkResult> 
   if (!ref) return { ok: false, error: "This project is not linked to a Brain account yet." };
   const state = await waDeviceState(ref, deviceId);
   return { ok: true, state };
+}
+
+export type WaTestResult = { ok: boolean; error?: string };
+
+/** Owner-only: send one test WhatsApp message from a connected device. */
+export async function sendTestWhatsApp(input: unknown): Promise<WaTestResult> {
+  const { projectId, deviceId, phone, message } = (input ?? {}) as {
+    projectId?: string;
+    deviceId?: number;
+    phone?: string;
+    message?: string;
+  };
+  if (!projectId || !deviceId) return { ok: false, error: "Missing project or device." };
+  const cleanPhone = (phone ?? "").replace(/[^\d]/g, "");
+  if (cleanPhone.length < 8) return { ok: false, error: "Enter a phone number with country code (digits only)." };
+  await requireProject(projectId);
+  const ref = await brainCustomerFor(projectId);
+  if (!ref) return { ok: false, error: "This project is not linked to a Brain account yet." };
+  return waSendTest(ref, deviceId, cleanPhone, (message ?? "").trim() || "Test message from RevenueOS ✅");
 }

@@ -1,10 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, Loader2, MessageCircle, QrCode, TriangleAlert, XCircle } from "lucide-react";
+import { CheckCircle2, Loader2, MessageCircle, QrCode, Send, TriangleAlert, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { pollWhatsAppDevice, startWhatsAppLink } from "./actions";
+import { pollWhatsAppDevice, sendTestWhatsApp, startWhatsAppLink } from "./actions";
 
 type Account = {
   exists: boolean;
@@ -60,7 +60,7 @@ export function WhatsAppLinkCard({
       router.refresh();
       return;
     }
-    if (triesRef.current > 40) {
+    if (triesRef.current > 60) {
       stopPolling();
       setPhase("error");
       setError("The QR code expired before it was scanned. Try again.");
@@ -82,7 +82,7 @@ export function WhatsAppLinkCard({
     setPhase("waiting");
     stopPolling();
     await poll();
-    pollRef.current = setInterval(poll, 2500);
+    pollRef.current = setInterval(poll, 1500);
   }, [projectId, poll, stopPolling]);
 
   const cancel = useCallback(() => {
@@ -98,6 +98,7 @@ export function WhatsAppLinkCard({
       ? "border-border"
       : "border-amber-500/50 bg-amber-500/5";
 
+  const connectedDevice = account.devices.find((d) => d.status === "connected");
   const connectedPhones = account.devices
     .filter((d) => d.status === "connected")
     .map((d) => d.phone || d.name)
@@ -141,8 +142,9 @@ export function WhatsAppLinkCard({
               <p className="text-sm text-muted-foreground">
                 Phone connected{connectedPhones.length ? `: ${connectedPhones.join(", ")}` : ""}. Messages send from here.
               </p>
+              {connectedDevice && <TestMessage projectId={projectId} deviceId={connectedDevice.id} />}
               {phase !== "waiting" && (
-                <button type="button" onClick={start} className={buttonClass}>
+                <button type="button" onClick={start} className={cn(buttonClass, "w-fit")}>
                   <QrCode className="size-3.5" aria-hidden />
                   Link another phone
                 </button>
@@ -223,6 +225,50 @@ export function WhatsAppLinkCard({
 
 const buttonClass =
   "inline-flex items-center gap-1.5 rounded-lg border bg-background px-3 py-1.5 text-sm font-medium outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50";
+
+const inputClass =
+  "rounded-lg border bg-background px-3 py-1.5 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
+
+function TestMessage({ projectId, deviceId }: { projectId: string; deviceId: number }) {
+  const [phone, setPhone] = useState("");
+  const [message, setMessage] = useState("Test message from RevenueOS ✅");
+  const [pending, startTransition] = useTransition();
+  const [result, setResult] = useState<{ ok: boolean; error?: string } | null>(null);
+
+  const send = () => {
+    setResult(null);
+    startTransition(async () => {
+      setResult(await sendTestWhatsApp({ projectId, deviceId, phone, message }));
+    });
+  };
+
+  return (
+    <details className="rounded-lg border bg-background/60 p-3">
+      <summary className="cursor-pointer list-none text-sm font-medium [&::-webkit-details-marker]:hidden">
+        Send a test message
+      </summary>
+      <div className="mt-3 grid max-w-md gap-2">
+        <input
+          value={phone}
+          onChange={(e) => setPhone(e.target.value)}
+          placeholder="Phone with country code, e.g. 919876543210"
+          inputMode="numeric"
+          className={inputClass}
+        />
+        <textarea value={message} onChange={(e) => setMessage(e.target.value)} rows={2} className={inputClass} />
+        <button type="button" onClick={send} disabled={pending} className={cn(buttonClass, "w-fit")}>
+          {pending ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Send className="size-3.5" aria-hidden />}
+          Send test
+        </button>
+        {result && (
+          <p className={cn("text-sm", result.ok ? "text-emerald-700" : "text-destructive")}>
+            {result.ok ? "Sent ✓ — check WhatsApp on that number." : result.error}
+          </p>
+        )}
+      </div>
+    </details>
+  );
+}
 
 function StatusChip({ account, connected }: { account: Account; connected: boolean }) {
   if (connected) return <span className="ml-auto text-sm font-medium text-emerald-700">Device connected</span>;
