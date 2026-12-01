@@ -11,6 +11,7 @@ import {
   ListChecks,
   Lock,
   Mail,
+  MessageCircle,
   PanelLeftClose,
   PanelLeftOpen,
   Phone,
@@ -162,6 +163,14 @@ export function ProjectSidebar({
           label: "Calls",
           ...toolHint("Quickhowl", badges?.calls),
           icon: Phone,
+          state: execution,
+        },
+        {
+          key: "whatsapp",
+          href: `${base}/execution/whatsapp${runQuery}`,
+          label: "WhatsApp",
+          hint: "WhatsApp tool",
+          icon: MessageCircle,
           state: execution,
         },
         {

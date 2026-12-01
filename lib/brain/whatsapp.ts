@@ -1,0 +1,159 @@
+import "server-only";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { brainCustomerFor } from "./read";
+
+// READ-ONLY. The whatsapp_* tables are written by the WhatsApp tool (a separate app) which copies its
+// local data into Supabase under the project's key (client_reference = the Brain customer key). They have
+// row-level security with no policies, so we read them with the service-role client, only after the caller
+// has checked that the signed-in user owns the project. reply_type / next_action are the Brain's to write;
+// we never write anything here. Every read fails open: a missing table or error shows an empty tab, never
+// an error page.
+
+export type WaDevice = { id: string; name: string; phone: string | null; status: string | null };
+
+export type WaCampaign = {
+  reference: string | null;
+  name: string | null;
+  status: string | null;
+  total: number;
+  sent: number;
+  failed: number;
+  replied: number;
+  createdAt: string | null;
+};
+
+export type WaInbound = {
+  phone: string | null;
+  contactName: string | null;
+  text: string | null;
+  isStop: boolean;
+  receivedAt: string | null;
+};
+
+export type WhatsAppView = {
+  /** The project is linked to a Brain customer key (so WhatsApp data can exist for it). */
+  available: boolean;
+  clientReference: string | null;
+  devices: WaDevice[];
+  /** At least one linked phone reports "connected". */
+  connected: boolean;
+  totals: {
+    campaigns: number;
+    messages: number;
+    delivered: number;
+    read: number;
+    replied: number;
+    failed: number;
+    inbound: number;
+    optOuts: number;
+  };
+  campaigns: WaCampaign[];
+  recentInbound: WaInbound[];
+};
+
+const EMPTY: WhatsAppView = {
+  available: false,
+  clientReference: null,
+  devices: [],
+  connected: false,
+  totals: { campaigns: 0, messages: 0, delivered: 0, read: 0, replied: 0, failed: 0, inbound: 0, optOuts: 0 },
+  campaigns: [],
+  recentInbound: [],
+};
+
+export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
+  const ref = await brainCustomerFor(projectId);
+  if (!ref) return { ...EMPTY };
+
+  const db = createAdminClient();
+
+  try {
+    const [
+      devicesRes,
+      campaignsRes,
+      inboundRes,
+      messages,
+      delivered,
+      read,
+      replied,
+      failed,
+      inbound,
+      optOuts,
+      campaignCount,
+    ] = await Promise.all([
+      db.from("whatsapp_devices").select("local_id,name,phone,status").eq("client_reference", ref),
+      db
+        .from("whatsapp_campaigns")
+        .select("reference,name,status,total_contacts,sent_count,failed_count,replied_count,created_at")
+        .eq("client_reference", ref)
+        .order("created_at", { ascending: false })
+        .limit(20),
+      db
+        .from("whatsapp_inbound_messages")
+        .select("phone,contact_name,inbound_text,is_stop,received_at")
+        .eq("client_reference", ref)
+        .order("received_at", { ascending: false })
+        .limit(15),
+      db.from("whatsapp_messages").select("*", { count: "exact", head: true }).eq("client_reference", ref),
+      db
+        .from("whatsapp_messages")
+        .select("*", { count: "exact", head: true })
+        .eq("client_reference", ref)
+        .in("delivery_status", ["delivered", "read"]),
+      db.from("whatsapp_messages").select("*", { count: "exact", head: true }).eq("client_reference", ref).eq("delivery_status", "read"),
+      db.from("whatsapp_messages").select("*", { count: "exact", head: true }).eq("client_reference", ref).not("reply_text", "is", null),
+      db.from("whatsapp_messages").select("*", { count: "exact", head: true }).eq("client_reference", ref).eq("delivery_status", "failed"),
+      db.from("whatsapp_inbound_messages").select("*", { count: "exact", head: true }).eq("client_reference", ref),
+      db.from("whatsapp_opt_outs").select("*", { count: "exact", head: true }).eq("client_reference", ref),
+      db.from("whatsapp_campaigns").select("*", { count: "exact", head: true }).eq("client_reference", ref),
+    ]);
+
+    const devices: WaDevice[] = (devicesRes.data ?? []).map((d: Record<string, unknown>) => ({
+      id: String(d.local_id ?? ""),
+      name: String(d.name ?? ""),
+      phone: (d.phone as string) ?? null,
+      status: (d.status as string) ?? null,
+    }));
+
+    const campaigns: WaCampaign[] = (campaignsRes.data ?? []).map((c: Record<string, unknown>) => ({
+      reference: (c.reference as string) ?? null,
+      name: (c.name as string) ?? null,
+      status: (c.status as string) ?? null,
+      total: Number(c.total_contacts ?? 0),
+      sent: Number(c.sent_count ?? 0),
+      failed: Number(c.failed_count ?? 0),
+      replied: Number(c.replied_count ?? 0),
+      createdAt: (c.created_at as string) ?? null,
+    }));
+
+    const recentInbound: WaInbound[] = (inboundRes.data ?? []).map((r: Record<string, unknown>) => ({
+      phone: (r.phone as string) ?? null,
+      contactName: (r.contact_name as string) ?? null,
+      text: (r.inbound_text as string) ?? null,
+      isStop: Boolean(r.is_stop),
+      receivedAt: (r.received_at as string) ?? null,
+    }));
+
+    return {
+      available: true,
+      clientReference: ref,
+      devices,
+      connected: devices.some((d) => (d.status ?? "").toLowerCase() === "connected"),
+      totals: {
+        campaigns: campaignCount.count ?? 0,
+        messages: messages.count ?? 0,
+        delivered: delivered.count ?? 0,
+        read: read.count ?? 0,
+        replied: replied.count ?? 0,
+        failed: failed.count ?? 0,
+        inbound: inbound.count ?? 0,
+        optOuts: optOuts.count ?? 0,
+      },
+      campaigns,
+      recentInbound,
+    };
+  } catch {
+    // Tables not there yet, or a transient error: show an empty-but-available tab, never an error.
+    return { ...EMPTY, available: true, clientReference: ref };
+  }
+}
