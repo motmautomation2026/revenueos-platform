@@ -61,6 +61,24 @@ const EMPTY: WhatsAppView = {
   recentInbound: [],
 };
 
+/**
+ * The project's own credentials, used to auto-provision the WhatsApp account (same pair Email/Calls use):
+ * customer_email on the project + workspace_password on the brain account. Read with the service-role
+ * client (the caller must already have checked ownership). Never throws.
+ */
+export async function loadWaCredentials(projectId: string): Promise<{ email: string | null; password: string | null }> {
+  const db = createAdminClient();
+  try {
+    const [proj, acct] = await Promise.all([
+      db.from("revenueos_projects").select("customer_email").eq("id", projectId).maybeSingle<{ customer_email: string | null }>(),
+      db.from("revenueos_brain_accounts").select("workspace_password").eq("project_id", projectId).maybeSingle<{ workspace_password: string | null }>(),
+    ]);
+    return { email: proj.data?.customer_email ?? null, password: acct.data?.workspace_password ?? null };
+  } catch {
+    return { email: null, password: null };
+  }
+}
+
 export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
   const ref = await brainCustomerFor(projectId);
   if (!ref) return { ...EMPTY };

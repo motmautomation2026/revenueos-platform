@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { requireProject } from "@/lib/auth";
-import { loadWhatsApp, type WhatsAppView } from "@/lib/brain/whatsapp";
-import { waAccount } from "@/lib/brain/whatsapp-tool";
+import { loadWaCredentials, loadWhatsApp, type WhatsAppView } from "@/lib/brain/whatsapp";
+import { waEnsureAccount } from "@/lib/brain/whatsapp-tool";
 import { EmptyTool, SectionTitle, StatTile, dateTime, number } from "@/components/brain/parts";
 import { cn } from "@/lib/utils";
 import { WhatsAppLinkCard } from "./link-card";
@@ -14,8 +14,10 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
   const { id } = await params;
   const { project } = await requireProject(id);
   const wa = await loadWhatsApp(project.id);
+  // Auto-provision the account from the project's own email + password (like Email/Calls), then read status.
+  const creds = wa.clientReference ? await loadWaCredentials(project.id) : { email: null, password: null };
   const account = wa.clientReference
-    ? await waAccount(wa.clientReference)
+    ? await waEnsureAccount(wa.clientReference, creds.email, creds.password)
     : { exists: false, known: false, email: null, connected: false, devices: [] };
 
   const intro = (

@@ -57,6 +57,29 @@ export async function waAccount(clientRef: string): Promise<WaAccount> {
   };
 }
 
+/**
+ * Ensure the project's account exists in the tool — created from the project's own email + password, the
+ * same way Email/Calls auto-provision. Idempotent; returns the account + device status. Never throws.
+ */
+export async function waEnsureAccount(clientRef: string, email: string | null, password: string | null): Promise<WaAccount> {
+  const r = await waFetch<{ exists?: boolean; email?: string | null; devices?: WaDeviceLite[]; connected?: boolean }>(`/account`, {
+    method: "POST",
+    body: JSON.stringify({ client_reference: clientRef, email, password }),
+  });
+  if (r.ok) {
+    return {
+      exists: Boolean(r.data.exists),
+      known: true,
+      email: r.data.email ?? email ?? null,
+      devices: r.data.devices ?? [],
+      connected: Boolean(r.data.connected),
+    };
+  }
+  // 0/503 = tool unreachable or not configured → we don't know. 4xx (e.g. missing creds) = known, not set up.
+  const unreachable = r.status === 0 || r.status === 503;
+  return { exists: false, known: !unreachable, email: null, devices: [], connected: false };
+}
+
 export type WaDeviceState = { deviceId: number | null; status: string; qr: string | null; phone: string | null };
 
 /** Start linking a new phone; returns the device id to poll. */
