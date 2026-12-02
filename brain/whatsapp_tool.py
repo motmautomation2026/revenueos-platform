@@ -30,10 +30,14 @@ from datetime import datetime
 import httpx
 from pydantic import BaseModel, Field
 
-from quickicp import ToolError, ask_llm
+from quickicp import ToolError, ask_llm, ask_llm_batch
 
 MAX_RECIPIENTS = 500
 VARIABLE_FIELDS = ("name", "company", "city", "custom")
+
+# Per-recipient generation is one LLM call per contact (batched). WhatsApp volume is low (~50/day), so
+# this stays small; the cap keeps a very large list from fanning out into a huge number of calls at once.
+MAX_PERSONALIZED = 400
 
 
 class WhatsAppMessage(BaseModel):
@@ -42,6 +46,17 @@ class WhatsAppMessage(BaseModel):
             "ONE short WhatsApp opening message for a cold prospect, max 55 words, warm and plain (not salesy). "
             "You MAY use the variables {name} and {company} (they are filled per recipient). Start with "
             "'Hi {name},'. End with ONE short question. No links, no emojis spam, no hype words."
+        )
+    )
+
+
+class PersonalWhatsAppMessage(BaseModel):
+    message: str = Field(
+        description=(
+            "ONE short WhatsApp opening message written FOR THIS SPECIFIC prospect, max 45 words, warm and "
+            "human. Use their real first name and company by NAME (not variables). Reference something relevant "
+            "to their company/role if given. Start with 'Hi <first name>,'. End with ONE short question. "
+            "No links, no hype words, no emoji spam."
         )
     )
 
@@ -104,6 +119,38 @@ def write_message(understanding: dict, work_order: dict, ask=ask_llm) -> str:
     return message
 
 
+def _personal_rules(understanding: dict, work_order: dict) -> str:
+    return (
+        "You are the Master Agent of MOTM Revenue OS. Write ONE short, PERSONALIZED WhatsApp opening message "
+        "for the specific prospect given below, for this customer's product.\n"
+        "Rules:\n"
+        "- Write for THAT prospect. Use their real first name and company by name (no {variables}).\n"
+        "- Max 45 words. Start with 'Hi <first name>,'. End with ONE short question. No hype, no links.\n"
+        "- Use only facts about the customer's product from the understanding. Never invent claims or numbers.\n"
+        "- If the prospect's role/company/city is given, make the opener feel relevant to them.\n\n"
+        "Work order:\n" + json.dumps(work_order, ensure_ascii=False)
+        + "\n\nCustomer understanding:\n" + json.dumps(understanding, ensure_ascii=False)
+    )
+
+
+def write_messages(understanding: dict, work_order: dict, recipients: list[dict], ask=ask_llm_batch) -> list[str]:
+    """A DISTINCT personalized message per recipient (one LLM call each, batched). FREE call.
+    recipients carry {name, company, city, custom}; the phone is not sent to the LLM."""
+    base = _personal_rules(understanding, work_order)
+    prompts = [
+        base + "\n\nThis prospect:\n" + json.dumps(
+            {"first_name": (r.get("name") or "").split()[0] if r.get("name") else "",
+             "company": r.get("company") or "", "city": r.get("city") or "", "role": r.get("custom") or ""},
+            ensure_ascii=False)
+        for r in recipients
+    ]
+    results = ask(PersonalWhatsAppMessage, prompts, "WhatsApp messages", max_concurrency=5)
+    messages = [(c.message or "").strip() for c in results]
+    if any(not m for m in messages):
+        raise ToolError("WhatsApp messages: the LLM returned an empty message for one or more recipients.")
+    return messages
+
+
 def to_recipient(person: dict) -> dict:
     """A Supabase person (+ joined company) -> the tool's recipient fields. Empty fields are dropped."""
     company = person.get("company") or {}
@@ -120,15 +167,19 @@ def to_recipient(person: dict) -> dict:
     return {key: value for key, value in recipient.items() if value}
 
 
-def build_request(customer: str, recipients: list[dict], message: str, device=None) -> dict:
+def build_request(customer: str, recipients: list[dict], messages: list[str], device=None) -> dict:
     """The /launch payload (auto_start false: a DRAFT the human approves before anything is sent).
+    Each recipient carries its OWN personalized `message` (the tool sends that exact text). A generic
+    template is still sent as a fallback the tool requires; the per-recipient message always wins.
     device: the connected device's id/name to send from; required when the account has more than one."""
+    recipients = recipients[:MAX_RECIPIENTS]
+    out = [{**recipient, "message": message} for recipient, message in zip(recipients, messages)]
     request = {
         "reference": campaign_reference(customer),
         "client_reference": customer,
         "auto_start": False,
-        "message": {"template": message},
-        "recipients": recipients[:MAX_RECIPIENTS],
+        "message": {"template": "Hi {name}, could we connect briefly?"},   # fallback only; per-recipient wins
+        "recipients": out,
         "schedule": {
             "timezone": "Asia/Kolkata",
             "weekdays": [1, 2, 3, 4, 5],

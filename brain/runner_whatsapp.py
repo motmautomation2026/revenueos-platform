@@ -73,13 +73,13 @@ class RealWhatsAppTools:
                 return None
             raise
 
-    def write_message(self) -> str:
+    def write_messages(self, recipients: list[dict]) -> list[str]:
         import whatsapp_tool
-        return whatsapp_tool.write_message(self.understanding, self.work_order)
+        return whatsapp_tool.write_messages(self.understanding, self.work_order, recipients)
 
-    def build_request(self, customer: str, recipients: list[dict], message: str, device=None) -> dict:
+    def build_request(self, customer: str, recipients: list[dict], messages: list[str], device=None) -> dict:
         import whatsapp_tool
-        return whatsapp_tool.build_request(customer, recipients, message, device)
+        return whatsapp_tool.build_request(customer, recipients, messages, device)
 
     def launch(self, request: dict) -> dict:
         import whatsapp_tool
@@ -131,12 +131,14 @@ class FakeWhatsAppTools:
                 "devices": [{"id": 1, "name": "test", "phone": "918000000000",
                              "status": "connected" if self.connected else "disconnected"}]}
 
-    def write_message(self):
-        return "Hi {name}, this is MOTM for {company}. Would a quick chat this week help?"
+    def write_messages(self, recipients):
+        return [f"Hi {(r.get('name') or 'there').split()[0]}, this is MOTM for {r.get('company') or 'your team'}. "
+                "Would a quick chat this week help?" for r in recipients]
 
-    def build_request(self, customer, recipients, message, device=None):
+    def build_request(self, customer, recipients, messages, device=None):
+        out = [{**r, "message": m} for r, m in zip(recipients, messages)]
         return {"reference": f"MOTM-{customer.upper()}-WA-selftest", "client_reference": customer,
-                "auto_start": False, "message": {"template": message}, "recipients": recipients, "device": device}
+                "auto_start": False, "message": {"template": "Hi {name}?"}, "recipients": out, "device": device}
 
     def launch(self, request):
         from runner_quickicp_accounts import SimulatedCrash
@@ -149,8 +151,7 @@ class FakeWhatsAppTools:
 
     def samples(self, reference, customer):
         self.calls["samples"] += 1
-        return [{"phone": r["phone"], "contact_name": r.get("name"),
-                 "text": f"Hi {r.get('name')}, this is MOTM for {r.get('company')}. Would a quick chat this week help?"}
+        return [{"phone": r["phone"], "contact_name": r.get("name"), "text": r.get("message")}
                 for r in (self.last or {}).get("recipients", [])[:SAMPLES_IN_DECISION]]
 
     def approve(self, reference, customer):
@@ -217,9 +218,9 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
     # 1. recipients (FREE)
     picked = ctx.free_call("contacts", lambda: _pick(ctx, tools, customer), tool="supabase")
 
-    # 2. message (FREE, LLM) + 3. request (FREE), both made once and reused on later runs
-    message = ctx.free_call("message", tools.write_message, tool="whatsapp")
-    request = ctx.free_call("request", lambda: tools.build_request(customer, picked["recipients"], message, device),
+    # 2. messages (FREE, LLM) — one PERSONALIZED message per recipient + 3. request (FREE). Made once, reused.
+    messages = ctx.free_call("messages", lambda: tools.write_messages(picked["recipients"]), tool="whatsapp")
+    request = ctx.free_call("request", lambda: tools.build_request(customer, picked["recipients"], messages, device),
                             tool="whatsapp")
     reference = request["reference"]
 
@@ -228,9 +229,10 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
                  + (" (TEST MODE: WHATSAPP_TEST_NUMBERS only)" if TEST_MODE else ""),
                  f"Skipped:      {len(picked['skipped'])} with no phone number",
                  f"Left out:     {len(picked['crm_skipped'])} already being worked in the CRM",
-                 f"Message:      {message}",
-                 "Would do:     store a DRAFT, then ask you before sending"]
-        return RunnerResult("dry", output={"recipients": len(request["recipients"]), "message": message, "lines": lines})
+                 f"Sample msg:   {messages[0] if messages else '(none)'}",
+                 "Would do:     store a DRAFT (one personalized message per contact), then ask you before sending"]
+        return RunnerResult("dry", output={"recipients": len(request["recipients"]),
+                                           "sample": messages[0] if messages else None, "lines": lines})
 
     # 4. launch a DRAFT (PAID; the tool de-duplicates by our reference)
     ctx.resendable_call("launch", f"{reference}:launch", lambda: tools.launch(request),
@@ -272,7 +274,8 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
                                     "run again later.")
 
     output = owned_rows_output(ctx.run, people_ids=picked["person_ids"], achieved=sent, target=target,
-                               reference=reference, message=message, replied=status.get("replied", 0),
+                               reference=reference, sample_message=(messages[0] if messages else None),
+                               replied=status.get("replied", 0),
                                skipped_no_phone=picked["skipped"], skipped_crm_handled=picked["crm_skipped"],
                                test_mode=TEST_MODE)
     note = (f"WhatsApp campaign {reference} {state}: {sent} of {target} message(s) sent"
