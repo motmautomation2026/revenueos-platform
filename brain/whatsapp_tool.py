@@ -185,7 +185,7 @@ def build_request(customer: str, recipients: list[dict], messages: list[str], de
             "weekdays": [1, 2, 3, 4, 5],
             "window_start_local": "09:30:00",
             "window_end_local": "17:30:00",
-            "daily_limit": 50,
+            "daily_limit": 30,   # ban-safety: at most 30 WhatsApp messages/day for this campaign
         },
     }
     if device is not None and str(device) != "":
