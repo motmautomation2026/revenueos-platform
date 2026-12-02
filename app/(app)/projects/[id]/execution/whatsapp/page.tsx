@@ -38,7 +38,8 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
     </div>
   );
 
-  const nothingYet = wa.totals.messages === 0 && wa.totals.inbound === 0 && wa.campaigns.length === 0;
+  const nothingYet =
+    wa.totals.sent === 0 && wa.totals.queued === 0 && wa.totals.inbound === 0 && wa.campaigns.length === 0;
 
   return (
     <div className="grid gap-6">
@@ -57,17 +58,21 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
         <>
           <SectionTitle>What happened</SectionTitle>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <StatTile label="Messages sent" value={number.format(wa.totals.messages)} />
+            <StatTile
+              label="Messages sent"
+              value={number.format(wa.totals.sent)}
+              note={wa.totals.queued ? `${number.format(wa.totals.queued)} queued in drafts (not sent)` : undefined}
+            />
             <StatTile
               label="Delivered"
               value={number.format(wa.totals.delivered)}
-              percent={rate(wa.totals.delivered, wa.totals.messages)}
+              percent={rate(wa.totals.delivered, wa.totals.sent)}
               note="Delivered or read"
             />
             <StatTile
               label="Read"
               value={number.format(wa.totals.read)}
-              percent={rate(wa.totals.read, wa.totals.messages)}
+              percent={rate(wa.totals.read, wa.totals.sent)}
             />
             <StatTile
               label="Replies"

@@ -39,7 +39,10 @@ export type WhatsAppView = {
   connected: boolean;
   totals: {
     campaigns: number;
-    messages: number;
+    /** Actually sent (status sent/delivered/read) — NOT drafts/queued. */
+    sent: number;
+    /** Created but not sent yet (draft/pending). */
+    queued: number;
     delivered: number;
     read: number;
     replied: number;
@@ -56,7 +59,7 @@ const EMPTY: WhatsAppView = {
   clientReference: null,
   devices: [],
   connected: false,
-  totals: { campaigns: 0, messages: 0, delivered: 0, read: 0, replied: 0, failed: 0, inbound: 0, optOuts: 0 },
+  totals: { campaigns: 0, sent: 0, queued: 0, delivered: 0, read: 0, replied: 0, failed: 0, inbound: 0, optOuts: 0 },
   campaigns: [],
   recentInbound: [],
 };
@@ -146,11 +149,13 @@ export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
   const db = createAdminClient();
 
   try {
+    const msg = () => db.from("whatsapp_messages").select("*", { count: "exact", head: true }).eq("client_reference", ref);
     const [
       devicesRes,
       campaignsRes,
       inboundRes,
-      messages,
+      sent,
+      queued,
       delivered,
       read,
       replied,
@@ -172,15 +177,13 @@ export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
         .eq("client_reference", ref)
         .order("received_at", { ascending: false })
         .limit(15),
-      db.from("whatsapp_messages").select("*", { count: "exact", head: true }).eq("client_reference", ref),
-      db
-        .from("whatsapp_messages")
-        .select("*", { count: "exact", head: true })
-        .eq("client_reference", ref)
-        .in("delivery_status", ["delivered", "read"]),
-      db.from("whatsapp_messages").select("*", { count: "exact", head: true }).eq("client_reference", ref).eq("delivery_status", "read"),
-      db.from("whatsapp_messages").select("*", { count: "exact", head: true }).eq("client_reference", ref).not("reply_text", "is", null),
-      db.from("whatsapp_messages").select("*", { count: "exact", head: true }).eq("client_reference", ref).eq("delivery_status", "failed"),
+      // Actually sent (NOT drafts/pending): status sent/delivered/read.
+      msg().in("status", ["sent", "delivered", "read"]),
+      msg().eq("status", "pending"),
+      msg().in("status", ["delivered", "read"]),
+      msg().eq("status", "read"),
+      msg().not("reply_text", "is", null),
+      msg().in("status", ["failed", "invalid", "not_whatsapp"]),
       db.from("whatsapp_inbound_messages").select("*", { count: "exact", head: true }).eq("client_reference", ref),
       db.from("whatsapp_opt_outs").select("*", { count: "exact", head: true }).eq("client_reference", ref),
       db.from("whatsapp_campaigns").select("*", { count: "exact", head: true }).eq("client_reference", ref),
@@ -219,7 +222,8 @@ export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
       connected: devices.some((d) => (d.status ?? "").toLowerCase() === "connected"),
       totals: {
         campaigns: campaignCount.count ?? 0,
-        messages: messages.count ?? 0,
+        sent: sent.count ?? 0,
+        queued: queued.count ?? 0,
         delivered: delivered.count ?? 0,
         read: read.count ?? 0,
         replied: replied.count ?? 0,
