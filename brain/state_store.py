@@ -132,7 +132,7 @@ ALLOWED_ANSWERS = {
     "goal_check": {"continue", "more", "stop"},
     "email_approve": {"yes", "no", "feedback"},       # feedback = a note to the email tool (needs a note)
     "call_start": {"yes", "no"},
-    "whatsapp_send": {"yes", "no"},                   # send the WhatsApp campaign (runner_whatsapp)
+    "whatsapp_send": {"yes", "no", "feedback"},       # send / improve the WhatsApp campaign (runner_whatsapp)
     "paid_call_unknown": {"rerun", "skip", "stop"},   # crash during a QuickICP call
     "task_failed": {"retry", "skip", "stop"},          # tool kept failing after its retries
     "brain_review": {"done", "retry", "ask_human"},    # recorded by the brain, never left open

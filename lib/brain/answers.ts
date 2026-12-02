@@ -10,7 +10,7 @@ export const ALLOWED_ANSWERS: Record<string, readonly string[]> = {
   // feedback = a note the email tool rewrites the samples with (brain/runner_email.py, feedback rounds)
   email_approve: ["yes", "no", "feedback"],
   call_start: ["yes", "no"],
-  whatsapp_send: ["yes", "no"],
+  whatsapp_send: ["yes", "no", "feedback"],
   paid_call_unknown: ["rerun", "skip", "stop"],
   task_failed: ["retry", "skip", "stop"],
   human_task: ["done", "skip", "stop"],
@@ -96,7 +96,7 @@ export function decisionIntro(kind: string): string {
   }
   if (kind === "call_start") return "No call is made until you approve. Check who will be called first.";
   if (kind === "whatsapp_send") {
-    return "Nothing is sent until you approve. Read the sample messages below and check who will be messaged.";
+    return "Nothing is sent until you approve. Read the sample messages below; ask for changes to have them rewritten.";
   }
   if (kind === "paid_call_unknown") {
     return "The Brain was interrupted during a paid call and cannot tell whether it went through.";
@@ -134,7 +134,7 @@ export function answerHelp(kind: string, answer: string): string {
     case "no":
       return "Do not go ahead. Nothing is sent or called.";
     case "feedback":
-      return "The email tool rewrites the samples using your note; you then review the new version.";
+      return "The Brain rewrites the samples using your note; you then review the new version.";
     case "accept":
       return "Record that you agree.";
     case "reject":

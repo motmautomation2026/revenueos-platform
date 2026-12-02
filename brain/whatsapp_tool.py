@@ -134,9 +134,11 @@ def _contact_block(profile: dict | None) -> str:
     return "\n".join(lines)
 
 
-def _structured_rules(understanding: dict, work_order: dict, profile: dict | None) -> str:
+def _structured_rules(understanding: dict, work_order: dict, profile: dict | None, feedback: str | None = None) -> str:
     company = (profile or {}).get("company_name") or understanding.get("customer_name") or "us"
-    return (
+    note = (f"\nIMPORTANT - the reviewer asked for these changes; apply them to every message: {feedback}\n"
+            if feedback else "")
+    return note + (
         "You are the Master Agent of MOTM Revenue OS. Write a STRUCTURED WhatsApp outreach message for the "
         "specific prospect below, promoting this customer's business.\n"
         "Use EXACTLY this structure, keeping the emoji section headers and blank lines between sections:\n\n"
@@ -163,13 +165,14 @@ def _structured_rules(understanding: dict, work_order: dict, profile: dict | Non
 
 
 def write_messages(understanding: dict, work_order: dict, recipients: list[dict], profile: dict | None = None,
-                   ask=ask_llm_batch) -> list[str]:
+                   feedback: str | None = None, ask=ask_llm_batch) -> list[str]:
     """
     A structured WhatsApp message per recipient (one LLM call each, batched): the LLM writes a personalized
     hook + the company sections; the contact block (📍📞📧🌐, from the checklist profile) is appended in code
-    so the details are always exact. FREE call. recipients carry {name, company, city, custom}.
+    so the details are always exact. FREE call. recipients carry {name, company, city, custom}. feedback, when
+    set (the reviewer's 'Improve' note), is applied to every message.
     """
-    base = _structured_rules(understanding, work_order, profile)
+    base = _structured_rules(understanding, work_order, profile, feedback)
     prompts = [
         base + "\n\nThis prospect:\n" + json.dumps(
             {"first_name": (r.get("name") or "").split()[0] if r.get("name") else "",

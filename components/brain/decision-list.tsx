@@ -64,6 +64,7 @@ function DecisionItem({ projectId, decision }: { projectId: string; decision: De
   const noteId = `note-${decision.id}`;
   const human = decision.kind === "human_task" || decision.kind === "human_gate_task";
   const emails = decision.kind === "email_approve";
+  const waMessages = decision.kind === "whatsapp_send";
   const review = decision.review;
   const canChange = options.some((option) => option.answer === "feedback");
   const task = decision.task;
@@ -178,15 +179,16 @@ function DecisionItem({ projectId, decision }: { projectId: string; decision: De
       )}
 
       {decision.samples.length > 0 && (
-        <details className="rounded-lg border text-sm" open={emails}>
+        <details className="rounded-lg border text-sm" open={emails || waMessages}>
           <summary className="cursor-pointer px-3 py-2 font-medium">
-            {decision.samples.length} sample email{decision.samples.length === 1 ? "" : "s"}
+            {decision.samples.length} sample {waMessages ? "message" : "email"}
+            {decision.samples.length === 1 ? "" : "s"}
           </summary>
           <ul className="max-h-[32rem] divide-y overflow-y-auto border-t">
             {decision.samples.map((sample, i) => (
               <li key={i} className="grid gap-1 px-3 py-2">
                 {sample.to && <p className="text-xs text-muted-foreground">For {sample.to}</p>}
-                <p className="font-medium">{sample.subject}</p>
+                {sample.subject && <p className="font-medium">{sample.subject}</p>}
                 {sample.preheader && <p className="text-xs text-muted-foreground italic">{sample.preheader}</p>}
                 <p className="leading-relaxed whitespace-pre-line text-muted-foreground">{sample.text}</p>
               </li>

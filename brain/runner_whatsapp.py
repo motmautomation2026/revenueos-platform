@@ -77,9 +77,9 @@ class RealWhatsAppTools:
         from supabase_store import customer_profile
         return customer_profile(customer)
 
-    def write_messages(self, recipients: list[dict], profile: dict | None = None) -> list[str]:
+    def write_messages(self, recipients: list[dict], profile: dict | None = None, feedback: str | None = None) -> list[str]:
         import whatsapp_tool
-        return whatsapp_tool.write_messages(self.understanding, self.work_order, recipients, profile)
+        return whatsapp_tool.write_messages(self.understanding, self.work_order, recipients, profile, feedback)
 
     def build_request(self, customer: str, recipients: list[dict], messages: list[str], device=None) -> dict:
         import whatsapp_tool
@@ -138,7 +138,7 @@ class FakeWhatsAppTools:
     def customer_profile(self, customer):
         return {"company_name": "MOTM", "website": "https://example.com", "email": "sales@example.com"}
 
-    def write_messages(self, recipients, profile=None):
+    def write_messages(self, recipients, profile=None, feedback=None):
         return [f"\U0001f6a8 Hook for {(r.get('name') or 'there').split()[0]}\n\n"
                 f"Hi {(r.get('name') or 'there').split()[0]}, Greetings from MOTM\n\n\U0001f3ed About Us\nWe help teams.\n\n"
                 "\U0001f310 https://example.com" for r in recipients]
@@ -227,11 +227,17 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
     picked = ctx.free_call("contacts", lambda: _pick(ctx, tools, customer), tool="supabase")
 
     # 2. messages (FREE, LLM) — a STRUCTURED message per recipient (personalized hook + the company profile
-    #    sections + a contact block from the checklist). + 3. request (FREE). Made once, reused.
+    #    sections + a contact block from the checklist). + 3. request (FREE). Regenerated each "Improve" round.
+    #    Each answered 'feedback' (Improve) decision is a round: the messages + request are keyed by round so a
+    #    new round rewrites them (with the reviewer's note) under a new reference/draft.
+    feedbacks = [d for d in ctx.decisions("whatsapp_send") if d["status"] == "answered" and d["answer"] == "feedback"]
+    round_n = len(feedbacks)
+    feedback_note = feedbacks[-1]["reason"] if feedbacks else None
     profile = ctx.free_call("profile", lambda: tools.customer_profile(customer), tool="supabase")
-    messages = ctx.free_call("messages", lambda: tools.write_messages(picked["recipients"], profile), tool="whatsapp")
+    messages = ctx.free_call("messages", lambda: tools.write_messages(picked["recipients"], profile, feedback_note),
+                             seq=(round_n or None), tool="whatsapp")
     request = ctx.free_call("request", lambda: tools.build_request(customer, picked["recipients"], messages, device),
-                            tool="whatsapp")
+                            seq=(round_n or None), tool="whatsapp")
     reference = request["reference"]
 
     if ctx.dry:
@@ -248,24 +254,28 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
     ctx.resendable_call("launch", f"{reference}:launch", lambda: tools.launch(request),
                         {"reference": reference, "auto_start": False}, tool="whatsapp")
 
-    # 5./6. a human approves before anything is sent
+    # 5./6. a human approves (yes), stops (no), or asks to Improve (feedback -> regenerated above, re-ask).
     started = [r for r in ctx.steps("start") if r["status"] == "done"]
     if not started:
         decisions = ctx.decisions("whatsapp_send")
-        decision = decisions[-1] if decisions else None
-        if decision and decision["status"] == "answered" and decision["answer"] == "no":
-            return RunnerResult.stopped(f"WhatsApp not sent (decision #{decision['id']}): {decision['reason']}. "
+        latest = decisions[-1] if decisions else None
+        decided = latest["answer"] if (latest and latest["status"] == "answered") else None
+        if decided == "no":
+            return RunnerResult.stopped(f"WhatsApp not sent (decision #{latest['id']}): {latest['reason']}. "
                                         "The campaign stays a draft; nobody is messaged.")
-        if not (decision and decision["status"] == "answered" and decision["answer"] == "yes"):
+        if decided != "yes":
+            # No decision yet, OR the last answer was 'feedback' (messages regenerated above): ask again with
+            # the fresh samples. A new whatsapp_send decision is opened for this round.
             samples = ctx.free_call("samples", lambda: tools.samples(reference, customer),
                                     seq=ctx.next_seq("samples"), tool="whatsapp")
             return RunnerResult.waiting("whatsapp_send", {
                 "text": f"{task['task_id']}: SEND WhatsApp to {len(request['recipients'])} contact(s)"
                         + (" (TEST MODE: only WHATSAPP_TEST_NUMBERS)" if TEST_MODE else "")
-                        + "? Messages go out paced, from the linked phone. yes = send, no = stop (nobody is messaged).",
+                        + "? yes = send | no = stop (nobody messaged) | Improve = rewrite with your note.",
                 "reference": reference,
                 "message": messages[0] if messages else "",
-                "samples": [{"name": s.get("contact_name"), "phone": s.get("phone"), "text": s.get("text")}
+                "samples": [{"name": s.get("contact_name"), "phone": s.get("phone"),
+                             "for": s.get("contact_name") or s.get("phone"), "text": s.get("text")}
                             for s in samples]})
         # 7. approve + 8. start (PAID; resent on crash)
         ctx.resendable_call("approve", f"{reference}:approve", lambda: tools.approve(reference, customer),
