@@ -81,7 +81,11 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
             />
           </div>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <StatTile label="Campaigns" value={number.format(wa.totals.campaigns)} />
+            <StatTile
+              label="Campaigns"
+              value={number.format(wa.totals.campaigns)}
+              note={wa.totals.drafts ? `${number.format(wa.totals.drafts)} draft${wa.totals.drafts === 1 ? "" : "s"} (not started)` : undefined}
+            />
             <StatTile
               label="Failed"
               value={number.format(wa.totals.failed)}

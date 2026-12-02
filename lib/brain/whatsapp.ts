@@ -38,7 +38,10 @@ export type WhatsAppView = {
   /** At least one linked phone reports "connected". */
   connected: boolean;
   totals: {
+    /** Campaigns that actually started (running/paused/completed) — not drafts. */
     campaigns: number;
+    /** Draft campaigns (created, never started). */
+    drafts: number;
     /** Actually sent (status sent/delivered/read) — NOT drafts/queued. */
     sent: number;
     /** Created but not sent yet (draft/pending). */
@@ -59,7 +62,7 @@ const EMPTY: WhatsAppView = {
   clientReference: null,
   devices: [],
   connected: false,
-  totals: { campaigns: 0, sent: 0, queued: 0, delivered: 0, read: 0, replied: 0, failed: 0, inbound: 0, optOuts: 0 },
+  totals: { campaigns: 0, drafts: 0, sent: 0, queued: 0, delivered: 0, read: 0, replied: 0, failed: 0, inbound: 0, optOuts: 0 },
   campaigns: [],
   recentInbound: [],
 };
@@ -163,6 +166,7 @@ export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
       inbound,
       optOuts,
       campaignCount,
+      draftCampaigns,
     ] = await Promise.all([
       db.from("whatsapp_devices").select("local_id,name,phone,status").eq("client_reference", ref),
       db
@@ -189,7 +193,13 @@ export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
       msg().in("status", ["failed", "invalid", "not_whatsapp"]),
       db.from("whatsapp_inbound_messages").select("*", { count: "exact", head: true }).eq("client_reference", ref),
       db.from("whatsapp_opt_outs").select("*", { count: "exact", head: true }).eq("client_reference", ref),
-      db.from("whatsapp_campaigns").select("*", { count: "exact", head: true }).eq("client_reference", ref),
+      // Real campaigns: ones that actually started — a draft/cancelled campaign is not a campaign that ran.
+      db
+        .from("whatsapp_campaigns")
+        .select("*", { count: "exact", head: true })
+        .eq("client_reference", ref)
+        .in("status", ["running", "paused", "completed"]),
+      db.from("whatsapp_campaigns").select("*", { count: "exact", head: true }).eq("client_reference", ref).eq("status", "draft"),
     ]);
 
     const devices: WaDevice[] = (devicesRes.data ?? []).map((d: Record<string, unknown>) => ({
@@ -225,6 +235,7 @@ export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
       connected: devices.some((d) => (d.status ?? "").toLowerCase() === "connected"),
       totals: {
         campaigns: campaignCount.count ?? 0,
+        drafts: draftCampaigns.count ?? 0,
         sent: sent.count ?? 0,
         queued: queued.count ?? 0,
         delivered: delivered.count ?? 0,
