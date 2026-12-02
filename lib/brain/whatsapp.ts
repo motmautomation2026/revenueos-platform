@@ -61,6 +61,66 @@ const EMPTY: WhatsAppView = {
   recentInbound: [],
 };
 
+export type WaSample = { name: string | null; phone: string | null; text: string | null };
+
+export type WhatsAppApproval = {
+  /** There is an open whatsapp_send decision: the Brain wrote the messages and is waiting to send. */
+  pending: boolean;
+  decisionId: number | null;
+  reference: string | null;
+  recipients: number | null;
+  samples: WaSample[];
+};
+
+const NO_APPROVAL: WhatsAppApproval = { pending: false, decisionId: null, reference: null, recipients: null, samples: [] };
+
+/**
+ * The open "whatsapp_send" approval for this project, if any — the 3 sample messages the Brain wrote,
+ * shown on the WhatsApp tab the way the Email tab shows its sample emails. Read-only, fail-open.
+ */
+export async function loadWhatsAppApproval(projectId: string): Promise<WhatsAppApproval> {
+  const ref = await brainCustomerFor(projectId);
+  if (!ref) return NO_APPROVAL;
+  const db = createAdminClient();
+  try {
+    const { data: runs } = await db
+      .from("brain_customer_runs")
+      .select("id")
+      .eq("customer", ref)
+      .order("id", { ascending: false })
+      .limit(1);
+    const runId = runs?.[0]?.id;
+    if (!runId) return NO_APPROVAL;
+    const { data: decisions } = await db
+      .from("brain_decisions")
+      .select("id, question")
+      .eq("run_id", runId)
+      .eq("kind", "whatsapp_send")
+      .eq("status", "open")
+      .order("id", { ascending: false })
+      .limit(1);
+    const row = decisions?.[0] as { id: number; question: Record<string, unknown> } | undefined;
+    if (!row) return NO_APPROVAL;
+    const q = row.question ?? {};
+    const rawSamples = Array.isArray(q.samples) ? (q.samples as Record<string, unknown>[]) : [];
+    const samples: WaSample[] = rawSamples.map((s) => ({
+      name: (s.name as string) ?? null,
+      phone: (s.phone as string) ?? null,
+      text: (s.text as string) ?? null,
+    }));
+    const m = /to\s+(\d+)\s+contact/i.exec(String(q.text ?? ""));
+    return {
+      pending: true,
+      decisionId: row.id,
+      reference: (q.reference as string) ?? null,
+      recipients: m ? Number(m[1]) : null,
+      samples,
+    };
+  } catch {
+    return NO_APPROVAL;
+  }
+}
+
 /**
  * The project's own credentials, used to auto-provision the WhatsApp account (same pair Email/Calls use):
  * customer_email on the project + workspace_password on the brain account. Read with the service-role

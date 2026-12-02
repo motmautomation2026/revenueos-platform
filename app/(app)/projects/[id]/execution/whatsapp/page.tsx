@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { requireProject } from "@/lib/auth";
-import { loadWaCredentials, loadWhatsApp, type WhatsAppView } from "@/lib/brain/whatsapp";
+import { loadWaCredentials, loadWhatsApp, loadWhatsAppApproval, type WhatsAppApproval, type WhatsAppView } from "@/lib/brain/whatsapp";
 import { waEnsureAccount } from "@/lib/brain/whatsapp-tool";
 import { EmptyTool, SectionTitle, StatTile, dateTime, number } from "@/components/brain/parts";
 import { cn } from "@/lib/utils";
@@ -19,6 +19,7 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
   const account = wa.clientReference
     ? await waEnsureAccount(wa.clientReference, creds.email, creds.password)
     : { exists: false, known: false, email: null, connected: false, devices: [] };
+  const approval = await loadWhatsAppApproval(project.id);
 
   const intro = (
     <p className="max-w-3xl text-sm text-muted-foreground">
@@ -43,6 +44,8 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
       {header}
 
       <WhatsAppLinkCard projectId={project.id} account={account} toolUrl={TOOL_URL} />
+
+      {approval.pending && <SampleMessages approval={approval} />}
 
       {nothingYet ? (
         <EmptyTool>
@@ -103,6 +106,29 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
 
 function rate(n: number, of: number): number | null {
   return of > 0 ? Math.round((n / of) * 1000) / 10 : null;
+}
+
+function SampleMessages({ approval }: { approval: WhatsAppApproval }) {
+  return (
+    <div className="grid gap-3 rounded-xl border border-amber-500/50 bg-amber-500/5 p-4">
+      <SectionTitle aside="Waiting for your approval">Sample messages</SectionTitle>
+      <p className="text-sm text-muted-foreground">
+        Nothing is sent until you approve. The Brain wrote a{" "}
+        <span className="font-medium text-foreground">personalized message for each contact</span>
+        {approval.recipients ? ` (${number.format(approval.recipients)} in total)` : ""} — here are a few. Approve the{" "}
+        <span className="font-medium text-foreground">&ldquo;Approve WhatsApp messages&rdquo;</span> decision on the{" "}
+        Dashboard to start sending.
+      </p>
+      <div className="grid gap-2">
+        {approval.samples.map((s, i) => (
+          <div key={i} className="grid gap-1 rounded-lg border bg-background p-3">
+            <div className="text-sm font-medium">{s.name || s.phone || `Contact ${i + 1}`}</div>
+            <div className="text-sm whitespace-pre-wrap text-muted-foreground">{s.text || "—"}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function CampaignTable({ campaigns }: { campaigns: WhatsAppView["campaigns"] }) {
