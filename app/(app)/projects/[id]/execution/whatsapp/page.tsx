@@ -77,7 +77,7 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
             <StatTile
               label="Replies"
               value={number.format(wa.totals.replied)}
-              note={wa.totals.inbound ? `${number.format(wa.totals.inbound)} inbound messages` : undefined}
+              note="From contacts we messaged (not other chats on this phone)"
             />
           </div>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -218,20 +218,13 @@ function InboundTable({ rows }: { rows: WhatsAppView["recentInbound"] }) {
           <tr>
             <th className="px-3 py-2 font-medium">Contact</th>
             <th className="px-3 py-2 font-medium">Reply</th>
-            <th className="px-3 py-2 font-medium">When</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((r, i) => (
             <tr key={i} className="border-t">
-              <td className="px-3 py-2">
-                {r.contactName || r.phone || "—"}
-                {r.isStop && <span className="ml-2 rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-800">STOP</span>}
-              </td>
-              <td className="max-w-md px-3 py-2 text-muted-foreground">{r.text || "—"}</td>
-              <td className="px-3 py-2 whitespace-nowrap text-muted-foreground">
-                {r.receivedAt ? dateTime.format(new Date(r.receivedAt)) : "—"}
-              </td>
+              <td className="px-3 py-2 whitespace-nowrap">{r.contactName || r.phone || "—"}</td>
+              <td className="px-3 py-2 text-muted-foreground">{r.text || "—"}</td>
             </tr>
           ))}
         </tbody>

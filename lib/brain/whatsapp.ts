@@ -171,11 +171,14 @@ export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
         .eq("client_reference", ref)
         .order("created_at", { ascending: false })
         .limit(20),
+      // Replies to OUR campaigns only: a message we sent that got a reply (reply_text set by the sync's
+      // phone/time correlation). This never includes unrelated messages the linked phone receives.
       db
-        .from("whatsapp_inbound_messages")
-        .select("phone,contact_name,inbound_text,is_stop,received_at")
+        .from("whatsapp_messages")
+        .select("phone,contact_name,reply_text")
         .eq("client_reference", ref)
-        .order("received_at", { ascending: false })
+        .not("reply_text", "is", null)
+        .order("id", { ascending: false })
         .limit(15),
       // Actually sent (NOT drafts/pending): status sent/delivered/read.
       msg().in("status", ["sent", "delivered", "read"]),
@@ -210,9 +213,9 @@ export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
     const recentInbound: WaInbound[] = (inboundRes.data ?? []).map((r: Record<string, unknown>) => ({
       phone: (r.phone as string) ?? null,
       contactName: (r.contact_name as string) ?? null,
-      text: (r.inbound_text as string) ?? null,
-      isStop: Boolean(r.is_stop),
-      receivedAt: (r.received_at as string) ?? null,
+      text: (r.reply_text as string) ?? null,
+      isStop: false,
+      receivedAt: null,
     }));
 
     return {
