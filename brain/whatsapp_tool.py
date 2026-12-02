@@ -121,27 +121,35 @@ def write_message(understanding: dict, work_order: dict, ask=ask_llm) -> str:
     return message
 
 
-def _personal_rules(understanding: dict, work_order: dict) -> str:
+def _personal_rules(understanding: dict, work_order: dict, website: str | None = None) -> str:
+    cta = (
+        "- END WITH A CLEAR CALL-TO-ACTION that proposes a concrete next step (a quick call or a short demo) AND "
+        f"invites them to the website {website} for more, e.g. 'Would a quick 10-minute call this week work? For more, "
+        f"see {website}.'. One CTA only. Do NOT end with a vague 'how are you currently managing...' question.\n"
+        if website else
+        "- END WITH A CLEAR CALL-TO-ACTION: a short question that proposes a concrete next step (a quick call or a "
+        "short demo), e.g. 'Would a quick 10-minute call this week work?'. Do NOT end with a vague question.\n"
+    )
     return (
         "You are the Master Agent of MOTM Revenue OS. Write ONE short, PERSONALIZED WhatsApp opening message "
         "for the specific prospect given below, for this customer's product.\n"
         "Rules:\n"
         "- Write for THAT prospect. Use their real first name and company by name (no {variables}).\n"
-        "- Max 45 words. Start with 'Hi <first name>,'. No hype, no links.\n"
-        "- END WITH A CLEAR CALL-TO-ACTION: a short question that proposes a concrete next step (a quick call or a "
-        "short demo), e.g. 'Would a quick 10-minute call this week work?' or 'Can I send a 2-minute demo?'. "
-        "Do NOT end with a vague 'how are you currently managing...' question.\n"
-        "- Use only facts about the customer's product from the understanding. Never invent claims or numbers.\n"
+        "- Max 50 words. Start with 'Hi <first name>,'. No hype.\n"
+        + cta
+        + "- Use only facts about the customer's product from the understanding. Never invent claims or numbers.\n"
         "- If the prospect's role/company/city is given, make the opener feel relevant to them.\n\n"
         "Work order:\n" + json.dumps(work_order, ensure_ascii=False)
         + "\n\nCustomer understanding:\n" + json.dumps(understanding, ensure_ascii=False)
     )
 
 
-def write_messages(understanding: dict, work_order: dict, recipients: list[dict], ask=ask_llm_batch) -> list[str]:
+def write_messages(understanding: dict, work_order: dict, recipients: list[dict], website: str | None = None,
+                   ask=ask_llm_batch) -> list[str]:
     """A DISTINCT personalized message per recipient (one LLM call each, batched). FREE call.
-    recipients carry {name, company, city, custom}; the phone is not sent to the LLM."""
-    base = _personal_rules(understanding, work_order)
+    recipients carry {name, company, city, custom}; the phone is not sent to the LLM. website (from the
+    checklist) is woven into each CTA when present."""
+    base = _personal_rules(understanding, work_order, website)
     prompts = [
         base + "\n\nThis prospect:\n" + json.dumps(
             {"first_name": (r.get("name") or "").split()[0] if r.get("name") else "",

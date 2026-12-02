@@ -489,6 +489,44 @@ def auto_approve_seconds(customer: str):
         return None
 
 
+def _looks_like_url(value: str) -> bool:
+    s = (value or "").lower()
+    return "http" in s or "www." in s or any(tld in s for tld in (".com", ".in", ".ai", ".io", ".net", ".org", ".co"))
+
+
+def customer_website(customer: str) -> str | None:
+    """
+    The customer's own website, from their Discovery checklist ("What is your official company website URL?",
+    revenueos_checklist_items). Used for the WhatsApp message CTA. Returns the URL answer, or None when it is
+    not filled in. Fail-open: ANY error, or a selftest customer, returns None (no website in the CTA).
+    """
+    if not customer or customer.startswith(SELFTEST_PREFIX):
+        return None
+    try:
+        projects = (db.table("revenueos_projects").select("id")
+                      .eq("brain_customer_key", customer).limit(1).execute().data) or []
+        project_id = projects[0].get("id") if projects else None
+        if not project_id:
+            return None
+        checklists = (db.table("revenueos_checklists").select("id")
+                        .eq("project_id", project_id).limit(1).execute().data) or []
+        checklist_id = checklists[0].get("id") if checklists else None
+        if not checklist_id:
+            return None
+        items = (db.table("revenueos_checklist_items").select("question, answer")
+                   .eq("checklist_id", checklist_id).execute().data) or []
+        for item in items:
+            question = (item.get("question") or "").lower()
+            answer = (item.get("answer") or "").strip()
+            if "website" in question and answer and _looks_like_url(answer):
+                return answer
+        return None
+    except Exception as error:   # noqa: BLE001 -- optional; must never break a run
+        from orch import brain_log
+        brain_log.write("WARNING", f"whatsapp: could not read the website for {customer}", error=error)
+        return None
+
+
 def agent_voice(customer: str):
     """
     This project's chosen AI calling voice (revenueos_brain_accounts, set in the platform), or None when
