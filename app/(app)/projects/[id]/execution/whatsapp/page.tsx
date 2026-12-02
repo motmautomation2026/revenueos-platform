@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { CheckCheck } from "lucide-react";
 import { requireProject } from "@/lib/auth";
 import { loadWaCredentials, loadWhatsApp, loadWhatsAppApproval, type WhatsAppApproval, type WhatsAppView } from "@/lib/brain/whatsapp";
 import { waEnsureAccount } from "@/lib/brain/whatsapp-tool";
@@ -115,17 +116,57 @@ function SampleMessages({ approval }: { approval: WhatsAppApproval }) {
       <p className="text-sm text-muted-foreground">
         Nothing is sent until you approve. The Brain wrote a{" "}
         <span className="font-medium text-foreground">personalized message for each contact</span>
-        {approval.recipients ? ` (${number.format(approval.recipients)} in total)` : ""} — here are a few. Approve the{" "}
-        <span className="font-medium text-foreground">&ldquo;Approve WhatsApp messages&rdquo;</span> decision on the{" "}
+        {approval.recipients ? ` (${number.format(approval.recipients)} in total)` : ""} — here is how a few will look in
+        WhatsApp. Approve the{" "}
+        <span className="font-medium text-foreground">&ldquo;Approve WhatsApp messages&rdquo;</span> decision on the
         Dashboard to start sending.
       </p>
-      <div className="grid gap-2">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {approval.samples.map((s, i) => (
-          <div key={i} className="grid gap-1 rounded-lg border bg-background p-3">
-            <div className="text-sm font-medium">{s.name || s.phone || `Contact ${i + 1}`}</div>
-            <div className="text-sm whitespace-pre-wrap text-muted-foreground">{s.text || "—"}</div>
-          </div>
+          <WhatsAppChatPreview
+            key={i}
+            name={s.name || s.phone || `Contact ${i + 1}`}
+            phone={s.phone}
+            text={s.text || "—"}
+          />
         ))}
+      </div>
+    </div>
+  );
+}
+
+function initials(name: string): string {
+  return (
+    name
+      .split(/\s+/)
+      .map((w) => w[0])
+      .filter(Boolean)
+      .slice(0, 2)
+      .join("")
+      .toUpperCase() || "?"
+  );
+}
+
+/** A sample rendered to look like an outgoing WhatsApp chat (green header, chat wallpaper, sent bubble). */
+function WhatsAppChatPreview({ name, phone, text }: { name: string; phone: string | null; text: string }) {
+  return (
+    <div className="overflow-hidden rounded-xl border shadow-sm">
+      <div className="flex items-center gap-2 bg-[#008069] px-3 py-2 text-white">
+        <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-white/25 text-xs font-semibold">
+          {initials(name)}
+        </div>
+        <div className="min-w-0">
+          <div className="truncate text-sm leading-tight font-medium">{name}</div>
+          {phone && <div className="truncate text-[11px] leading-tight text-white/80">+{phone}</div>}
+        </div>
+      </div>
+      <div className="min-h-28 bg-[#efeae2] px-3 py-3 dark:bg-[#0b141a]">
+        <div className="ml-auto max-w-[88%] rounded-lg rounded-tr-sm bg-[#d9fdd3] px-2.5 py-1.5 text-[13px] leading-snug text-[#111b21] shadow-sm dark:bg-[#005c4b] dark:text-[#e9edef]">
+          <span className="whitespace-pre-wrap">{text}</span>
+          <span className="mt-0.5 flex items-center justify-end gap-0.5 text-[10px] text-[#667781] dark:text-[#8696a0]">
+            now <CheckCheck className="size-3 text-[#53bdeb]" aria-hidden />
+          </span>
+        </div>
       </div>
     </div>
   );
