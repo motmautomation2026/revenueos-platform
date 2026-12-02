@@ -53,12 +53,9 @@ class WhatsAppMessage(BaseModel):
 class PersonalWhatsAppMessage(BaseModel):
     message: str = Field(
         description=(
-            "ONE short WhatsApp opening message written FOR THIS SPECIFIC prospect, max 45 words, warm and "
-            "human. Use their real first name and company by NAME (not variables). Reference something relevant "
-            "to their company/role if given. Start with 'Hi <first name>,'. END WITH A CLEAR CALL-TO-ACTION: a "
-            "short question proposing a concrete next step (a quick call or a short demo), e.g. 'Would a quick "
-            "10-minute call this week work?' — NOT a vague 'how are you managing…' question. No links, no hype, "
-            "no emoji spam."
+            "A STRUCTURED WhatsApp outreach message for this prospect, with emoji section headers, following the "
+            "EXACT structure in the prompt (hook, greeting, About Us, Core Solutions, Why Choose Us, Industries). "
+            "The contact block (address/phone/email/website) is added separately by code - do NOT include it."
         )
     )
 
@@ -121,35 +118,54 @@ def write_message(understanding: dict, work_order: dict, ask=ask_llm) -> str:
     return message
 
 
-def _personal_rules(understanding: dict, work_order: dict, website: str | None = None) -> str:
-    cta = (
-        "- END WITH A CLEAR CALL-TO-ACTION that proposes a concrete next step (a quick call or a short demo) AND "
-        f"invites them to the website {website} for more, e.g. 'Would a quick 10-minute call this week work? For more, "
-        f"see {website}.'. One CTA only. Do NOT end with a vague 'how are you currently managing...' question.\n"
-        if website else
-        "- END WITH A CLEAR CALL-TO-ACTION: a short question that proposes a concrete next step (a quick call or a "
-        "short demo), e.g. 'Would a quick 10-minute call this week work?'. Do NOT end with a vague question.\n"
-    )
+def _contact_block(profile: dict | None) -> str:
+    """The 📍 / 📞 / 📧 / 🌐 contact block from the checklist profile, built in code so the details are exact.
+    A line is included only when that detail is present."""
+    p = profile or {}
+    lines = []
+    if p.get("location"):
+        lines.append(f"📍 {p['location']}")
+    if p.get("phone"):
+        lines.append(f"📞 {p['phone']}")
+    if p.get("email"):
+        lines.append(f"📧 {p['email']}")
+    if p.get("website"):
+        lines.append(f"🌐 {p['website']}")
+    return "\n".join(lines)
+
+
+def _structured_rules(understanding: dict, work_order: dict, profile: dict | None) -> str:
+    company = (profile or {}).get("company_name") or understanding.get("customer_name") or "us"
     return (
-        "You are the Master Agent of MOTM Revenue OS. Write ONE short, PERSONALIZED WhatsApp opening message "
-        "for the specific prospect given below, for this customer's product.\n"
+        "You are the Master Agent of MOTM Revenue OS. Write a STRUCTURED WhatsApp outreach message for the "
+        "specific prospect below, promoting this customer's business.\n"
+        "Use EXACTLY this structure, keeping the emoji section headers and blank lines between sections:\n\n"
+        "🚨 <ONE engaging pain-point hook line, relevant to THIS prospect's industry/role>\n\n"
+        f"Hi <first name>, Greetings from {company}\n\n"
+        "🏭 About Us\n<1-2 lines on what the company does>\n\n"
+        "⚙️ Our Core Solutions\n<the main products/services as short • bullet lines or a | separated list>\n\n"
+        "💡 Why Choose Us?\n✔️ <benefit>\n✔️ <benefit>\n✔️ <benefit>\n\n"
+        "🏭 Industries We Serve\n<relevant industries, | separated>\n\n"
         "Rules:\n"
-        "- Write for THAT prospect. Use their real first name and company by name (no {variables}).\n"
-        "- Max 50 words. Start with 'Hi <first name>,'. No hype.\n"
-        + cta
-        + "- Use only facts about the customer's product from the understanding. Never invent claims or numbers.\n"
-        "- If the prospect's role/company/city is given, make the opener feel relevant to them.\n\n"
-        "Work order:\n" + json.dumps(work_order, ensure_ascii=False)
-        + "\n\nCustomer understanding:\n" + json.dumps(understanding, ensure_ascii=False)
+        "- Personalize ONLY the 🚨 hook and the 'Hi <first name>' line to this prospect; the rest is the company profile.\n"
+        "- Use ONLY facts from the company profile and understanding below. NEVER invent products, numbers or claims.\n"
+        "- Do NOT write any address, phone, email or website - the contact block is appended automatically. Stop "
+        "after the 'Industries We Serve' section.\n"
+        "- Keep each section tight and scannable. No markdown bold (no **).\n\n"
+        "Company profile (facts):\n" + json.dumps(profile or {}, ensure_ascii=False)
+        + "\n\nWork order:\n" + json.dumps(work_order, ensure_ascii=False)
+        + "\n\nCustomer understanding (product + segments):\n" + json.dumps(understanding, ensure_ascii=False)
     )
 
 
-def write_messages(understanding: dict, work_order: dict, recipients: list[dict], website: str | None = None,
+def write_messages(understanding: dict, work_order: dict, recipients: list[dict], profile: dict | None = None,
                    ask=ask_llm_batch) -> list[str]:
-    """A DISTINCT personalized message per recipient (one LLM call each, batched). FREE call.
-    recipients carry {name, company, city, custom}; the phone is not sent to the LLM. website (from the
-    checklist) is woven into each CTA when present."""
-    base = _personal_rules(understanding, work_order, website)
+    """
+    A structured WhatsApp message per recipient (one LLM call each, batched): the LLM writes a personalized
+    hook + the company sections; the contact block (📍📞📧🌐, from the checklist profile) is appended in code
+    so the details are always exact. FREE call. recipients carry {name, company, city, custom}.
+    """
+    base = _structured_rules(understanding, work_order, profile)
     prompts = [
         base + "\n\nThis prospect:\n" + json.dumps(
             {"first_name": (r.get("name") or "").split()[0] if r.get("name") else "",
@@ -158,9 +174,13 @@ def write_messages(understanding: dict, work_order: dict, recipients: list[dict]
         for r in recipients
     ]
     results = ask(PersonalWhatsAppMessage, prompts, "WhatsApp messages", max_concurrency=5)
-    messages = [(c.message or "").strip() for c in results]
-    if any(not m for m in messages):
-        raise ToolError("WhatsApp messages: the LLM returned an empty message for one or more recipients.")
+    contact = _contact_block(profile)
+    messages = []
+    for content in results:
+        body = (content.message or "").strip()
+        if not body:
+            raise ToolError("WhatsApp messages: the LLM returned an empty message for one or more recipients.")
+        messages.append(body + ("\n\n" + contact if contact else ""))
     return messages
 
 

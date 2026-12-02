@@ -527,6 +527,54 @@ def customer_website(customer: str) -> str | None:
         return None
 
 
+def customer_profile(customer: str) -> dict:
+    """
+    The customer's business profile from their Discovery checklist, for the structured WhatsApp message:
+    company_name, products, location, phone, email, website. Missing fields are simply absent. Fail-open:
+    ANY error, or a selftest customer, returns {} (the message is then built from whatever is present).
+    """
+    if not customer or customer.startswith(SELFTEST_PREFIX):
+        return {}
+    try:
+        projects = (db.table("revenueos_projects").select("id, customer_name, customer_email")
+                      .eq("brain_customer_key", customer).limit(1).execute().data) or []
+        if not projects:
+            return {}
+        project = projects[0]
+        profile = {"company_name": project.get("customer_name"), "email": project.get("customer_email")}
+        checklists = (db.table("revenueos_checklists").select("id")
+                        .eq("project_id", project["id"]).limit(1).execute().data) or []
+        if checklists:
+            items = (db.table("revenueos_checklist_items").select("question, answer")
+                       .eq("checklist_id", checklists[0]["id"]).execute().data) or []
+
+            def find(*keywords, url=False, email=False):
+                for item in items:
+                    question = (item.get("question") or "").lower()
+                    answer = (item.get("answer") or "").strip()
+                    if answer and all(k in question for k in keywords):
+                        if url and not _looks_like_url(answer):
+                            continue
+                        if email and "@" not in answer:
+                            continue
+                        return answer
+                return None
+
+            profile["company_name"] = find("legal name") or profile.get("company_name")
+            profile["products"] = find("products")
+            profile["location"] = find("head office") or find("location")
+            profile["website"] = find("website", url=True)
+            profile["phone"] = find("phone") or find("contact number") or find("mobile")
+            email = find("email", email=True)
+            if email:
+                profile["email"] = email
+        return {key: value for key, value in profile.items() if value}
+    except Exception as error:   # noqa: BLE001 -- optional; must never break a run
+        from orch import brain_log
+        brain_log.write("WARNING", f"whatsapp: could not read the profile for {customer}", error=error)
+        return {}
+
+
 def agent_voice(customer: str):
     """
     This project's chosen AI calling voice (revenueos_brain_accounts, set in the platform), or None when

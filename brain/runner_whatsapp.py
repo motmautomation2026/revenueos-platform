@@ -73,13 +73,13 @@ class RealWhatsAppTools:
                 return None
             raise
 
-    def customer_website(self, customer: str) -> str | None:
-        from supabase_store import customer_website
-        return customer_website(customer)
+    def customer_profile(self, customer: str) -> dict:
+        from supabase_store import customer_profile
+        return customer_profile(customer)
 
-    def write_messages(self, recipients: list[dict], website: str | None = None) -> list[str]:
+    def write_messages(self, recipients: list[dict], profile: dict | None = None) -> list[str]:
         import whatsapp_tool
-        return whatsapp_tool.write_messages(self.understanding, self.work_order, recipients, website)
+        return whatsapp_tool.write_messages(self.understanding, self.work_order, recipients, profile)
 
     def build_request(self, customer: str, recipients: list[dict], messages: list[str], device=None) -> dict:
         import whatsapp_tool
@@ -135,12 +135,13 @@ class FakeWhatsAppTools:
                 "devices": [{"id": 1, "name": "test", "phone": "918000000000",
                              "status": "connected" if self.connected else "disconnected"}]}
 
-    def customer_website(self, customer):
-        return None
+    def customer_profile(self, customer):
+        return {"company_name": "MOTM", "website": "https://example.com", "email": "sales@example.com"}
 
-    def write_messages(self, recipients, website=None):
-        return [f"Hi {(r.get('name') or 'there').split()[0]}, this is MOTM for {r.get('company') or 'your team'}. "
-                "Would a quick 10-minute call this week work?" for r in recipients]
+    def write_messages(self, recipients, profile=None):
+        return [f"\U0001f6a8 Hook for {(r.get('name') or 'there').split()[0]}\n\n"
+                f"Hi {(r.get('name') or 'there').split()[0]}, Greetings from MOTM\n\n\U0001f3ed About Us\nWe help teams.\n\n"
+                "\U0001f310 https://example.com" for r in recipients]
 
     def build_request(self, customer, recipients, messages, device=None):
         out = [{**r, "message": m} for r, m in zip(recipients, messages)]
@@ -225,10 +226,10 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
     # 1. recipients (FREE)
     picked = ctx.free_call("contacts", lambda: _pick(ctx, tools, customer), tool="supabase")
 
-    # 2. messages (FREE, LLM) — one PERSONALIZED message per recipient, CTA uses the customer's website
-    #    (from their checklist) when set. + 3. request (FREE). Made once, reused.
-    website = ctx.free_call("website", lambda: tools.customer_website(customer), tool="supabase")
-    messages = ctx.free_call("messages", lambda: tools.write_messages(picked["recipients"], website), tool="whatsapp")
+    # 2. messages (FREE, LLM) — a STRUCTURED message per recipient (personalized hook + the company profile
+    #    sections + a contact block from the checklist). + 3. request (FREE). Made once, reused.
+    profile = ctx.free_call("profile", lambda: tools.customer_profile(customer), tool="supabase")
+    messages = ctx.free_call("messages", lambda: tools.write_messages(picked["recipients"], profile), tool="whatsapp")
     request = ctx.free_call("request", lambda: tools.build_request(customer, picked["recipients"], messages, device),
                             tool="whatsapp")
     reference = request["reference"]
