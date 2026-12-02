@@ -136,7 +136,7 @@ def _contact_block(profile: dict | None) -> str:
 
 def _structured_rules(understanding: dict, work_order: dict, profile: dict | None, feedback: str | None = None) -> str:
     company = (profile or {}).get("company_name") or understanding.get("customer_name") or "us"
-    note = (f"\nIMPORTANT - the reviewer asked for these changes; apply them to every message: {feedback}\n"
+    note = (f"\nIMPORTANT - the reviewer asked for these changes; apply ALL of them to every message:\n{feedback}\n"
             if feedback else "")
     return note + (
         "You are the Master Agent of MOTM Revenue OS. Write a STRUCTURED WhatsApp outreach message for the "

@@ -34,6 +34,7 @@ DEBUGGING
 """
 
 import os
+import re
 
 from quickicp import TEST_MODE, ToolError
 from runner_kit import RunnerContext, RunnerResult, contacts_split
@@ -41,6 +42,14 @@ from state_store import owned_rows_output
 
 SAMPLES_IN_DECISION = 3
 DONE_STATUSES = {"completed", "cancelled"}
+
+# The platform appends " · via RevenueOS app: <who>" to every answered decision's reason (write.ts). Strip it
+# from a feedback note so that attribution never reaches the LLM as part of the requested change.
+_ATTRIBUTION = re.compile(r"\s*·\s*via RevenueOS app:[^·]*", re.IGNORECASE)
+
+
+def _clean_feedback(reason: str) -> str:
+    return _ATTRIBUTION.sub("", reason or "").strip()
 
 
 # ================= REAL TOOLS =================
@@ -232,7 +241,10 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
     #    new round rewrites them (with the reviewer's note) under a new reference/draft.
     feedbacks = [d for d in ctx.decisions("whatsapp_send") if d["status"] == "answered" and d["answer"] == "feedback"]
     round_n = len(feedbacks)
-    feedback_note = feedbacks[-1]["reason"] if feedbacks else None
+    # Apply ALL the reviewer's change requests cumulatively (not just the latest), each cleaned of the
+    # "via RevenueOS app" attribution, so every round's request keeps being honoured.
+    notes = [_clean_feedback(d["reason"]) for d in feedbacks]
+    feedback_note = "\n".join(f"- {note}" for note in notes if note) or None
     profile = ctx.free_call("profile", lambda: tools.customer_profile(customer), tool="supabase")
     messages = ctx.free_call("messages", lambda: tools.write_messages(picked["recipients"], profile, feedback_note),
                              seq=(round_n or None), tool="whatsapp")
