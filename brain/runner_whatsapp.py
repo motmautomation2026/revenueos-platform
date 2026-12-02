@@ -254,7 +254,7 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
                         + (" (TEST MODE: only WHATSAPP_TEST_NUMBERS)" if TEST_MODE else "")
                         + "? Messages go out paced, from the linked phone. yes = send, no = stop (nobody is messaged).",
                 "reference": reference,
-                "message": message,
+                "message": messages[0] if messages else "",
                 "samples": [{"name": s.get("contact_name"), "phone": s.get("phone"), "text": s.get("text")}
                             for s in samples]})
         # 7. approve + 8. start (PAID; resent on crash)
