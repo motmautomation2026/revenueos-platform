@@ -55,8 +55,10 @@ class PersonalWhatsAppMessage(BaseModel):
         description=(
             "ONE short WhatsApp opening message written FOR THIS SPECIFIC prospect, max 45 words, warm and "
             "human. Use their real first name and company by NAME (not variables). Reference something relevant "
-            "to their company/role if given. Start with 'Hi <first name>,'. End with ONE short question. "
-            "No links, no hype words, no emoji spam."
+            "to their company/role if given. Start with 'Hi <first name>,'. END WITH A CLEAR CALL-TO-ACTION: a "
+            "short question proposing a concrete next step (a quick call or a short demo), e.g. 'Would a quick "
+            "10-minute call this week work?' — NOT a vague 'how are you managing…' question. No links, no hype, "
+            "no emoji spam."
         )
     )
 
@@ -125,7 +127,10 @@ def _personal_rules(understanding: dict, work_order: dict) -> str:
         "for the specific prospect given below, for this customer's product.\n"
         "Rules:\n"
         "- Write for THAT prospect. Use their real first name and company by name (no {variables}).\n"
-        "- Max 45 words. Start with 'Hi <first name>,'. End with ONE short question. No hype, no links.\n"
+        "- Max 45 words. Start with 'Hi <first name>,'. No hype, no links.\n"
+        "- END WITH A CLEAR CALL-TO-ACTION: a short question that proposes a concrete next step (a quick call or a "
+        "short demo), e.g. 'Would a quick 10-minute call this week work?' or 'Can I send a 2-minute demo?'. "
+        "Do NOT end with a vague 'how are you currently managing...' question.\n"
         "- Use only facts about the customer's product from the understanding. Never invent claims or numbers.\n"
         "- If the prospect's role/company/city is given, make the opener feel relevant to them.\n\n"
         "Work order:\n" + json.dumps(work_order, ensure_ascii=False)
