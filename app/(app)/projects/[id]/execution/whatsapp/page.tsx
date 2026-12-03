@@ -104,8 +104,8 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
 
           {wa.recentInbound.length > 0 && (
             <div className="grid gap-3">
-              <SectionTitle>Recent replies</SectionTitle>
-              <InboundTable rows={wa.recentInbound} />
+              <SectionTitle aside={`${number.format(wa.totals.replied)} total`}>Recent replies</SectionTitle>
+              <ReplyConversations rows={wa.recentInbound} />
             </div>
           )}
         </>
@@ -214,25 +214,37 @@ function CampaignTable({ campaigns }: { campaigns: WhatsAppView["campaigns"] }) 
   );
 }
 
-function InboundTable({ rows }: { rows: WhatsAppView["recentInbound"] }) {
+/** Each reply shown as a WhatsApp conversation: the message we sent, then the contact's reply. */
+function ReplyConversations({ rows }: { rows: WhatsAppView["recentInbound"] }) {
   return (
-    <div className="overflow-x-auto rounded-xl border">
-      <table className="w-full text-sm">
-        <thead className="bg-muted/50 text-left text-xs text-muted-foreground">
-          <tr>
-            <th className="px-3 py-2 font-medium">Contact</th>
-            <th className="px-3 py-2 font-medium">Reply</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r, i) => (
-            <tr key={i} className="border-t">
-              <td className="px-3 py-2 whitespace-nowrap">{r.contactName || r.phone || "—"}</td>
-              <td className="px-3 py-2 text-muted-foreground">{r.text || "—"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      {rows.map((r, i) => (
+        <div key={i} className="overflow-hidden rounded-xl border shadow-sm">
+          <div className="flex items-center gap-2 bg-[#008069] px-3 py-2 text-white">
+            <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-white/25 text-xs font-semibold">
+              {initials(r.contactName || r.phone || "?")}
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-sm leading-tight font-medium">{r.contactName || r.phone || "Contact"}</div>
+              {r.phone && <div className="truncate text-[11px] leading-tight text-white/80">+{r.phone}</div>}
+            </div>
+          </div>
+          <div className="grid gap-2 bg-[#efeae2] px-3 py-3 dark:bg-[#0b141a]">
+            {r.sentText && (
+              <div className="ml-auto max-w-[88%] rounded-lg rounded-tr-sm bg-[#d9fdd3] px-2.5 py-1.5 text-[12px] leading-snug text-[#111b21] shadow-sm dark:bg-[#005c4b] dark:text-[#e9edef]">
+                <span className="line-clamp-4 whitespace-pre-wrap">{r.sentText}</span>
+                <span className="mt-0.5 flex items-center justify-end gap-0.5 text-[10px] text-[#667781] dark:text-[#8696a0]">
+                  you <CheckCheck className="size-3 text-[#53bdeb]" aria-hidden />
+                </span>
+              </div>
+            )}
+            <div className="mr-auto max-w-[88%] rounded-lg rounded-tl-sm bg-white px-2.5 py-1.5 text-[13px] leading-snug text-[#111b21] shadow-sm dark:bg-[#202c33] dark:text-[#e9edef]">
+              <span className="whitespace-pre-wrap font-medium">{r.text || "—"}</span>
+              <span className="mt-0.5 block text-[10px] text-[#667781] dark:text-[#8696a0]">their reply</span>
+            </div>
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

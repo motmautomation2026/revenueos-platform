@@ -25,7 +25,10 @@ export type WaCampaign = {
 export type WaInbound = {
   phone: string | null;
   contactName: string | null;
+  /** The contact's reply. */
   text: string | null;
+  /** The message we sent them (so the reply can be shown in context). */
+  sentText: string | null;
   isStop: boolean;
   receivedAt: string | null;
 };
@@ -178,7 +181,7 @@ export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
       // phone/time correlation). This never includes unrelated messages the linked phone receives.
       db
         .from("whatsapp_messages")
-        .select("phone,contact_name,reply_text")
+        .select("phone,contact_name,reply_text,message_text")
         .eq("client_reference", ref)
         .not("reply_text", "is", null)
         .order("id", { ascending: false })
@@ -222,6 +225,7 @@ export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
       phone: (r.phone as string) ?? null,
       contactName: (r.contact_name as string) ?? null,
       text: (r.reply_text as string) ?? null,
+      sentText: (r.message_text as string) ?? null,
       isStop: false,
       receivedAt: null,
     }));
