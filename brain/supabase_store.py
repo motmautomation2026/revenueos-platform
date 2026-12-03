@@ -575,6 +575,24 @@ def customer_profile(customer: str) -> dict:
         return {}
 
 
+def whatsapp_draft_references(customer: str) -> list[str]:
+    """
+    References of this customer's DRAFT WhatsApp campaigns (synced whatsapp_campaigns). The WhatsApp runner
+    cancels the drafts it is superseding so unapproved drafts do not pile up. Fail-open: [] on any error or
+    a selftest customer.
+    """
+    if not customer or customer.startswith(SELFTEST_PREFIX):
+        return []
+    try:
+        rows = (db.table("whatsapp_campaigns").select("reference")
+                  .eq("client_reference", customer).eq("status", "draft").execute().data) or []
+        return [row["reference"] for row in rows if row.get("reference")]
+    except Exception as error:   # noqa: BLE001 -- cleanup helper; must never break a run
+        from orch import brain_log
+        brain_log.write("WARNING", f"whatsapp: could not list drafts for {customer}", error=error)
+        return []
+
+
 def agent_voice(customer: str):
     """
     This project's chosen AI calling voice (revenueos_brain_accounts, set in the platform), or None when

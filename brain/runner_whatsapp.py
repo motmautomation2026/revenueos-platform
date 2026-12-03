@@ -116,6 +116,14 @@ class RealWhatsAppTools:
         import whatsapp_tool
         return whatsapp_tool.call_api("GET", f"/campaigns/{reference}", params={"client_reference": customer})
 
+    def draft_references(self, customer: str) -> list[str]:
+        from supabase_store import whatsapp_draft_references
+        return whatsapp_draft_references(customer)
+
+    def cancel(self, reference: str, customer: str) -> dict:
+        import whatsapp_tool
+        return whatsapp_tool.call_api("POST", f"/campaigns/{reference}/cancel", body={"client_reference": customer})
+
     def test_numbers(self) -> list[str]:
         import whatsapp_tool
         return whatsapp_tool.test_numbers()
@@ -188,6 +196,12 @@ class FakeWhatsAppTools:
         return {"reference": reference, "status": status,
                 "messages": {"sent": len((self.last or {}).get("recipients", [])) if status == "completed" else 0},
                 "replied": 0}
+
+    def draft_references(self, customer):
+        return []
+
+    def cancel(self, reference, customer):
+        return {"reference": reference, "status": "cancelled"}
 
     def test_numbers(self):
         return list(self.numbers)
@@ -265,6 +279,16 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
     # 4. launch a DRAFT (PAID; the tool de-duplicates by our reference)
     ctx.resendable_call("launch", f"{reference}:launch", lambda: tools.launch(request),
                         {"reference": reference, "auto_start": False}, tool="whatsapp")
+
+    # Remove superseded drafts: each regeneration round / re-run made a NEW draft; cancel the customer's
+    # OTHER drafts so unapproved drafts do not pile up. The approved/running campaign is not a draft, so it
+    # is never cancelled. Best-effort: a failure is ignored (it may already be gone).
+    for old_ref in tools.draft_references(customer):
+        if old_ref and old_ref != reference:
+            try:
+                tools.cancel(old_ref, customer)
+            except ToolError:
+                pass
 
     # 5./6. a human approves (yes), stops (no), or asks to Improve (feedback -> regenerated above, re-ask).
     started = [r for r in ctx.steps("start") if r["status"] == "done"]

@@ -95,7 +95,7 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
             <StatTile label="Opted out" value={number.format(wa.totals.optOuts)} note="Replied STOP — never messaged again" />
           </div>
 
-          {wa.campaigns.some((c) => (c.status ?? "").toLowerCase() !== "draft") && (
+          {wa.campaigns.some((c) => ["running", "paused", "completed"].includes((c.status ?? "").toLowerCase())) && (
             <div className="grid gap-3">
               <SectionTitle aside={wa.totals.drafts ? `${number.format(wa.totals.drafts)} drafts hidden` : undefined}>
                 Campaigns
@@ -198,7 +198,7 @@ function StatusBadge({ status }: { status: string | null }) {
 
 /** Real campaigns (drafts hidden) as cards with a status badge and a send-progress bar. */
 function CampaignCards({ campaigns }: { campaigns: WhatsAppView["campaigns"] }) {
-  const shown = campaigns.filter((c) => (c.status ?? "").toLowerCase() !== "draft");
+  const shown = campaigns.filter((c) => ["running", "paused", "completed"].includes((c.status ?? "").toLowerCase()));
   return (
     <div className="grid gap-2">
       {shown.map((c, i) => {
