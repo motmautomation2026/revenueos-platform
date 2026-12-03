@@ -44,7 +44,7 @@ export type WhatsAppView = {
     drafts: number;
     /** Actually sent (status sent/delivered/read) — NOT drafts/queued. */
     sent: number;
-    /** Created but not sent yet (draft/pending). */
+    /** Still to send in the campaigns that are actually running/paused (not abandoned drafts). */
     queued: number;
     delivered: number;
     read: number;
@@ -158,7 +158,6 @@ export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
       campaignsRes,
       inboundRes,
       sent,
-      queued,
       delivered,
       read,
       replied,
@@ -186,7 +185,6 @@ export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
         .limit(15),
       // Actually sent (NOT drafts/pending): status sent/delivered/read.
       msg().in("status", ["sent", "delivered", "read"]),
-      msg().eq("status", "pending"),
       msg().in("status", ["delivered", "read"]),
       msg().eq("status", "read"),
       msg().not("reply_text", "is", null),
@@ -237,7 +235,10 @@ export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
         campaigns: campaignCount.count ?? 0,
         drafts: draftCampaigns.count ?? 0,
         sent: sent.count ?? 0,
-        queued: queued.count ?? 0,
+        // Still to send = remaining of the campaigns actually running/paused (NOT abandoned drafts).
+        queued: campaigns
+          .filter((c) => c.status === "running" || c.status === "paused")
+          .reduce((total, c) => total + Math.max(0, c.total - c.sent), 0),
         delivered: delivered.count ?? 0,
         read: read.count ?? 0,
         replied: replied.count ?? 0,

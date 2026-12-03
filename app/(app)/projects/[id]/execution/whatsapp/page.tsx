@@ -61,7 +61,7 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
             <StatTile
               label="Messages sent"
               value={number.format(wa.totals.sent)}
-              note={wa.totals.queued ? `${number.format(wa.totals.queued)} queued in drafts (not sent)` : undefined}
+              note={wa.totals.queued ? `${number.format(wa.totals.queued)} still to send` : undefined}
             />
             <StatTile
               label="Delivered"
