@@ -95,10 +95,12 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
             <StatTile label="Opted out" value={number.format(wa.totals.optOuts)} note="Replied STOP — never messaged again" />
           </div>
 
-          {wa.campaigns.length > 0 && (
+          {wa.campaigns.some((c) => (c.status ?? "").toLowerCase() !== "draft") && (
             <div className="grid gap-3">
-              <SectionTitle>Campaigns</SectionTitle>
-              <CampaignTable campaigns={wa.campaigns} />
+              <SectionTitle aside={wa.totals.drafts ? `${number.format(wa.totals.drafts)} drafts hidden` : undefined}>
+                Campaigns
+              </SectionTitle>
+              <CampaignCards campaigns={wa.campaigns} />
             </div>
           )}
 
@@ -181,35 +183,54 @@ function WhatsAppChatPreview({ name, phone, text }: { name: string; phone: strin
   );
 }
 
-function CampaignTable({ campaigns }: { campaigns: WhatsAppView["campaigns"] }) {
+function StatusBadge({ status }: { status: string | null }) {
+  const s = (status ?? "").toLowerCase();
+  const tone =
+    s === "running"
+      ? "bg-emerald-500/15 text-emerald-700"
+      : s === "paused"
+        ? "bg-amber-500/15 text-amber-800"
+        : s === "completed"
+          ? "bg-blue-500/15 text-blue-700"
+          : "bg-muted text-muted-foreground";
+  return <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium capitalize", tone)}>{status || "—"}</span>;
+}
+
+/** Real campaigns (drafts hidden) as cards with a status badge and a send-progress bar. */
+function CampaignCards({ campaigns }: { campaigns: WhatsAppView["campaigns"] }) {
+  const shown = campaigns.filter((c) => (c.status ?? "").toLowerCase() !== "draft");
   return (
-    <div className="overflow-x-auto rounded-xl border">
-      <table className="w-full text-sm">
-        <thead className="bg-muted/50 text-left text-xs text-muted-foreground">
-          <tr>
-            <th className="px-3 py-2 font-medium">Campaign</th>
-            <th className="px-3 py-2 font-medium">Status</th>
-            <th className="px-3 py-2 text-right font-medium">Recipients</th>
-            <th className="px-3 py-2 text-right font-medium">Sent</th>
-            <th className="px-3 py-2 text-right font-medium">Replies</th>
-            <th className="px-3 py-2 text-right font-medium">Failed</th>
-            <th className="px-3 py-2 font-medium">Created</th>
-          </tr>
-        </thead>
-        <tbody>
-          {campaigns.map((c, i) => (
-            <tr key={c.reference ?? i} className="border-t">
-              <td className="px-3 py-2">{c.name || c.reference || "—"}</td>
-              <td className="px-3 py-2 capitalize">{c.status || "—"}</td>
-              <td className="px-3 py-2 text-right tabular-nums">{number.format(c.total)}</td>
-              <td className="px-3 py-2 text-right tabular-nums">{number.format(c.sent)}</td>
-              <td className="px-3 py-2 text-right tabular-nums">{number.format(c.replied)}</td>
-              <td className={cn("px-3 py-2 text-right tabular-nums", c.failed > 0 && "text-amber-700")}>{number.format(c.failed)}</td>
-              <td className="px-3 py-2 text-muted-foreground">{c.createdAt ? dateTime.format(new Date(c.createdAt)) : "—"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div className="grid gap-2">
+      {shown.map((c, i) => {
+        const pct = c.total ? Math.round((c.sent / c.total) * 100) : 0;
+        const paused = (c.status ?? "").toLowerCase() === "paused";
+        return (
+          <div key={c.reference ?? i} className="grid gap-2 rounded-xl border p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="truncate font-medium">{c.name || c.reference || "Campaign"}</span>
+              <StatusBadge status={c.status} />
+              {c.createdAt && (
+                <span className="ml-auto text-xs whitespace-nowrap text-muted-foreground">
+                  {dateTime.format(new Date(c.createdAt))}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-3">
+              <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted" aria-hidden>
+                <div className="h-full rounded-full bg-emerald-600" style={{ width: `${Math.min(100, pct)}%` }} />
+              </div>
+              <span className="text-xs whitespace-nowrap tabular-nums text-muted-foreground">
+                {number.format(c.sent)} / {number.format(c.total)} sent
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+              <span>{number.format(c.replied)} replies</span>
+              {c.failed > 0 && <span className="text-amber-700">{number.format(c.failed)} failed</span>}
+              {paused && <span>Paused at the daily cap — resumes in the next sending window (09:30–17:30 IST)</span>}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
