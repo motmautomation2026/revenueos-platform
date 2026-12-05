@@ -72,20 +72,37 @@ const EMPTY: WhatsAppView = {
 
 export type WaSample = { name: string | null; phone: string | null; text: string | null };
 
+/** Lifecycle of the latest whatsapp_send decision, so the samples can be shown before AND after sending. */
+export type WaApprovalStatus = "waiting" | "approved" | "declined";
+
 export type WhatsAppApproval = {
-  /** There is an open whatsapp_send decision: the Brain wrote the messages and is waiting to send. */
+  /** There is a whatsapp_send decision (open or answered) carrying sample messages to show. */
+  present: boolean;
+  /** The decision is still open: the Brain is waiting for the person to approve before sending. */
   pending: boolean;
+  /** waiting (open) · approved (answered yes) · declined (answered no/feedback). */
+  status: WaApprovalStatus;
   decisionId: number | null;
   reference: string | null;
   recipients: number | null;
   samples: WaSample[];
 };
 
-const NO_APPROVAL: WhatsAppApproval = { pending: false, decisionId: null, reference: null, recipients: null, samples: [] };
+const NO_APPROVAL: WhatsAppApproval = {
+  present: false,
+  pending: false,
+  status: "waiting",
+  decisionId: null,
+  reference: null,
+  recipients: null,
+  samples: [],
+};
 
 /**
- * The open "whatsapp_send" approval for this project, if any — the 3 sample messages the Brain wrote,
- * shown on the WhatsApp tab the way the Email tab shows its sample emails. Read-only, fail-open.
+ * The latest "whatsapp_send" decision for this project — the sample messages the Brain wrote, shown on the
+ * WhatsApp tab the way the Email tab shows its sample emails. Like email (see tools.ts approvalOf), the
+ * samples live on the decision row forever, so we find it by kind regardless of status and keep showing
+ * them after approval — only the header changes (waiting → approved). Read-only, fail-open.
  */
 export async function loadWhatsAppApproval(projectId: string): Promise<WhatsAppApproval> {
   const ref = await brainCustomerFor(projectId);
@@ -102,13 +119,14 @@ export async function loadWhatsAppApproval(projectId: string): Promise<WhatsAppA
     if (!runId) return NO_APPROVAL;
     const { data: decisions } = await db
       .from("brain_decisions")
-      .select("id, question")
+      .select("id, question, status, answer")
       .eq("run_id", runId)
       .eq("kind", "whatsapp_send")
-      .eq("status", "open")
       .order("id", { ascending: false })
       .limit(1);
-    const row = decisions?.[0] as { id: number; question: Record<string, unknown> } | undefined;
+    const row = decisions?.[0] as
+      | { id: number; question: Record<string, unknown>; status: string | null; answer: string | null }
+      | undefined;
     if (!row) return NO_APPROVAL;
     const q = row.question ?? {};
     const rawSamples = Array.isArray(q.samples) ? (q.samples as Record<string, unknown>[]) : [];
@@ -118,8 +136,12 @@ export async function loadWhatsAppApproval(projectId: string): Promise<WhatsAppA
       text: (s.text as string) ?? null,
     }));
     const m = /to\s+(\d+)\s+contact/i.exec(String(q.text ?? ""));
+    const open = row.status === "open";
+    const status: WaApprovalStatus = open ? "waiting" : row.answer === "yes" ? "approved" : "declined";
     return {
-      pending: true,
+      present: true,
+      pending: open,
+      status,
       decisionId: row.id,
       reference: (q.reference as string) ?? null,
       recipients: m ? Number(m[1]) : null,

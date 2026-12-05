@@ -47,7 +47,7 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
 
       <WhatsAppLinkCard projectId={project.id} account={account} toolUrl={TOOL_URL} />
 
-      {approval.pending && <SampleMessages approval={approval} />}
+      {approval.present && <SampleMessages approval={approval} />}
 
       {nothingYet ? (
         <EmptyTool>
@@ -121,16 +121,39 @@ function rate(n: number, of: number): number | null {
 }
 
 function SampleMessages({ approval }: { approval: WhatsAppApproval }) {
+  // Shown before AND after sending (like the Email tab's sample emails). Only the header + wording change.
+  const perContact = (
+    <span className="font-medium text-foreground">personalized message for each contact</span>
+  );
+  const total = approval.recipients ? ` (${number.format(approval.recipients)} in total)` : "";
+  const theme =
+    approval.status === "waiting"
+      ? { frame: "border-amber-500/50 bg-amber-500/5", aside: "Waiting for your approval" }
+      : approval.status === "approved"
+        ? { frame: "border-emerald-500/40 bg-emerald-500/5", aside: "Approved — these were sent" }
+        : { frame: "border-border bg-muted/30", aside: "Not approved" };
   return (
-    <div className="grid gap-3 rounded-xl border border-amber-500/50 bg-amber-500/5 p-4">
-      <SectionTitle aside="Waiting for your approval">Sample messages</SectionTitle>
+    <div className={cn("grid gap-3 rounded-xl border p-4", theme.frame)}>
+      <SectionTitle aside={theme.aside}>Sample messages</SectionTitle>
       <p className="text-sm text-muted-foreground">
-        Nothing is sent until you approve. The Brain wrote a{" "}
-        <span className="font-medium text-foreground">personalized message for each contact</span>
-        {approval.recipients ? ` (${number.format(approval.recipients)} in total)` : ""} — here is how a few will look in
-        WhatsApp. Approve the{" "}
-        <span className="font-medium text-foreground">&ldquo;Approve WhatsApp messages&rdquo;</span> decision on the
-        Dashboard to start sending.
+        {approval.status === "waiting" ? (
+          <>
+            Nothing is sent until you approve. The Brain wrote a {perContact}
+            {total} — here is how a few will look in WhatsApp. Approve the{" "}
+            <span className="font-medium text-foreground">&ldquo;Approve WhatsApp messages&rdquo;</span> decision on the
+            Dashboard to start sending.
+          </>
+        ) : approval.status === "approved" ? (
+          <>
+            You approved these. The Brain wrote a {perContact}
+            {total} — here is how a few looked in WhatsApp when they went out.
+          </>
+        ) : (
+          <>
+            These were not approved, so nothing was sent. The Brain wrote a {perContact}
+            {total} — here is how a few would have looked in WhatsApp.
+          </>
+        )}
       </p>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {approval.samples.map((s, i) => (
