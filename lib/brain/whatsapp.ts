@@ -210,8 +210,9 @@ export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
         .limit(15),
       // Actually sent (NOT drafts/pending): status sent/delivered/read.
       msg().in("status", ["sent", "delivered", "read"]),
-      msg().in("status", ["delivered", "read"]),
-      msg().eq("status", "read"),
+      // Ticks live in delivery_status (status stays 'sent' once sent).
+      msg().in("delivery_status", ["delivered", "read"]),
+      msg().eq("delivery_status", "read"),
       msg().not("reply_text", "is", null),
       msg().in("status", ["failed", "invalid", "not_whatsapp"]),
       db.from("whatsapp_inbound_messages").select("*", { count: "exact", head: true }).eq("client_reference", ref),
