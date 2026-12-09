@@ -1,1 +1,9 @@
-"""weekly/: Phase B planning numbers (rates from real results, every sending limit, the realism check). Nothing imports it yet."""
+"""weekly/: Phase B planning (rates from real results, every sending limit, the realism check, month targets, the
+weekly planner). Only master_agent.py and orch/load.py import it, and only weekly.targets (tools/baseline.py)."""
+
+import os
+
+
+def weekly_mode() -> bool:
+    """The one emergency setting: brain env WEEKLY_MODE, on unless set to off / 0 / false / no (= today's behaviour)."""
+    return (os.getenv("WEEKLY_MODE") or "on").strip().lower() not in {"off", "0", "false", "no"}

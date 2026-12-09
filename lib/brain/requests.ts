@@ -64,7 +64,23 @@ export type MonthPlanView = {
   kpis: string[];
   reviewNotes: string[];
   revenue: { label: string; value: string }[];
+  /** Weekly mode: the Brain's suggestion (realism check). Null when the plan carries none (WEEKLY_MODE off). */
+  suggestedTarget: number | null;
+  leadBudget: number | null;
 };
+
+/** The largest month target / lead budget the screen accepts. */
+export const MAX_MONTH_NUMBER = 1_000_000;
+
+const wholeNumber = (value: unknown): number | null =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_MONTH_NUMBER ? value : null;
+
+/** Why the month numbers cannot be saved, or null if they can. The server checks again (brain_targets). */
+export function monthNumbersProblem(target: unknown, leadBudget: unknown): string | null {
+  if (wholeNumber(target) === null) return `The target must be a whole number from 0 to ${MAX_MONTH_NUMBER}.`;
+  if (wholeNumber(leadBudget) === null) return `The lead budget must be a whole number from 0 to ${MAX_MONTH_NUMBER}.`;
+  return null;
+}
 
 const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 const list = (value: unknown): string[] => (Array.isArray(value) ? value.map(text).filter(Boolean) : []);
@@ -106,6 +122,8 @@ export function readMonthPlan(plan: unknown, revenueAnalysis: unknown): MonthPla
     kpis: list(source.kpis_to_track),
     reviewNotes: list(source.review_notes),
     revenue: revenueFacts,
+    suggestedTarget: wholeNumber(source.suggested_target),
+    leadBudget: wholeNumber(source.suggested_target) === null ? null : wholeNumber(source.lead_budget),
   };
 }
 

@@ -15,6 +15,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { RunModeFields } from "@/components/brain/run-mode-fields";
 import { stagingSchema, type StagingSettings } from "@/lib/brain/staging";
@@ -22,6 +23,7 @@ import {
   MAX_ANSWER_TEXT,
   REQUEST_STEPS,
   failedWhile,
+  monthNumbersProblem,
   planAnswerProblem,
   suggestedChange,
   requestStepIndex,
@@ -183,7 +185,7 @@ export function RequestPanel({
           message={request.brainMessage}
           busy={busy}
           cancel={cancel}
-          onAnswer={(answer, note) => void run(answer, () => answerMonthPlan({ ...ids, answer, note }))}
+          onAnswer={(answer, note, numbers) => void run(answer, () => answerMonthPlan({ ...ids, answer, note, numbers }))}
         />
       )}
       {request.stage === "needs_approval" && !request.plan && (
@@ -330,10 +332,13 @@ function Approval({
   message: string | null;
   busy: string | null;
   cancel: React.ReactNode;
-  onAnswer: (answer: PlanAnswer, note: string) => void;
+  onAnswer: (answer: PlanAnswer, note: string, numbers?: { target: number; leadBudget: number }) => void;
 }) {
   const [note, setNote] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
+  const [target, setTarget] = useState(String(plan.suggestedTarget ?? ""));
+  const [leadBudget, setLeadBudget] = useState(String(plan.leadBudget ?? ""));
+  const hasNumbers = plan.suggestedTarget !== null;
   const broken = errors.length;
   const weeks = [...new Set(plan.tasks.map((task) => task.week ?? 0))].sort((a, b) => a - b);
 
@@ -344,7 +349,13 @@ function Approval({
       if (choice !== "yes") document.getElementById("plan-answer-note")?.focus();
       return;
     }
-    onAnswer(choice, note);
+    if (!hasNumbers || choice === "changes") return onAnswer(choice, note);
+    // Number("") is 0, so an emptied field is refused instead of saved as 0.
+    const numbers = { target: target.trim() ? Number(target) : NaN, leadBudget: leadBudget.trim() ? Number(leadBudget) : NaN };
+    const numbersProblem = monthNumbersProblem(numbers.target, numbers.leadBudget);
+    setProblem(numbersProblem);
+    if (numbersProblem) return;
+    onAnswer(choice, note, numbers);
   };
 
   return (
@@ -451,6 +462,58 @@ function Approval({
         <PlanList title="Still missing or blocked" items={plan.blocked} />
         <PlanList title="Measures being tracked" items={plan.kpis} />
       </div>
+
+      {hasNumbers && (
+        <div className="grid gap-3 rounded-lg border p-3">
+          <div>
+            <h4 className="text-sm font-medium">This month&apos;s numbers</h4>
+            <p className="text-xs text-muted-foreground">
+              Suggested from your sending limits and past results. Change them if you want; the Brain plans each week
+              from them.
+            </p>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-1">
+              <label htmlFor="plan-target" className="text-sm">
+                Target: interested leads this month
+              </label>
+              <Input
+                id="plan-target"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                step={1}
+                value={target}
+                disabled={busy !== null}
+                onChange={(e) => {
+                  setTarget(e.target.value);
+                  setProblem(null);
+                }}
+              />
+              <p className="text-xs text-muted-foreground">Suggested: {plan.suggestedTarget}</p>
+            </div>
+            <div className="grid gap-1">
+              <label htmlFor="plan-lead-budget" className="text-sm">
+                Lead budget: people bought this month
+              </label>
+              <Input
+                id="plan-lead-budget"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                step={1}
+                value={leadBudget}
+                disabled={busy !== null}
+                onChange={(e) => {
+                  setLeadBudget(e.target.value);
+                  setProblem(null);
+                }}
+              />
+              <p className="text-xs text-muted-foreground">Suggested: {plan.leadBudget ?? "none"}</p>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="grid gap-2 border-t pt-4">
         <label htmlFor="plan-answer-note" className="text-sm font-medium">

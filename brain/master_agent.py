@@ -78,6 +78,7 @@ from quickicp import (COUNTED_TOOL_TASKS, LLM_TIMEOUT_LONG, ToolError, ask_llm, 
                       percent_base, percent_of, usage_summary, TEST_MODE)
 import platform_approval
 from brain_memory import lessons_text
+from weekly.targets import month_plan_targets
 
 _LESSONS: dict = {}
 
@@ -1073,9 +1074,15 @@ def main(document_path: str = "data/extracted.txt") -> None:
     }, config)
 
     approval, errors_at_approval = None, []
+    # Weekly mode: the realism check's numbers (target in interested leads + lead budget) go with the plan the person
+    # approves; the platform shows them as editable numbers. {} = WEEKLY_MODE off or a source unreadable: as before.
+    targets = month_plan_targets((os.getenv("CUSTOMER_KEY") or "").strip())
     while "__interrupt__" in state:
         print_analysis(state["revenue_analysis"])
         print_plan(state["month_plan"])
+        if targets:
+            print(f"\nSuggested for the month: {targets['suggested_target']} interested leads, "
+                  f"lead budget {targets['lead_budget']} people (change them in the platform).")
         errors = state.get("plan_errors") or []
         if errors:
             print("\n⚠ The plan still breaks these rules after 3 attempts. Tell the agent how to fix them:")
@@ -1083,7 +1090,8 @@ def main(document_path: str = "data/extracted.txt") -> None:
                 print("  -", error)
         # Code decides: a plain 'yes' is refused while rules are broken; 'override' needs a reason.
         if platform:
-            reader = platform.reader(state, errors)
+            shown = {**state, "month_plan": {**state["month_plan"].model_dump(mode="json"), **targets}} if targets else state
+            reader = platform.reader(shown, errors)
             approval, errors_at_approval = ask_approval(errors, read=reader), errors
             approver = reader.approved_by or approver
         else:
@@ -1102,7 +1110,10 @@ def main(document_path: str = "data/extracted.txt") -> None:
                       ("month_plan", "data/month_plan.json")]:
         if key in state:
             with open(path, "w", encoding="utf-8") as file:
-                file.write(state[key].model_dump_json(indent=2))
+                if key == "month_plan" and targets:
+                    file.write(json.dumps({**state[key].model_dump(mode="json"), **targets}, indent=2, ensure_ascii=False))
+                else:
+                    file.write(state[key].model_dump_json(indent=2))
             print(f"Saved {key} to {path}")
 
     work_orders = state.get("work_orders", [])

@@ -8,6 +8,7 @@ import {
   APPROVER_MAX,
   buildRequestView,
   compulsoryProblems,
+  monthNumbersProblem,
   planAnswerProblem,
   readMonthPlan,
   type BrainRequestRow,
@@ -165,14 +166,25 @@ export async function answerRequest(input: {
   answer: PlanAnswer;
   note: string;
   answeredBy: string;
+  /** The month numbers as the person left them (weekly mode); absent = the Brain's suggestion unchanged. */
+  numbers?: { target: number; leadBudget: number };
 }): Promise<RequestResult> {
   const admin = createAdminClient();
   const { data: row } = await admin
     .from(TABLE)
-    .select("id, status, answer, plan_errors, plan, revenue_analysis")
+    .select("id, status, answer, plan_errors, plan, revenue_analysis, customer_key, month")
     .eq("id", input.requestId)
     .eq("project_id", input.projectId) // never another project's request
-    .maybeSingle<{ id: string; status: string; answer: string | null; plan_errors: unknown; plan: unknown; revenue_analysis: unknown }>();
+    .maybeSingle<{
+      id: string;
+      status: string;
+      answer: string | null;
+      plan_errors: unknown;
+      plan: unknown;
+      revenue_analysis: unknown;
+      customer_key: string | null;
+      month: string | null;
+    }>();
   if (!row) return { ok: false, error: "This request no longer exists." };
   if (row.status !== "awaiting_approval") return { ok: false, error: "The month plan is not waiting for approval any more." };
   if (row.answer) return { ok: false, error: "An answer was already sent. The Brain is reading it." };
@@ -183,6 +195,33 @@ export async function answerRequest(input: {
   const note = input.note.trim();
   const problem = planAnswerProblem(input.answer, note, broken, compulsory.length);
   if (problem) return { ok: false, error: problem };
+
+  // Weekly mode: the approved month numbers are saved BEFORE the approval, so the Brain finds them when it loads the
+  // run; if they cannot be saved, nothing is approved. shortcut: two people approving at once may leave the second
+  // person's numbers (the first answer wins); fine while one person approves a plan.
+  const plan = readMonthPlan(row.plan, row.revenue_analysis);
+  if (input.answer !== "changes" && plan?.suggestedTarget != null) {
+    const target = input.numbers?.target ?? plan.suggestedTarget;
+    const leadBudget = input.numbers?.leadBudget ?? plan.leadBudget ?? 0;
+    const numbersProblem = monthNumbersProblem(target, leadBudget);
+    if (numbersProblem) return { ok: false, error: numbersProblem };
+    if (!row.customer_key || !row.month) return { ok: false, error: "This request has no month yet. Try again shortly." };
+    const { error: saveError } = await admin.from("brain_targets").upsert(
+      {
+        run_key: `${row.customer_key}-${row.month}`,
+        customer: row.customer_key,
+        month: row.month,
+        target_interested: target,
+        lead_budget: leadBudget,
+        suggested_target: plan.suggestedTarget,
+        suggested_lead_budget: plan.leadBudget,
+        approved_by: input.answeredBy.slice(0, APPROVER_MAX),
+        approved_at: new Date().toISOString(),
+      },
+      { onConflict: "run_key" }
+    );
+    if (saveError) return { ok: false, error: "The month numbers could not be saved, so nothing was approved. Try again." };
+  }
 
   const { data: updated, error } = await admin
     .from(TABLE)

@@ -8,6 +8,9 @@ weekly/cli.py  -  the commands (FREE Supabase reads only; no LLM, no tool, nothi
                                                                          a flag replaces that source (tests): D = age in
                                                                          days, 'hold' / 'paused' = sends 0;
                                                                          A,G = attempt and gap seconds
+    python -m weekly plan [<customer>|--all] --dry [--today YYYY-MM-DD]   the Monday batch per active project: W{n}
+                                                                         tasks it would add, the old tasks / decisions
+                                                                         it would close (DRY RUN ONLY: writes nothing)
     python -m weekly selftest                                            fakes only: no network
 """
 
@@ -51,6 +54,21 @@ def realism_command(customer: str, args: list[str]) -> dict:
             "capacity_per_week": capacity, **plan}
 
 
+def plan_command(args: list[str]) -> str:
+    from datetime import date
+    from weekly import weekly_mode
+    from weekly.planner import dry_run
+    if not weekly_mode():
+        return "WEEKLY_MODE is off: today's behaviour, nothing is planned or closed."
+    words = [a for a in args if a != "--dry"]
+    today = date.today()
+    if "--today" in words:
+        at = words.index("--today")
+        today = date.fromisoformat(words[at + 1])
+        del words[at:at + 2]
+    return dry_run(None if words == ["--all"] else words, today)
+
+
 def main() -> None:
     args = sys.argv[1:]
     command = args[0] if args else ""
@@ -64,6 +82,11 @@ def main() -> None:
         if len(args) == 2:
             out[args[1]] = rates.rates(counts, args[1])
         print(json.dumps(out, indent=2))
+    elif command == "plan" and len(args) >= 3 and "--dry" in args:
+        print(plan_command(args[1:]))
+    elif command == "plan":
+        print("Only the dry run exists in this round: python -m weekly plan [<customer>|--all] --dry [--today YYYY-MM-DD]")
+        sys.exit(1)
     elif command == "realism" and len(args) >= 4 and "--target" in args:
         from quickicp import ToolError
         try:

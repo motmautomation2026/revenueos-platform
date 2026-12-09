@@ -10,6 +10,7 @@ re-exports every name; this file never imports orchestrator.
 import os
 from plan_approval import describe, read_proof
 from quickicp import TEST_MODE, ToolError, load_json
+from weekly.targets import plan_with_targets
 from state_store import (
     add_tasks, create_run, current_customer, get_run, get_tasks, record_decision, update_run,
 )
@@ -112,7 +113,7 @@ def load_run(customer: str, month: str, work_orders: list[dict], plan: dict | No
 
     run = existing or create_run(run_key, customer, test_mode, understanding)
     if run["plan"] is None and plan is not None:
-        run = update_run(run["id"], plan=plan)
+        run = update_run(run["id"], plan=plan_with_targets(plan, run_key))   # + the approved month numbers
     count = add_tasks(run["id"], work_orders)
 
     if needs_approval:

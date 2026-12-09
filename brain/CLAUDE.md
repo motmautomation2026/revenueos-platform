@@ -60,10 +60,12 @@ folder or `selftest-*` rows that are deleted at the end).
   decision (never open); heartbeat for "worker offline". `run_step` only by hand or at a set time. Nothing imports
   it; check-imports enforces this. `python -m brain_jobs ...` (tick / enqueue / realtest need "run it"), see
   `brain_jobs/README.md`.
-- **`weekly/`:** Phase B planning numbers (pure + FREE Supabase reads): `rates.py` (interested rates per channel from
-  027 + reply labels, prior 300 x default), `caps.py` (every sending limit, weekly capacity, even spread, catch-up
-  <= +30%), `facts.py` (the sending facts, read-only), the realism check. Nothing imports it; check-imports enforces
-  this. `python -m weekly selftest | rates | realism`. Batch per version (`split`) and the 90-day cooldown live in
+- **`weekly/`:** Phase B planning (pure + FREE Supabase reads): `rates.py` (interested rates per channel from
+  027 + reply labels, prior 300 x default; the realism check; `suggest`), `caps.py` (every sending limit, weekly
+  capacity, even spread, catch-up <= +30%), `facts.py` (the sending facts, read-only), `targets.py` (the month's
+  target + lead budget), `planner.py` (the Monday batch; DRY RUN only so far). Only `master_agent.py`
+  (`month_plan_targets`) and `orch/load.py` (`plan_with_targets`) import it; check-imports enforces this.
+  `python -m weekly selftest | rates | realism | plan [<customer>|--all] --dry [--today YYYY-MM-DD]`. Batch per version (`split`) and the 90-day cooldown live in
   `runner_kit.contacts_split`.
 - **Theirs, read-only (platform developers):** `run_for.py` (project choice, per-customer folders,
   the worker), `platform_approval.py` (plan approval in the platform), `install_worker.ps1`. See Scope.
@@ -131,3 +133,29 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   +91). Other channels on the same batch of the same run are not blocked. Unreadable -> CrmWait.
 - **Batch per version**: an outreach task uses the contacts task it depends on (older plans: the latest done one);
   work order `split` = [index, count] gives its share (every count-th id in id order); `variant` reaches the content.
+
+## Phase B round 2: the weekly engine (decisions, 2026-12-09)
+
+- **Weekly mode is the normal way for ALL projects** (no per-project switch). One emergency setting: brain env
+  `WEEKLY_MODE` (default on; `off` = today's behaviour: no suggestion in the month plan, nothing planned or closed).
+- **Month numbers**: `master_agent` adds `suggested_target` (interested leads) + `lead_budget` from the realism check
+  to the month plan (only the copy shown for approval and `data/month_plan.json`; the LLM schema is unchanged; a source
+  that cannot be read = no suggestion, never a blind one). The platform's approval screen shows both as editable
+  numbers; on "yes" it saves them to `brain_targets` (`sql/005_brain_targets.sql`, key `<customer>-<month>`);
+  `orch/load.py` copies them into the run's plan as `targets`. An active run without numbers plans with the suggestion.
+- **Switch-over (from Mon 2026-12-14)**: launched campaigns keep running + tracking; the old plan's outreach tasks
+  that never launched and their open approval decisions are closed with reason "replaced by weekly batches"; human
+  tasks untouched; test / selftest runs ignored. Cooldown + do-not-contact always apply. Nothing is closed unless the
+  week's batch can be planned.
+- **Week**: Mon-Sun, the Monday's month (4 or 5 weeks) shares the target equally. W{n} = the run's n-th batch:
+  accounts -> contacts -> email / call / WhatsApp versions A + B on halves of one batch, within caps, catch-up <= +30%.
+- **Winner pick** (per channel, last week's A vs B): by interested only if A + B have >= 5 interested together; else
+  by replies (email / WhatsApp) or answered calls; a tie keeps the current winner.
+- **Change approach** only after ~300 sends with 0 interested AND 0 warm, or clearly weak signals (message -> audience
+  -> timing -> offer -> shift volume). Never stop a channel or suggest stopping it.
+- **Approval reuse**: the same approved version (digest) is answered by the brain only if that version had no
+  `campaign_health` warning; a new version always asks a person (email, calls, WhatsApp). The email tool's
+  `config_digest` is a hash of objective + email steps + prompt version + model, no campaign id: the same content in
+  a new campaign gives the same digest (it changes when the tool's prompt version or model changes).
+- **campaign_monitor tracks campaigns after their run is done**: it finds campaigns in the ledger of every run (any
+  status), and the cron ticks every customer with any run.

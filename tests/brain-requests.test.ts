@@ -9,6 +9,7 @@ import {
   REQUEST_STEPS,
   buildRequestView,
   failedWhile,
+  monthNumbersProblem,
   planAnswerProblem,
   readMonthPlan,
   requestStepIndex,
@@ -259,4 +260,22 @@ test("every month plan must use all four connected tools, in order", async () =>
   for (const [agent, output] of [["QuickICP", "accounts"], ["QuickICP", "contacts"], ["Email Agent", "emails"], ["Quickhowl", "calls"]]) {
     assert.ok(brain.includes(`("${agent}", "${output}",`), `${agent} ${output}`);
   }
+});
+
+test("weekly mode: the month numbers the Brain suggests are read; none = null (WEEKLY_MODE off)", () => {
+  const plan = (extra: Record<string, unknown>) => readMonthPlan({ ...(PLAN as Record<string, unknown>), ...extra }, null);
+  assert.deepEqual([plan({ suggested_target: 12, lead_budget: 1200 })?.suggestedTarget, plan({ suggested_target: 12, lead_budget: 1200 })?.leadBudget], [12, 1200]);
+  assert.deepEqual([plan({})?.suggestedTarget, plan({})?.leadBudget], [null, null]);
+  assert.equal(plan({ lead_budget: 500 })?.leadBudget, null, "a budget without a target is not shown");
+  assert.equal(plan({ suggested_target: -1 })?.suggestedTarget, null);
+  assert.equal(plan({ suggested_target: "12" })?.suggestedTarget, null);
+});
+
+test("weekly mode: the month numbers must be whole numbers from 0", () => {
+  assert.equal(monthNumbersProblem(12, 1200), null);
+  assert.equal(monthNumbersProblem(0, 0), null);
+  assert.match(monthNumbersProblem(1.5, 10) ?? "", /target/);
+  assert.match(monthNumbersProblem(NaN, 10) ?? "", /target/);
+  assert.match(monthNumbersProblem(3, -1) ?? "", /lead budget/);
+  assert.match(monthNumbersProblem(3, 2_000_000) ?? "", /lead budget/);
 });

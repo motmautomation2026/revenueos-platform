@@ -28,7 +28,7 @@ import {
   retryRequest,
   type RequestResult,
 } from "@/lib/brain/request-store";
-import { MAX_ANSWER_TEXT } from "@/lib/brain/requests";
+import { MAX_ANSWER_TEXT, MAX_MONTH_NUMBER } from "@/lib/brain/requests";
 import { recordAnswer, type AnswerResult } from "@/lib/brain/write";
 import { rerunFrom, type RerunResult } from "@/lib/brain/rerun";
 
@@ -137,9 +137,11 @@ export async function answerDecision(input: unknown): Promise<AnswerResult> {
 // ----- Starting execution: requests to the Brain (lib/brain/request-store.ts) -----
 
 const requestSchema = z.object({ projectId: z.uuid(), requestId: z.uuid() });
+const monthNumber = z.number().int().min(0).max(MAX_MONTH_NUMBER);
 const planAnswerSchema = requestSchema.extend({
   answer: z.enum(["yes", "override", "changes"]),
   note: z.string().max(MAX_ANSWER_TEXT),
+  numbers: z.object({ target: monthNumber, leadBudget: monthNumber }).optional(),
 });
 
 /** A ready project the signed-in user owns, and the name the Brain records for what they do. */
@@ -185,6 +187,7 @@ export async function answerMonthPlan(input: unknown): Promise<RequestResult> {
       requestId: parsed.data.requestId,
       answer: parsed.data.answer,
       note: parsed.data.note,
+      numbers: parsed.data.numbers,
       answeredBy: name,
     })
   );

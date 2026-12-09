@@ -87,6 +87,18 @@ def realism(target: int, channel_rates: dict, capacity: dict, weeks: int = 4) ->
             "sends_per_week": sends, "leads_per_week": max(sends.values()), "options": options}
 
 
+def suggest(channel_rates: dict, capacity: dict, weeks: int = 4) -> dict:
+    """
+    The numbers the month-plan approval starts from: the target that fits (FITS of full capacity; 0 when nothing can
+    send) and the lead budget that target needs (people a week x weeks; one batch gets every channel).
+    """
+    full = sum(capacity[c] * channel_rates[c]["rate"] * weeks for c in CHANNELS)
+    target = max(1, math.floor(full * FITS)) if full else 0
+    plan = realism(target, channel_rates, capacity, weeks)
+    return {"suggested_target": target, "lead_budget": plan["leads_per_week"] * weeks if target else 0,
+            "sends_per_week": plan["sends_per_week"], "weeks": weeks}
+
+
 def read(customer: str | None = None) -> tuple[list[dict], dict]:
     """
     FREE Supabase reads: 027 lead results (one customer, or all) + the labels of every non-test outreach task.
