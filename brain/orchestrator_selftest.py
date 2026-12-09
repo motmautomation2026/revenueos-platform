@@ -93,7 +93,7 @@ def selftest() -> bool:
         print(f"Selftest on a throwaway SQLite file in {temp_dir}")
     try:
         with network_guard() as blocked:
-            results = [selftest_load(), selftest_replace_older(), selftest_weekly_live(), selftest_run(), selftest_tools(), selftest_contacts(),
+            results = [selftest_load(), selftest_replace_older(), selftest_weekly_live(), selftest_weekly_gates(), selftest_run(), selftest_tools(), selftest_contacts(),
                        selftest_email(), selftest_calls(), selftest_5a(), selftest_5b(), selftest_close(),
                        selftest_rerun(), selftest_run_data(), selftest_percent(), selftest_network(),
                        selftest_manual_tools(), selftest_imports()]

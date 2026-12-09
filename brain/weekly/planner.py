@@ -188,6 +188,78 @@ def ids_of(tasks: list[dict]) -> dict:
     return ids
 
 
+def kind_of(task: dict) -> str | None:
+    return OUTREACH.get((task["agent"], task["output_type"])) or QUICKICP.get((task["agent"], task["output_type"]))
+
+
+def resolver(replaced: list[dict], ids: dict):
+    """deps -> deps with every replaced task swapped for its W tasks (a kind with none this week: its own prerequisites)."""
+    by_id = {t["task_id"]: t for t in replaced}
+
+    def resolve(deps: list[str], seen: frozenset = frozenset()) -> list[str]:
+        out = []
+        for d in deps:
+            if d not in by_id:
+                out.append(d)
+            elif ids.get(kind_of(by_id[d])):
+                out += ids[kind_of(by_id[d])]
+            elif d not in seen:
+                out += resolve(by_id[d].get("depends_on") or [], seen | {d})
+        return list(dict.fromkeys(out))
+    return resolve
+
+
+def list_gates(tasks: list[dict]) -> list[dict]:
+    """The plan's own steps that approve a contacts list before outreach (e.g. CAM: client approves the data)."""
+    contacts = {t["task_id"] for t in tasks if t["output_type"] == "contacts"}
+    deps = {t["task_id"]: t.get("depends_on") or [] for t in tasks}
+    reach, todo = set(), [t["task_id"] for t in tasks if kind_of(t) in CODE]
+    while todo:
+        for d in deps.get(todo.pop(), []):
+            if d not in reach:
+                reach.add(d)
+                todo.append(d)
+    return [t for t in tasks if not is_weekly(t) and not kind_of(t) and t["task_id"] in reach
+            and set(t.get("depends_on") or []) & contacts]
+
+
+def inherit_gates(add: list[dict], tasks: list[dict], replaced: list[dict], ids: dict, n: int, week: int,
+                  monday: date) -> list[dict]:
+    """
+    W1: each W task also waits for what the replaced tasks of its kind waited for (CAM inputs, content, training,
+    approvals); a channel the plan had no task for waits for every replaced outreach task's prerequisites. W2+: last
+    week's prerequisites (approved content / training are not asked again) + this week's copy of the plan's list
+    approval, if the plan has one. Returns the list-approval copies to add.
+    """
+    resolve, prev = resolver(replaced, ids), f"W{n - 1}-"
+    last = {t["task_id"]: t.get("depends_on") or [] for t in tasks if t["task_id"].startswith(prev) and is_weekly(t)}
+    copies = []
+    if n > 1:
+        gates = list_gates(tasks)
+        contacts = {t["task_id"] for t in tasks if t["output_type"] == "contacts"}
+        for i, gate in enumerate(gates):
+            task_id = f"W{n}-LIST" + (str(i + 1) if len(gates) > 1 else "")
+            deps = [ids["con"][0] if d in contacts else d for d in gate.get("depends_on") or []]
+            copies.append(work_order(gate["work_order"], task_id, gate["work_order"].get("target") or "", deps,
+                                     week, monday))
+    for wo in add:
+        kind = kind_of(wo)
+        if n > 1:
+            old = last.get(prev + wo["task_id"].split("-", 1)[1])
+            if old is None:                       # a channel new this week: what last week's outreach waited for
+                old = [d for t, deps in last.items() if t.split("-")[1] in CODE.values()
+                       for d in deps if not d.startswith(prev)]
+            deps = [f"W{n}-" + d[len(prev):] if d.startswith(prev) else d for d in old]
+            if kind in CODE:
+                deps += [c["task_id"] for c in copies]
+        else:
+            mine = [t for t in replaced if kind_of(t) == kind] or [t for t in replaced if kind in CODE and kind_of(t) in CODE]
+            deps = resolve([d for t in mine for d in t.get("depends_on") or []])
+        own = set(ids.get(kind, []))
+        wo["depends_on"] = list(dict.fromkeys(d for d in wo["depends_on"] + deps if d not in own))
+    return copies
+
+
 def plan_customer(customer: str, reads, today: date, live: bool = False, run: dict | None = None) -> dict | None:
     """
     What this week's batch does for one project, or None if it has no active non-test run. live: this week's Monday
@@ -267,6 +339,7 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
                 ids.setdefault(channel, []).append(task_id)
                 out["add"].append(work_order(c["work_order"], task_id, f"{count} {UNIT[channel]}", ids["con"],
                                              week, monday, split=[index, 2], variant=variant))
+    out["add"] += inherit_gates(out["add"], tasks, replaced, ids, n, week, monday)
     out["notes"].append(ratio_note)
     out["channels"] = channels
     out["replace"] = replacement(reads, run, tasks, replaced, ids)
@@ -276,8 +349,7 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
 
 def replacement(reads, run: dict, tasks: list[dict], replaced: list[dict], ids: dict) -> dict:
     """The replaced tasks, their open decisions, and every task re-pointed from them to the W{n} tasks."""
-    kind = {t["task_id"]: OUTREACH.get((t["agent"], t["output_type"])) or QUICKICP[(t["agent"], t["output_type"])]
-            for t in replaced}
+    kind, resolve = {t["task_id"]: kind_of(t) for t in replaced}, resolver(replaced, ids)
     rows = {t["id"] for t in replaced}
     decisions = [d for d in reads.decisions(run["id"]) if d["status"] == "open" and d["task_row_id"] in rows]
     repoint = []
@@ -285,8 +357,7 @@ def replacement(reads, run: dict, tasks: list[dict], replaced: list[dict], ids: 
         deps = t.get("depends_on") or []
         if t["status"] in ("done", "stopped") or t["task_id"] in kind or not set(deps) & kind.keys():
             continue
-        new = [d for d in deps if d not in kind] + [w for d in deps if d in kind for w in ids.get(kind[d], [])]
-        repoint.append((t, deps, list(dict.fromkeys(new))))
+        repoint.append((t, deps, resolve(deps)))
     return {"tasks": replaced, "decisions": decisions, "repoint": repoint}
 
 

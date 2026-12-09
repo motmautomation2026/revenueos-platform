@@ -174,5 +174,12 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   W{n} once per Monday, under the run lock; busy = next tick); `settle_run` never closes a weekly run before its last
   Monday, and replaced tasks do not count; new-month closure at load. `python -m weekly plan --dry` stays a dry run.
   Runs of other months are never touched.
+- **W tasks keep the plan's gates** (`planner.inherit_gates`): W1-ACC / W1-CON / W1 outreach wait for what the
+  replaced tasks of their kind waited for (CAM inputs, content, training, readiness, approvals); a replaced task with no
+  W task this week passes on its own prerequisites; the plan's list approval (a non-tool step after contacts that
+  outreach waits for) is re-pointed to W1-CON. W2+: last week's prerequisites (approved content / training reused,
+  not asked again) + `W{n}-LIST`, a copy of the plan's list approval, only if the plan has one.
+- **Objectives match the weekly numbers** (`targets.objectives_with`, code not LLM): lead counts -> the target,
+  contacts counts -> the lead budget, plus one "Weekly mode:" line; again at load with the approved numbers.
 - **campaign_monitor tracks campaigns after their run is done**: it finds campaigns in the ledger of every run (any
   status), and the cron ticks every customer with any run.

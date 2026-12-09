@@ -1,7 +1,7 @@
 """
 weekly/targets.py  -  the month's two numbers: the lead budget and the target (interested leads).
 
-    month_plan_targets(customer, plan) master_agent: {suggested_target, lead_budget} added to the month plan the person
+    month_plan_targets(customer, plan) master_agent: {suggested_target, lead_budget, objectives} added to the month plan the person
                                     approves. lead budget = the plan's own contacts target; target = what that
                                     budget yields at the real rates, within capacity (rates.suggest). {} when
                                     WEEKLY_MODE is off, the plan has no contacts number, or a sending source cannot be
@@ -12,6 +12,7 @@ weekly/targets.py  -  the month's two numbers: the lead budget and the target (i
                                     A run whose plan has 'targets' is a weekly-mode run (weekly/planner.py).
 """
 
+import re
 from datetime import date
 
 from state_store import target_number
@@ -19,6 +20,22 @@ from weekly import caps, rates, weekly_mode
 from weekly.planner import mondays, week_start
 
 SELFTEST_PREFIX = "selftest-"
+OBJECTIVE_MARK = "Weekly mode:"
+NUMBER = r"\d[\d,]*(?:\s*(?:-|–|—|to)\s*\d[\d,]*)?"
+BETWEEN = r"(?=\s+(?:[\w&/-]+\s+){0,3}?"
+LEADS = re.compile(r"\b" + NUMBER + BETWEEN + r"(?:leads?|enquir\w*|inquir\w*|prospects?)\b)", re.I)
+CONTACTS = re.compile(r"\b" + NUMBER + BETWEEN + r"(?:contacts?|people|decision[- ]makers?)\b)", re.I)
+
+
+def objectives_with(objectives: list, target: int, budget: int) -> list[str]:
+    """
+    The plan's objectives with the weekly numbers: every lead count -> the target, every contacts count -> the lead
+    budget, and one line from code first (replaced, never added twice). Code, not the LLM, so the numbers always match.
+    """
+    kept = [str(o) for o in objectives or [] if not str(o).startswith(OBJECTIVE_MARK)]
+    fixed = [CONTACTS.sub(str(budget), LEADS.sub(str(target), o)) for o in kept]
+    return [f"{OBJECTIVE_MARK} {target} interested lead(s) this month from a lead budget of {budget} people, "
+            f"sent in weekly batches"] + fixed
 
 
 def contacts_budget(plan: dict) -> int:
@@ -59,7 +76,8 @@ def month_plan_targets(customer: str, plan: dict, read_facts=None, read_rates=No
     except Exception as error:                                   # noqa: BLE001 -- a suggestion never stops a plan
         write("WARNING", f"weekly targets: no suggestion for {customer}", error=error)
         return {}
-    return {"suggested_target": found["suggested_target"], "lead_budget": found["lead_budget"]}
+    return {"suggested_target": found["suggested_target"], "lead_budget": found["lead_budget"],
+            "objectives": objectives_with(plan.get("objectives"), found["suggested_target"], found["lead_budget"])}
 
 
 def approved(run_key: str, db=None) -> dict | None:
@@ -89,4 +107,5 @@ def plan_with_targets(plan: dict, run_key: str, read=None) -> dict:
     else:
         targets = {"target_interested": int(plan["suggested_target"]), "lead_budget": int(plan.get("lead_budget") or 0),
                    "source": "suggested"}
-    return {**plan, "targets": targets}
+    objectives = objectives_with(plan.get("objectives"), targets["target_interested"], targets["lead_budget"])
+    return {**plan, "targets": targets, "objectives": objectives}

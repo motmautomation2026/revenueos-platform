@@ -284,16 +284,9 @@ def selftest_replace_older() -> bool:
     return ok
 
 
-def selftest_weekly_live() -> bool:
-    """Weekly mode live (fake sending facts): approving a December plan -> W1 at load, the plan's own tool tasks replaced
-    before anything can start, nothing launched twice; next Monday adds W2; the run stays open until its last week;
-    WEEKLY_MODE=off -> today's behaviour exactly."""
-    import os
-    from datetime import date
+def week_fakes():
+    """Fake sending facts for orch.week (2 mailboxes, a working calling account, no phones) + a work order maker."""
     import orch.week as week
-    import state_store as ss
-
-    REPLACE_REASON = week.REPLACE_REASON
 
     class FakeWeekReads(week.Reads):
         def facts(self, customer):
@@ -312,7 +305,111 @@ def selftest_weekly_live() -> bool:
     def wo(task_id, agent, output, deps, target):
         return {"work_order_id": f"WO-{task_id}", "task_id": task_id, "agent": agent, "output_type": output,
                 "week": 1, "depends_on": deps, "target": target, "instructions": ["test"]}
-    orders = [wo("T1", "QuickICP", "accounts", [], "100 accounts"), wo("T2", "QuickICP", "contacts", ["T1"], "200 contacts"),
+    return FakeWeekReads, wo
+
+
+def selftest_weekly_gates() -> bool:
+    """The real Anvixa Ai Version2 plan shape (CAM inputs, training, content, CAM list + content approval): W1 inherits
+    every gate of the tasks it replaces, outreach never starts before them; W2 reuses content / training and gets its
+    own copy of the list approval."""
+    import os
+    from datetime import date
+    import orch.week as week
+    import state_store as ss
+
+    FakeWeekReads, wo = week_fakes()
+    orders = [wo("T1", "CAM", "coordination", [], "Obtain missing revenue inputs"),
+              wo("T12", "CAM", "coordination", ["T1"], "Teams allocated and briefed"),
+              wo("T2", "Content & Training", "client_training", ["T1"], "Training completed and readiness assessed"),
+              wo("T3", "QuickICP", "accounts", ["T1"], "150-200 accounts"),
+              wo("T4", "QuickICP", "contacts", ["T3"], "250-350 contacts"),
+              wo("T5", "CAM", "coordination", ["T4"], "Client approval obtained on target data"),
+              wo("T6", "Content & Training", "assets", ["T2"], "Outreach content assets ready and approved"),
+              wo("T7", "CAM", "coordination", ["T5", "T6"], "Client approval on outreach content"),
+              wo("T14", "Email Agent", "emails", ["T7"], "250-350 emails sent (100% of T4 contacts)"),
+              wo("T15", "LinkedIn Agent", "outreach", ["T7"], "250-350 LinkedIn outreaches"),
+              wo("T8", "Quickhowl", "calls", ["T7"], "250-350 AI calls (100% of T4 contacts)"),
+              wo("T9", "Content & Training", "assessments", ["T2"], "Caller readiness pass rate 100%"),
+              wo("T10", "Human Tele Calling", "qualified_leads", ["T8", "T9"], "Qualify 10-12 leads"),
+              wo("T11", "CAM", "handover", ["T10"], "Qualified leads handed over promptly"),
+              wo("T13", "CAM", "review", ["T1"], "Weekly reviews scheduled and conducted")]
+    proof = {"approved_at": "2026-12-09T08:00:00+00:00", "approved_by": "Test Person", "answer": "yes",
+             "overridden": False, "override_reason": None, "work_orders_count": len(orders),
+             "validation_errors_at_approval": [], "work_orders_sha256": "x" * 64, "month_plan_sha256": "y" * 64}
+    plan = {"month": "December 2026", "tasks": [], "suggested_target": 1, "lead_budget": 350, "revenue_analysis": {},
+            "objectives": ["Generate 10-12 qualified leads/enquiries", "Reach 250-350 contacts"]}
+    key = f"selftest-gates-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}"
+    saved = (week.week_reads, week.week_today, os.environ.pop("WEEKLY_MODE", None))
+    week.week_reads, week.week_today = FakeWeekReads, (lambda: date(2026, 12, 9))
+    ok = False
+
+    def by_id():
+        return {t["task_id"]: t for t in ss.get_tasks(run["id"])}
+
+    def done(*ids):
+        for t in ss.get_tasks(run["id"]):
+            if t["task_id"] in ids:
+                ss.update_task(t["id"], status="done", achieved_number=t["target_number"])
+
+    def ready():
+        return {t["task_id"] for t in ss.ready_tasks(run["id"])}
+    try:
+        run, _ = load_run(key, "2026-12", orders, plan, {}, False, proof)
+        tasks = by_id()
+        print("  W1 tasks (depends_on):")
+        for t in sorted(tasks.values(), key=lambda t: t["id"]):
+            if t["task_id"].startswith("W1"):
+                print(f"    {t['task_id']:<11} {t['agent']:<12} {t['target_number']:>4} {t['output_type']:<9} "
+                      f"after {', '.join(t['depends_on']) or '-'}")
+        expect("objectives use the weekly numbers (1 lead, 350 people), never the LLM's 10-12",
+               run["plan"]["objectives"][0].startswith("Weekly mode: 1 interested")
+               and run["plan"]["objectives"][1:] == ["Generate 1 qualified leads/enquiries", "Reach 350 contacts"])
+        expect("W1-ACC waits for CAM's inputs (T1), as the replaced accounts task did",
+               tasks["W1-ACC"]["depends_on"] == ["T1"] and tasks["W1-CON"]["depends_on"] == ["W1-ACC"])
+        expect("W1 outreach waits for its contacts AND the content approval (T7 <- list approval T5 + content T6)",
+               all(tasks[t]["depends_on"] == ["W1-CON", "T7"] for t in ("W1-EMAIL-A", "W1-EMAIL-B", "W1-CALL-A", "W1-CALL-B")))
+        expect("the list approval (T5) now approves W1-CON's list; the human calls after W1 calls + readiness (T9)",
+               tasks["T5"]["depends_on"] == ["W1-CON"] and set(tasks["T10"]["depends_on"]) == {"T9", "W1-CALL-A", "W1-CALL-B"})
+        expect("at load only CAM's first task can start", ready() == {"T1"})
+        done("T1", "T12", "T13", "T2", "T6", "T9", "W1-ACC", "W1-CON")
+        expect("contacts bought, content ready, but the list not approved: no W1 outreach can start",
+               not ready() & {"W1-EMAIL-A", "W1-CALL-A"} and "T5" in ready())
+        done("T5")
+        expect("list approved, content approval still open: still no W1 outreach", not ready() & {"W1-EMAIL-A", "W1-CALL-A"})
+        done("T7")
+        expect("every gate done: W1 outreach can start", {"W1-EMAIL-A", "W1-EMAIL-B", "W1-CALL-A", "W1-CALL-B"} <= ready())
+        done("W1-EMAIL-A", "W1-EMAIL-B", "W1-CALL-A", "W1-CALL-B")
+        week.week_tick(key, "selftest", date(2026, 12, 14))
+        tasks = by_id()
+        expect("W2: no content / training gates again (T7 done is reused); its own copy of the list approval",
+               tasks["W2-ACC"]["depends_on"] == ["T1"] and tasks["W2-LIST"]["depends_on"] == ["W2-CON"]
+               and tasks["W2-LIST"]["agent"] == "CAM" and tasks["W2-LIST"]["work_order"]["target"].startswith("Client approval")
+               and all(tasks[t]["depends_on"] == ["W2-CON", "T7", "W2-LIST"] for t in ("W2-EMAIL-A", "W2-CALL-B")))
+        done("W2-ACC", "W2-CON")
+        expect("W2 outreach waits for this week's list approval only", ready() & {"W2-EMAIL-A"} == set() and "W2-LIST" in ready())
+        done("W2-LIST")
+        expect("W2 list approved: W2 outreach can start", "W2-EMAIL-A" in ready())
+        ok = True
+    finally:
+        week.week_reads, week.week_today = saved[0], saved[1]
+        if saved[2] is not None:
+            os.environ["WEEKLY_MODE"] = saved[2]
+        expect("gates selftest rows deleted", not sweep_selftest_runs(key)[1])
+    return ok
+
+
+def selftest_weekly_live() -> bool:
+    """Weekly mode live (fake sending facts): approving a December plan -> W1 at load, the plan's own tool tasks replaced
+    before anything can start, nothing launched twice; next Monday adds W2; the run stays open until its last week;
+    WEEKLY_MODE=off -> today's behaviour exactly."""
+    import os
+    from datetime import date
+    import orch.week as week
+    import state_store as ss
+
+    REPLACE_REASON = week.REPLACE_REASON
+    FakeWeekReads, wo = week_fakes()
+    orders =[wo("T1", "QuickICP", "accounts", [], "100 accounts"), wo("T2", "QuickICP", "contacts", ["T1"], "200 contacts"),
               wo("T3", "Email Agent", "emails", ["T2"], "200 emails"), wo("T4", "Quickhowl", "calls", ["T2"], "200 calls"),
               wo("T5", "Human Tele Calling", "qualified_leads", ["T4"], "5 leads"), wo("T6", "CAM", "coordination", [], "1 call")]
     proof = {"approved_at": "2026-12-09T08:00:00+00:00", "approved_by": "Test Person", "answer": "yes",

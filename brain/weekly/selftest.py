@@ -273,7 +273,7 @@ def targets_and_planner(flat: dict) -> None:
     expect("launched (T7), running (T8) and done tasks are not replaced",
            not {"T7", "T8", "T1", "T2", "T3"} & {t["task_id"] for t in r["tasks"]})
     expect("a human task after a replaced one is re-pointed to the W1 calls, never left blocked",
-           [(t["task_id"], new) for t, _, new in r["repoint"]] == [("T6", ["T2", "W1-CALL-A", "W1-CALL-B"])])
+           [(t["task_id"], new) for t, _, new in r["repoint"]] == [("T6", ["W1-CALL-A", "W1-CALL-B", "T2"])])
     expect("guards counted: cooldown 3, do-not-contact email 2 / call 1 / WhatsApp 1",
            out["guards"] == {"reached_90d": 3, "dnc": {"email": 2, "call": 1, "whatsapp": 1}})
     text = planner.dry_run(None, date(2026, 12, 9), reads)
