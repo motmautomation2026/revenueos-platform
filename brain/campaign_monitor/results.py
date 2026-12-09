@@ -197,17 +197,18 @@ def track(campaign: dict, verdict: dict, tools, writes, now) -> dict:
     tool_done = (verdict.get("finished") if campaign["kind"] == "calls" else
                  str((status or {}).get("status") or "").lower() in ("completed", "cancelled")
                  if campaign["kind"] == "whatsapp" else True)
-    ended = bool(tool_done) and age_days(campaign, now) >= config.TRACK_DAYS[campaign["kind"]]
+    gone = bool(verdict.get("gone"))                                # the tool answered 404: nothing left to watch
+    ended = gone or (bool(tool_done) and age_days(campaign, now) >= config.TRACK_DAYS[campaign["kind"]])
     # The worker writes the same run's rows: hold its run lock (never wait for it) only while writing.
     run_id, holder = campaign["run"]["id"], config.LOCK_HOLDER
     if not writes.lock(run_id, holder):
         return {"results": None, "ended": False, "llm_calls": llm_calls,
                 "results_note": "run busy (a step is running): results saved on the next check"}
     try:
-        health = raise_health(campaign, guards(campaign, n, status, now), n, writes)
+        health = [] if gone else raise_health(campaign, guards(campaign, n, status, now), n, writes)
         save(campaign, n, leads, labels, ended, now, writes)
     finally:
         writes.unlock(run_id, holder)
-    stopped = stop_if_asked(campaign, tools, writes)               # ledger rows only, outside the lock
+    stopped = None if gone else stop_if_asked(campaign, tools, writes)   # ledger rows only, outside the lock
     return {"results": n, "ended": ended, "health": health, "labelled": len(labels), "llm_calls": llm_calls,
             **({"stopped": stopped} if stopped else {})}

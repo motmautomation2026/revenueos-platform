@@ -437,6 +437,23 @@ def results_selftest(expect_) -> None:
                                           "crm_ref": "MOTM-WA-1"}]
             and calls[0]["crm_ref"] == "q-1" and calls[0]["crm_channel"] == "call"
             and find.KINDS[("WhatsApp Agent", "messages")] == "whatsapp")
+    gone_w = ResultsWorld()
+    gone_w.crm["q-old"] = (counts(sent=40, answered=0), [])
+
+    def gone(campaign):
+        from quickicp import ToolError
+        raise ToolError("HTTP 404. Not found: check QUICKHOWL_CLIENT_REFERENCE. Detail: No campaign with this reference "
+                        "for this client")
+    gone_w.calls_status = gone_w.calls = gone
+    old_call = {**gone_w.campaign("REF-OLD", "q-old", kind="calls"), "monitors": []}
+    out = check.check_campaign(old_call, gone_w, gone_w.writes, ist(21, 20))
+    from brain_jobs.kinds import campaign_check
+    job = campaign_check({"payload": {"reference": "REF-OLD"}}, KEY, ist(21, 20), check_all=lambda *a, **k: [out])
+    expect_("tool 404 (campaign gone): results still come from the CRM (027), tracking finished 'campaign no longer in "
+            "the tool', no decision (40 calls none answered would be a guard), the job is done (no retry)",
+            out["finished"] is True and "campaign no longer in the tool" in out["line"] and not out.get("failed")
+            and gone_w.tasks[0]["result"]["results"]["sent"] == 40 and gone_w.tasks[0]["result"]["tracking"] is False
+            and not gone_w.decisions and job.status == "done")
     w.busy, before = True, json.dumps(w.tasks[0]["result"], sort_keys=True, default=str)
     busy = results.track(first, {"days": [], "finished": False}, w, w.writes, ist(19, 10))
     w.busy = False

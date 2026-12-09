@@ -81,12 +81,19 @@ def check_campaign(campaign: dict, tools, writes, now) -> dict:
                                  {"reference": campaign["reference"], "checked_at": now.isoformat()})
     if not new:
         return {"reference": campaign["reference"], "skipped": f"key {key} already used (another check?)"}
+    failure = None
     try:
         verdict = judge(campaign, tools, now)
     except Exception as error:
-        writes.finish_step(row["id"], "failed", error=f"{type(error).__name__}: {error}"[:500])
-        log_line("WARNING", f"monitor {campaign['reference']}: read failed ({type(error).__name__})", run["run_key"], task["task_id"])
-        return {"reference": campaign["reference"], "failed": f"{type(error).__name__}: {error}"}
+        if "HTTP 404" not in str(error):
+            verdict, failure = None, error
+        else:                          # the tool no longer knows the campaign: results from the CRM, then stop tracking
+            verdict = {"days": [], "finished": True, "callbacks": [], "status": None, "gone": True,
+                       "summary": "campaign no longer in the tool", "note": "campaign no longer in the tool"}
+    if failure is not None:
+        writes.finish_step(row["id"], "failed", error=f"{type(failure).__name__}: {failure}"[:500])
+        log_line("WARNING", f"monitor {campaign['reference']}: read failed ({type(failure).__name__})", run["run_key"], task["task_id"])
+        return {"reference": campaign["reference"], "failed": f"{type(failure).__name__}: {failure}"}
     try:
         tracked = results.track(campaign, verdict, tools, writes, now)
     except Exception as error:
