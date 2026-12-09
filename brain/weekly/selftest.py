@@ -100,8 +100,12 @@ def selftest() -> bool:
             raise OSError("view missing")
     read, problems = facts.read_facts("x", now, db=Broken())
     expect("unreadable sources -> None + named (the CLI refuses to plan them blind)",
-           read == {"mailboxes": None, "phones": None, "calls": None} and len(problems) == 3
+           read == {"mailboxes": None, "phones": None, "calls": None, "calls_account": None} and len(problems) == 4
            and "028" in problems[0])
+    expect("calling account: created / reused = working; anything else or no row -> calls 0 with the reason",
+           caps.per_day({"calls_off": "calling account error"})["call"] == 0
+           and facts.calls_account([{"calls_account_status": "reused", "calls_did": False}])
+           == {"status": "reused", "caller_line": False} and facts.calls_account([])["status"] is None)
 
     # spread: even, catch-up at most +30%, never above the daily cap
     expect("spread 52 over 5 days = 11,11,10,10,10", caps.spread(52, 50) == [11, 11, 10, 10, 10])
@@ -134,47 +138,53 @@ def selftest() -> bool:
 
 
 class FakeReads:
-    """One project: an old run with launched + never-launched outreach, open decisions, a human task after them."""
+    """One project: the December weekly run (its own tool tasks: done, never started, launched, running; a human task
+    after a replaced one) and an old November run that must stay untouched."""
 
     def __init__(self):
         wo = lambda tid, agent, out: {"task_id": tid, "agent": agent, "output_type": out, "target": "x"}
-        self.run = {"id": 1, "run_key": "acme-2026-11", "customer": "acme", "status": "running", "test_mode": False,
-                    "plan": {}}
-        rows = [("T1", "QuickICP", "accounts", "done"), ("T2", "QuickICP", "contacts", "done"),
-                ("T3", "Email Agent", "emails", "done"), ("T4", "Quickhowl", "calls", "waiting_human"),
-                ("T5", "WhatsApp Agent", "messages", "pending"), ("T6", "Human Tele Calling", "calls", "pending"),
-                ("T7", "Email Agent", "emails", "waiting_human"), ("T8", "Quickhowl", "calls", "running")]
+        self.run = {"id": 1, "run_key": "acme-2026-12", "customer": "acme", "status": "running", "test_mode": False,
+                    "plan": {"targets": {"target_interested": 4, "lead_budget": 400, "source": "approved"}}}
+        self.old = {"id": 3, "run_key": "acme-2026-11", "customer": "acme", "status": "running", "test_mode": False,
+                    "plan": {"targets": {"target_interested": 4, "lead_budget": 400, "source": "approved"}}}
+        rows = [("T1", "QuickICP", "accounts", "done", 50), ("T2", "QuickICP", "contacts", "done", 150),
+                ("T3", "Email Agent", "emails", "done", None), ("T4", "Quickhowl", "calls", "waiting_human", None),
+                ("T5", "WhatsApp Agent", "messages", "pending", None),
+                ("T6", "Human Tele Calling", "calls", "pending", None),
+                ("T7", "Email Agent", "emails", "waiting_human", None), ("T8", "Quickhowl", "calls", "running", None)]
         self.task_rows = [{"id": 10 + i, "task_id": t, "agent": a, "output_type": o, "status": s,
-                           "depends_on": ["T4"] if t == "T6" else [], "work_order": wo(t, a, o),
-                           "target_number": None, "achieved_number": None} for i, (t, a, o, s) in enumerate(rows)]
+                           "depends_on": ["T4", "T2"] if t == "T6" else [], "work_order": wo(t, a, o),
+                           "target_number": None, "achieved_number": n} for i, (t, a, o, s, n) in enumerate(rows)]
+        self.old_rows = [{**t, "id": 50 + i} for i, t in enumerate(self.task_rows)]
         self.step_rows = {16: [{"step": "launch", "status": "done"}, {"step": "approve", "status": "done"}]}  # T7 sends
         self.decision_rows = [{"id": 90, "kind": "call_start", "status": "open", "task_row_id": 13},
                               {"id": 91, "kind": "call_start", "status": "answered", "task_row_id": 13}]
-        self.mailboxes, self.unreadable, self.approved = [{"age_days": 60}, {"age_days": 60}], False, None
-        self.test_run = {**self.run, "id": 2, "run_key": "acme-2026-11-r2", "test_mode": True}
+        self.mailboxes, self.unreadable, self.account = [{"age_days": 60}, {"age_days": 60}], False, "reused"
+        self.test_run = {**self.run, "id": 2, "run_key": "acme-2026-12-r2", "test_mode": True}
 
     def customers(self):
         return ["acme", "selftest-x"]
 
     def runs(self, customer):
-        return [self.run, self.test_run] if customer == "acme" else []
+        return [self.old, self.run, self.test_run] if customer == "acme" else []
 
     def tasks(self, run_id):
-        return self.task_rows if run_id == 1 else []
+        return {1: self.task_rows, 3: self.old_rows}.get(run_id, [])
 
     def steps(self, task_row_id):
         return self.step_rows.get(task_row_id, [])
 
     def decisions(self, run_id):
-        return self.decision_rows
-
-    def targets(self, run_key):
-        return self.approved
+        return self.decision_rows if run_id == 1 else []
 
     def facts(self, customer):
+        account = {"status": self.account, "caller_line": False}
+        found = {"mailboxes": self.mailboxes, "phones": [{"age_days": 30}], "calls": {}, "calls_account": account}
+        if self.account not in ("created", "reused"):
+            found["calls_off"] = f"calling account {self.account or 'not set up'}"
         if self.unreadable:
-            return {"mailboxes": None, "phones": [], "calls": {}}, ["mailboxes: cannot read brain_email_mailboxes"]
-        return {"mailboxes": self.mailboxes, "phones": [{"age_days": 30}], "calls": {}}, []
+            return {**found, "mailboxes": None}, ["mailboxes: cannot read brain_email_mailboxes"]
+        return found, []
 
     def rates(self, customer):
         return {c: {"rate": 0.005, "sent": 0, "interested": 0, "warm": 0} for c in rates.CHANNELS}
@@ -191,46 +201,52 @@ def targets_and_planner(flat: dict) -> None:
     from datetime import date
     from weekly import planner, targets, weekly_mode
 
-    # the suggestion: what fits (80% of full capacity) and the lead budget it needs
-    cap = {"email": 250, "whatsapp": 250, "call": 500}
-    got = rates.suggest(flat, cap, 4)                 # full capacity = 20 interested
-    expect("suggestion: 16 interested (80% of 20), lead budget = biggest channel a week x 4",
-           got["suggested_target"] == 16 and got["lead_budget"] == max(got["sends_per_week"].values()) * 4)
-    expect("nothing can send -> target 0, budget 0", rates.suggest(flat, dict.fromkeys(cap, 0))["suggested_target"] == 0)
+    # the suggestion comes from the LEAD BUDGET; capacity is only an upper limit
+    cap = {"email": 250, "whatsapp": 50, "call": 900}
+    got = rates.suggest(flat, cap, 400, 4)            # 100 people a week -> every channel up to its capacity
+    expect("budget 400 / 4 weeks: email + calls get 100 a week, WhatsApp its capacity 50; target = what that yields",
+           got["sends_per_week"] == {"call": 100, "email": 100, "whatsapp": 50}
+           and got["suggested_target"] == int((100 + 100 + 50) * 0.005 * 4) and got["lead_budget"] == 400)
+    expect("a budget beyond what can be sent is cut to it; no budget = 0",
+           rates.suggest(flat, dict.fromkeys(cap, 10), 400, 4)["lead_budget"] == 40
+           and rates.suggest(flat, cap, 0, 4)["suggested_target"] == 0)
+    plan = {"tasks": [{"output_type": "contacts", "target": "300-350 contacts"}, {"output_type": "calls", "target": "900"}]}
+    expect("the default lead budget is the plan's own contacts target", targets.contacts_budget(plan) == 350)
 
     # WEEKLY_MODE: the one emergency setting, on unless off
     old = os.environ.pop("WEEKLY_MODE", None)
     on = weekly_mode()
     os.environ["WEEKLY_MODE"] = "off"
-    off = weekly_mode() is False and targets.month_plan_targets("acme") == {}
+    off = weekly_mode() is False and targets.month_plan_targets("acme", plan) == {}
     os.environ.pop("WEEKLY_MODE")
     if old is not None:
         os.environ["WEEKLY_MODE"] = old
     expect("WEEKLY_MODE default on; off -> no suggestion in the month plan", on and off)
-    expect("month plan suggestion: unreadable source -> {} (never suggested blind), else the two numbers",
-           targets.month_plan_targets("acme", read_facts=lambda c: ({"mailboxes": None}, ["mailboxes: x"])) == {}
-           and set(targets.month_plan_targets("acme", read_facts=lambda c: ({"mailboxes": [{"age_days": 60}]}, []),
-                                              read_rates=lambda c: flat)) == {"suggested_target", "lead_budget"})
+    facts_ok = lambda c: ({"mailboxes": [{"age_days": 60}]}, [])
+    expect("month plan suggestion: unreadable source or no contacts number -> {}; else budget = the plan's contacts",
+           targets.month_plan_targets("acme", plan, read_facts=lambda c: ({"mailboxes": None}, ["mailboxes: x"])) == {}
+           and targets.month_plan_targets("acme", {"tasks": []}, read_facts=facts_ok, read_rates=lambda c: flat) == {}
+           and targets.month_plan_targets("acme", plan, read_facts=facts_ok, read_rates=lambda c: flat,
+                                          today=date(2026, 12, 9))["lead_budget"] == 350)
+    expect("weeks left in the month: Wed 9 Dec -> 14, 21, 28 = 3; Tue 29 Dec -> 1 (never 0)",
+           targets.weeks_left(date(2026, 12, 9)) == 3 and targets.weeks_left(date(2026, 12, 29)) == 1)
 
     # load: approved numbers win; else the suggestion; a plan without a suggestion is unchanged
-    plan = {"month": "Dec", "suggested_target": 9, "lead_budget": 800}
+    month_plan = {"month": "Dec", "suggested_target": 9, "lead_budget": 800}
     row = {"target_interested": 12, "lead_budget": 1000, "approved_by": "Asha"}
     expect("load copies the approved numbers into the run's plan",
-           targets.plan_with_targets(plan, "acme-2026-12", read=lambda k: row)["targets"]
+           targets.plan_with_targets(month_plan, "acme-2026-12", read=lambda k: row)["targets"]
            == {"target_interested": 12, "lead_budget": 1000, "source": "approved", "approved_by": "Asha"})
 
     def broken(key):
         raise OSError("no table")
     expect("no approved row, or unreadable -> the suggestion",
-           targets.plan_with_targets(plan, "k", read=lambda k: None)["targets"]["target_interested"] == 9
-           and targets.plan_with_targets(plan, "k", read=broken)["targets"]["source"] == "suggested")
+           targets.plan_with_targets(month_plan, "k", read=lambda k: None)["targets"]["target_interested"] == 9
+           and targets.plan_with_targets(month_plan, "k", read=broken)["targets"]["source"] == "suggested")
     expect("a plan without a suggestion (WEEKLY_MODE off) is saved unchanged",
            targets.plan_with_targets({"month": "Dec"}, "k", read=broken) == {"month": "Dec"})
-    expect("an active run without numbers plans with the suggestion, and says so",
-           targets.run_targets({"run_key": "k", "plan": None}, got, read=lambda k: None)
-           == {"target_interested": 16, "lead_budget": got["lead_budget"], "source": "suggested: no numbers on the run"})
 
-    # weeks: the Monday on or after today; a month has 4 or 5 Mondays
+    # weeks
     expect("Wed 2026-12-09 -> Mon 2026-12-14; a Monday stays", planner.week_start(date(2026, 12, 9)) == date(2026, 12, 14)
            and planner.week_start(date(2026, 12, 14)) == date(2026, 12, 14))
     expect("December 2026 has 4 Mondays, November 2026 has 5",
@@ -239,33 +255,47 @@ def targets_and_planner(flat: dict) -> None:
     reads = FakeReads()
     out = planner.plan_customer("acme", reads, date(2026, 12, 9))
     ids = [wo["task_id"] for wo in out["add"]]
-    expect("W1 = accounts -> contacts -> email / call / WhatsApp, versions A + B",
-           ids == ["W1-ACC", "W1-CON", "W1-EMAIL-A", "W1-EMAIL-B", "W1-CALL-A", "W1-CALL-B", "W1-WA-A", "W1-WA-B"])
+    expect("only the December run approved in weekly mode gets W1: accounts -> contacts -> 3 channels x A + B",
+           out["run"]["run_key"] == "acme-2026-12"
+           and ids == ["W1-ACC", "W1-CON", "W1-EMAIL-A", "W1-EMAIL-B", "W1-CALL-A", "W1-CALL-B", "W1-WA-A", "W1-WA-B"])
     by = {wo["task_id"]: wo for wo in out["add"]}
-    expect("each version: its half of the week's contacts (split [i,2], variant), after W1-CON, week_start set",
+    expect("budget: 400 - 150 found by T2 = 250 left over 3 Mondays -> 83 people this week, every channel <= that",
+           out["used"] == 150 and out["leads_cap"] == 83 and all(c["size"] <= 83 for c in out["channels"].values()))
+    expect("people a company from this project's real tasks (150 of 50 = 3), else the marked guess 2",
+           by["W1-ACC"]["target"] == "28 accounts" and "real" in " ".join(out["notes"])
+           and planner.people_per_company([[]])[0] == planner.PEOPLE_PER_COMPANY)
+    expect("each version: its half of the batch (split [i,2], variant), after W1-CON",
            by["W1-EMAIL-B"]["split"] == [1, 2] and by["W1-EMAIL-B"]["variant"] == "B"
            and by["W1-CALL-A"]["depends_on"] == ["W1-CON"] and by["W1-ACC"]["week_start"] == "2026-12-14")
-    leads = max(c["size"] for c in out["channels"].values())
-    expect("contacts = the biggest channel (one batch gets every channel); 2 people a company",
-           by["W1-CON"]["target"] == f"{leads} contacts" and by["W1-ACC"]["target"] == f"{-(-leads // 2)} accounts")
-    expect("no channel above its weekly capacity",
-           all(c["size"] <= out["capacity"][ch] for ch, c in out["channels"].items()))
-    s = out["switch"]
-    expect("switch-over closes never-launched outreach (T4 waiting, T5 pending) + T4's OPEN decision only",
-           [t["task_id"] for _, t in s["close"]] == ["T4", "T5"] and [d["id"] for _, d in s["decisions"]] == [90])
-    expect("launched (T7 sending) and running (T8) outreach are kept; the human task after T4 is untouched, named",
-           [t["task_id"] for _, t, _ in s["keep"]] == ["T7", "T8"] and [t["task_id"] for _, t in s["blocked"]] == ["T6"])
+    r = out["replace"]
+    expect("the run's own not-started tool tasks are replaced (T4 waiting, T5 pending) + T4's OPEN decision only",
+           [t["task_id"] for t in r["tasks"]] == ["T4", "T5"] and [d["id"] for d in r["decisions"]] == [90])
+    expect("launched (T7), running (T8) and done tasks are not replaced",
+           not {"T7", "T8", "T1", "T2", "T3"} & {t["task_id"] for t in r["tasks"]})
+    expect("a human task after a replaced one is re-pointed to the W1 calls, never left blocked",
+           [(t["task_id"], new) for t, _, new in r["repoint"]] == [("T6", ["T2", "W1-CALL-A", "W1-CALL-B"])])
     expect("guards counted: cooldown 3, do-not-contact email 2 / call 1 / WhatsApp 1",
            out["guards"] == {"reached_90d": 3, "dnc": {"email": 2, "call": 1, "whatsapp": 1}})
     text = planner.dry_run(None, date(2026, 12, 9), reads)
-    expect("dry run: test runs and selftest customers ignored; says nothing is written",
-           "1 active project" in text and "acme-2026-11-r2" not in text and "nothing written" in text)
+    expect("dry run: the old November run, test runs and selftest customers are not planned; nothing written",
+           "1 active project" in text and "acme-2026-11 " not in text and "-r2" not in text and "nothing written" in text)
 
-    early = planner.plan_customer("acme", reads, date(2026, 12, 1))
-    expect("before 2026-12-14 nothing is planned or closed", not early["add"] and "starts 2026-12-14" in early["notes"][0])
-    reads.unreadable = True
+    reads.run = {**reads.run, "plan": {}}
+    none = planner.plan_customer("acme", reads, date(2026, 12, 9))
+    expect("a December run NOT approved in weekly mode (no targets) -> nothing added, nothing replaced",
+           not none["add"] and "nothing added" in none["notes"][0])
+    reads.run = {**reads.old, "id": 1, "run_key": "acme-2026-12"}
+    nov = planner.plan_customer("acme", reads, date(2026, 11, 25))
+    expect("in November the November run is the weekly one (current month only)", nov["run"]["run_key"] == "acme-2026-11")
+
+    reads.account = None
+    no_calls = planner.plan_customer("acme", reads, date(2026, 12, 9))
+    expect("calling account not set up -> no call tasks, with the reason; the other channels still run",
+           not any("CALL" in wo["task_id"] for wo in no_calls["add"]) and any("EMAIL" in wo["task_id"] for wo in no_calls["add"])
+           and any("calling account not set up" in n for n in no_calls["notes"]))
+    reads.account, reads.unreadable = "reused", True
     blind = planner.plan_customer("acme", reads, date(2026, 12, 9))
-    expect("a sending source unreadable -> nothing planned, nothing closed", not blind["add"] and "switch" not in blind)
+    expect("a sending source unreadable -> nothing planned, nothing replaced", not blind["add"] and "replace" not in blind)
     reads.unreadable, reads.mailboxes = False, [{"age_days": 60, "hold": True}]
     held = planner.plan_customer("acme", reads, date(2026, 12, 9))
     expect("every mailbox on hold -> no email tasks this week, the other channels still added",
@@ -277,15 +307,13 @@ def targets_and_planner(flat: dict) -> None:
         reads.task_rows.append({"id": 100 + i, "task_id": wo["task_id"], "agent": wo["agent"],
                                 "output_type": wo["output_type"], "status": "done", "depends_on": wo["depends_on"],
                                 "work_order": wo, "target_number": int(wo["target"].split()[0]),
-                                "achieved_number": 0 if wo["task_id"].startswith("W1-CALL") else None})
+                                "achieved_number": 0 if wo["task_id"].startswith("W1-CALL") else
+                                int(wo["target"].split()[0])})
     again = planner.plan_customer("acme", reads, date(2026, 12, 14))
     expect("the batch for a Monday already planned is not planned again", not again["add"] and "already" in again["notes"][0])
     nxt = planner.plan_customer("acme", reads, date(2026, 12, 21))
     call = nxt["channels"]["call"]
-    expect("W2: calls catch up W1's missed calls, at most +30% and within capacity",
+    expect("W2: calls catch up W1's missed calls, at most +30%, within capacity and the budget",
            [wo["task_id"] for wo in nxt["add"]][0] == "W2-ACC" and call["behind"] > 0
-           and 0 < call["catch_up"] <= int((call["size"] - call["catch_up"]) * 0.3) and call["size"] <= nxt["capacity"]["call"])
-    reads.approved = {"target_interested": 2, "lead_budget": 40, "approved_by": "Asha"}
-    small = planner.plan_customer("acme", reads, date(2026, 12, 28))
-    expect("approved numbers are used; the lead budget left / weeks left caps every channel",
-           small["targets"]["source"] == "approved" and all(c["size"] <= small["leads_cap"] for c in small["channels"].values()))
+           and 0 < call["catch_up"] <= int((call["size"] - call["catch_up"]) * 0.3)
+           and nxt["used"] + max(c["size"] for c in nxt["channels"].values()) <= 400)

@@ -232,3 +232,53 @@ def selftest_run_body() -> bool:
         ok = ok and not left
     print("ORCHESTRATOR SELFTEST (run) OK" if ok else "ORCHESTRATOR SELFTEST (run) FAILED")
     return ok
+
+
+def selftest_replace_older() -> bool:
+    """A new weekly-mode month replaces the older runs: never-launched outreach stopped + its open decision closed,
+    human tasks after it skipped (chains too), launched / done / other tasks and test runs untouched."""
+    import state_store as ss
+    from orch.load import replace_older_runs
+    customer = "selftest-new-month-" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
+    ok = False
+    try:
+        def wo(task_id, agent, output, deps=()):
+            return {"task_id": task_id, "agent": agent, "output_type": output, "depends_on": list(deps), "target": "5"}
+        old = ss.create_run(f"{customer}-2026-11", customer, False)
+        ss.add_tasks(old["id"], [wo("T1", "QuickICP", "contacts"), wo("T2", "Email Agent", "emails", ["T1"]),
+                                 wo("T3", "Quickhowl", "calls", ["T1"]), wo("T4", "WhatsApp Agent", "messages", ["T1"]),
+                                 wo("T5", "Human Tele Calling", "qualified_leads", ["T3"]),
+                                 wo("T6", "CAM", "handover", ["T5"]), wo("T7", "CAM", "review", ["T1"])])
+        ss.update_run(old["id"], status="running")
+        rows = {t["task_id"]: t for t in ss.get_tasks(old["id"])}
+        ss.update_task(rows["T1"]["id"], status="done")
+        ss.update_task(rows["T3"]["id"], status="waiting_human", waiting_for="call_start")
+        asked = ss.open_decision(old["id"], "call_start", {"text": "start?"}, rows["T3"]["id"])
+        ss.update_task(rows["T4"]["id"], status="waiting_human", waiting_for="campaign_health")
+        step, _ = ss.start_step(rows["T4"]["id"], "start", f"{customer}-wa:start", "whatsapp", True)
+        ss.finish_step(step["id"], "done", {"ok": True})
+        test_run = ss.create_run(f"{customer}-2026-10", customer, True)
+        ss.add_tasks(test_run["id"], [wo("T1", "Email Agent", "emails")])
+        ss.update_run(test_run["id"], status="running")
+        new = ss.create_run(f"{customer}-2026-12", customer, False)
+        lines = replace_older_runs(new, "selftest")
+        after = {t["task_id"]: t for t in ss.get_tasks(old["id"])}
+        expect("never-launched outreach stopped 'replaced by new month' (T2 pending, T3 waiting)",
+               after["T2"]["status"] == after["T3"]["status"] == "stopped"
+               and "replaced by new month" in after["T3"]["last_error"])
+        closed = next(d for d in ss.get_decisions(old["id"]) if d["id"] == asked["id"])
+        expect("its open decision is answered by the brain with the closing answer",
+               closed["status"] == "answered" and closed["answer"] == "no" and closed["decided_by"] == "brain")
+        expect("human tasks after it are skipped, chains too (T5 -> T6), never left blocked",
+               after["T5"]["status"] == after["T6"]["status"] == "done" and after["T6"]["result"]["skipped"] is True)
+        expect("launched WhatsApp (T4), done contacts (T1) and an unrelated human task (T7) are untouched",
+               after["T4"]["status"] == "waiting_human" and after["T1"]["status"] == "done"
+               and after["T7"]["status"] == "pending")
+        expect("test runs are ignored; one line names what changed",
+               ss.get_tasks(test_run["id"])[0]["status"] == "pending" and len(lines) == 1 and "T2, T3" in lines[0])
+        expect("the old run's lock is released", ss.get_run(old["run_key"])["locked_by"] is None)
+        ok = True
+    finally:
+        _, left = sweep_selftest_runs(customer)
+        expect("replace-older selftest rows deleted", not left)
+    return ok

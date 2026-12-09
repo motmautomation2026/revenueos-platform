@@ -138,17 +138,28 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
 
 - **Weekly mode is the normal way for ALL projects** (no per-project switch). One emergency setting: brain env
   `WEEKLY_MODE` (default on; `off` = today's behaviour: no suggestion in the month plan, nothing planned or closed).
-- **Month numbers**: `master_agent` adds `suggested_target` (interested leads) + `lead_budget` from the realism check
-  to the month plan (only the copy shown for approval and `data/month_plan.json`; the LLM schema is unchanged; a source
-  that cannot be read = no suggestion, never a blind one). The platform's approval screen shows both as editable
-  numbers; on "yes" it saves them to `brain_targets` (`sql/005_brain_targets.sql`, key `<customer>-<month>`);
-  `orch/load.py` copies them into the run's plan as `targets`. An active run without numbers plans with the suggestion.
-- **Switch-over (from Mon 2026-12-14)**: launched campaigns keep running + tracking; the old plan's outreach tasks
-  that never launched and their open approval decisions are closed with reason "replaced by weekly batches"; human
-  tasks untouched; test / selftest runs ignored. Cooldown + do-not-contact always apply. Nothing is closed unless the
-  week's batch can be planned.
-- **Week**: Mon-Sun, the Monday's month (4 or 5 weeks) shares the target equally. W{n} = the run's n-th batch:
-  accounts -> contacts -> email / call / WhatsApp versions A + B on halves of one batch, within caps, catch-up <= +30%.
+- **Month numbers**: lead budget first: the default = the approved plan's own contacts target; target = the
+  interested leads that budget yields at the real rates (`rates.suggest`: each person gets every channel that can send,
+  at most its capacity; capacity is only an upper limit). A bigger budget is only ever set by a person on the approval
+  screen. `master_agent` adds `suggested_target` + `lead_budget` to the plan shown for approval and to
+  `data/month_plan.json` (the LLM schema is unchanged; WEEKLY_MODE off, no contacts number or a source unreadable =
+  no suggestion). The platform saves the approved numbers to `brain_targets` (`sql/005_brain_targets.sql`, key
+  `<customer>-<month>`); `orch/load.py` copies them into the run's plan as `targets`.
+- **Weekly batches only for the weekly run**: a non-test run whose month = the current (Monday's) month AND whose plan
+  was approved in weekly mode (plan has `targets`). Older runs get nothing added or closed by the planner. In the weekly
+  run, its own tool tasks that never started (accounts, contacts, outreach) are replaced by the W batches ("replaced
+  by weekly batches") and tasks after them re-pointed to the matching W tasks.
+- **New month replaces older runs** (`orch/load.py replace_older_runs`, when a weekly-mode month run is loaded): every
+  older active non-test run's never-launched outreach is stopped and its open decisions answered with their closing
+  answer ("replaced by new month"); pending human tasks after them are skipped, so none stays blocked. Launched
+  campaigns keep running + tracking. Cooldown + do-not-contact always apply.
+- **A channel counts only when it can work**: calls need the project's calling account created / reused
+  (`revenueos_brain_accounts.calls_account_status`; no own caller line = a note, the tool's default line is used);
+  email a mailbox that may send; WhatsApp a connected phone. Else capacity 0 with the reason.
+- **Guesses are marked `shortcut:`** and replaced by real numbers when there are any: people per company (2 until
+  the project has done accounts + contacts tasks), the suggestion's weeks (master_agent assumes the current month).
+- **Week**: Mon-Sun, the Monday's month (4 or 5 Mondays); this week at most (budget - used) / Mondays left, catch-up
+  <= +30%; W{n} = accounts -> contacts -> email / call / WhatsApp versions A + B on halves of one batch.
 - **Winner pick** (per channel, last week's A vs B): by interested only if A + B have >= 5 interested together; else
   by replies (email / WhatsApp) or answered calls; a tie keeps the current winner.
 - **Change approach** only after ~300 sends with 0 interested AND 0 warm, or clearly weak signals (message -> audience

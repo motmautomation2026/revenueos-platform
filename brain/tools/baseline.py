@@ -247,7 +247,7 @@ def check_imports() -> bool:
                         "orch": {"write", "mask", "check_month"}},                        # brain_log, common
                        {}, "run_cli, state_store runs + record_decision, the Supabase client, campaign_monitor and the log"),
         "weekly": ({"quickicp": {"run_cli", "ToolError"}, "supabase_store": {"db", "crm_dnc"},   # FREE reads only
-                    "state_store": {"get_runs", "get_tasks", "get_steps", "get_decisions"},
+                    "state_store": {"get_runs", "get_tasks", "get_steps", "get_decisions", "target_number"},
                     "runner_kit": {"recently_contacted"},                   # the 90-day cooldown read
                     "orch": {"write"}},                                     # brain_log.write
                    {"master_agent.py": {"month_plan_targets"}, "orch/load.py": {"plan_with_targets"}},

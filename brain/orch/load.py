@@ -12,7 +12,9 @@ from plan_approval import describe, read_proof
 from quickicp import TEST_MODE, ToolError, load_json
 from weekly.targets import plan_with_targets
 from state_store import (
-    add_tasks, create_run, current_customer, get_run, get_tasks, record_decision, update_run,
+    add_tasks, answer_decision, create_run, current_customer, get_run, get_runs, get_steps, get_tasks,
+    list_open_decisions, lock_holder, now_iso, record_decision, release_run_lock, take_run_lock, update_run,
+    update_task,
 )
 from orch.common import PLAN_FILE, REVENUE_FILE, UNDERSTANDING_FILE, WORK_ORDERS_FILE, approval_of, check_month, run_key_for
 
@@ -116,6 +118,10 @@ def load_run(customer: str, month: str, work_orders: list[dict], plan: dict | No
         run = update_run(run["id"], plan=plan_with_targets(plan, run_key))   # + the approved month numbers
     count = add_tasks(run["id"], work_orders)
 
+    if not existing and not run["test_mode"] and (run.get("plan") or {}).get("targets"):
+        for line in replace_older_runs(run, lock_holder()):        # a new weekly-mode month replaces older runs
+            print(line)
+
     if needs_approval:
         record_decision(run["id"], "plan_approval", "yes", "user", describe(proof),
                         question={"text": "Approve the month plan?", "source": WORK_ORDERS_FILE,
@@ -126,6 +132,56 @@ def load_run(customer: str, month: str, work_orders: list[dict], plan: dict | No
     print(f"Run {run_key}: {'created' if not existing else 'already loaded, nothing changed'} | "
           f"{count} tasks | status {run['status']} | test_mode {run['test_mode']}")
     return run, existing is None
+
+
+NEW_MONTH_REASON = "replaced by new month"
+NOT_LAUNCHED = ("pending", "waiting_human", "failed")
+
+
+def replace_older_runs(run: dict, holder: str) -> list[str]:
+    """
+    A new weekly-mode month run was loaded: in every OLDER active non-test run of the customer, the outreach tasks that
+    never launched are stopped and their open decisions answered with their closing answer ("replaced by new month");
+    a pending human task that waited on one of them (directly or through another) is skipped (done, skipped: the new
+    month's plan has its own), so none stays blocked. Launched campaigns keep running and tracking. Each run under
+    its lock; a busy run is left as is and named. Returns one line per run touched.
+    """
+    from orch.close import close_answer                   # here: orch.close imports this module
+    from orch.run import HUMAN_AGENTS
+    from runner_kit import OUTREACH_TASKS
+    note, lines = f"{NEW_MONTH_REASON}: {run['run_key']}", []
+    for old in get_runs(run["customer"]):
+        if old["id"] == run["id"] or old.get("test_mode") or old["status"] in ("done", "stopped"):
+            continue
+        try:
+            take_run_lock(old["id"], holder)
+        except ToolError as error:
+            lines.append(f"{old['run_key']}: not replaced, {error}")
+            continue
+        try:
+            tasks = get_tasks(old["id"])
+            closing = [t for t in tasks if (t["agent"], t["output_type"]) in OUTREACH_TASKS and t["status"] in NOT_LAUNCHED
+                       and not any(s["status"] == "done" and s["step"] in ("start", "approve") for s in get_steps(t["id"]))]
+            rows = {t["id"] for t in closing}
+            opened = [d for d in list_open_decisions(old["id"]) if d["task_row_id"] in rows]
+            answers = {d["id"]: close_answer(d["kind"]) for d in opened}      # every kind checked before any write
+            for d in opened:
+                answer_decision(d["id"], answers[d["id"]], decided_by="brain", reason=note)
+            for t in closing:
+                update_task(t["id"], status="stopped", waiting_for=None, last_error=note, finished_at=now_iso())
+            gone, skipped = {t["task_id"] for t in closing}, []
+            waiting = [t for t in tasks if t["agent"] in HUMAN_AGENTS and t["status"] == "pending"]
+            while blocked := [t for t in waiting if t["task_id"] not in gone and gone & set(t.get("depends_on") or [])]:
+                for t in blocked:                              # again until none is left: chains of human tasks
+                    update_task(t["id"], status="done", result={"skipped": True, "note": note}, finished_at=now_iso())
+                    gone.add(t["task_id"])
+                    skipped.append(t["task_id"])
+            if closing or skipped:
+                lines.append(f"{old['run_key']}: {NEW_MONTH_REASON}: stopped {', '.join(sorted(t['task_id'] for t in closing)) or 'none'}"
+                             f"; decisions {', '.join(f'#{i}' for i in answers) or 'none'}; skipped {', '.join(skipped) or 'none'}")
+        finally:
+            release_run_lock(old["id"], holder)
+    return lines
 
 
 def cmd_load(month: str) -> None:

@@ -1074,15 +1074,16 @@ def main(document_path: str = "data/extracted.txt") -> None:
     }, config)
 
     approval, errors_at_approval = None, []
-    # Weekly mode: the realism check's numbers (target in interested leads + lead budget) go with the plan the person
-    # approves; the platform shows them as editable numbers. {} = WEEKLY_MODE off or a source unreadable: as before.
-    targets = month_plan_targets((os.getenv("CUSTOMER_KEY") or "").strip())
+    targets = {}
     while "__interrupt__" in state:
         print_analysis(state["revenue_analysis"])
         print_plan(state["month_plan"])
+        # Weekly mode: lead budget (= this plan's contacts target) + the interested leads it yields go with the plan
+        # the person approves, as editable numbers. {} = WEEKLY_MODE off / no contacts number / a source unreadable.
+        targets = month_plan_targets((os.getenv("CUSTOMER_KEY") or "").strip(), state["month_plan"].model_dump(mode="json"))
         if targets:
-            print(f"\nSuggested for the month: {targets['suggested_target']} interested leads, "
-                  f"lead budget {targets['lead_budget']} people (change them in the platform).")
+            print(f"\nSuggested for the month: lead budget {targets['lead_budget']} people (the plan's contacts), "
+                  f"{targets['suggested_target']} interested leads at real rates (change them in the platform).")
         errors = state.get("plan_errors") or []
         if errors:
             print("\n⚠ The plan still breaks these rules after 3 attempts. Tell the agent how to fix them:")

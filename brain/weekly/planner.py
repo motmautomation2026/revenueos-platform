@@ -1,25 +1,23 @@
 """
 weekly/planner.py  -  the Monday weekly batch. Round 2: DRY RUN ONLY. Nothing here writes, launches or buys.
 
-For each active project (its newest running / waiting non-test run; test and selftest runs are ignored):
+Per project, only for its WEEKLY RUN: a running / waiting non-test run whose month = the Monday's month AND whose
+month plan was approved in weekly mode (its plan has 'targets', copied at load by orch/load.py). Older runs get
+nothing added and nothing closed here (a new month's load closes them: orch/load.py replace_older_runs).
 
-    week      the Monday on or after --today; W{n} = that run's n-th weekly batch (a batch already planned for that
-              Monday is not planned again). The month's target is shared equally by the Mondays of the Monday's
-              month (4 or 5 weeks).
-    numbers   run_targets: run plan 'targets' -> brain_targets -> the realism suggestion (an active run with no
-              numbers plans with the suggestion).
-    sizes     rates.realism over caps.weekly_capacity (every sending limit, warm-up, holds; the lead budget left this
-              month / weeks left caps every channel), + catch-up of earlier batches' shortfall, at most +30% and never
-              above capacity. One batch gets every channel: contacts = the largest channel. Each channel runs 2
-              versions on halves of the batch (split [0,2] / [1,2], variant A / B).
-    tasks     W{n}-ACC (QuickICP accounts, 2 people a company) -> W{n}-CON (contacts) -> W{n}-EMAIL|CALL|WA-A|B, each
-              a copy of the run's own work order of that kind (no copy to make = that channel is not added).
-    switch    from SWITCH_FROM: the old plan's outreach tasks that never launched (pending / waiting / failed; no done
-              'start' or 'approve' step) and their open decisions would be closed: "replaced by weekly batches".
-              Launched campaigns keep running and tracking; human tasks are untouched; a running task is left alone.
-              Nothing is closed unless the batch can be planned.
-    guards    cooldown (people reached on any channel in 90 days) and do-not-contact counts: they are applied again
-              when each campaign picks its people (runner_kit), always.
+    week      the Monday on or after --today; W{n} = the run's n-th weekly batch (a Monday already planned is not
+              planned again).
+    budget    the run's approved lead budget; this week at most (budget - used) / Mondays left. used = people of this
+              run's contacts tasks (done: found; still to run: their target, reserved), the replaced ones excluded.
+    sizes     every channel that can send gets the week's people, at most its weekly capacity (caps.weekly_capacity:
+              limits, warm-up, holds, a calling account that is not set up); catch-up of earlier batches' shortfall
+              at most +30%, within capacity and the budget left. Each channel: versions A + B on halves of one batch
+              (split [0,2] / [1,2]).
+    tasks     W{n}-ACC -> W{n}-CON -> W{n}-EMAIL|CALL|WA-A|B, copies of this project's own work orders of that kind.
+    replace   the run's own tool tasks (accounts, contacts, outreach) that have not started (no done step; outreach:
+              not launched) and their open decisions: "replaced by weekly batches"; tasks that depended on them are
+              re-pointed to the matching W{n} tasks (never left blocked). Started ones keep running and count.
+    guards    cooldown + do-not-contact counts; applied again when each campaign picks its people (runner_kit).
 """
 
 import math
@@ -27,16 +25,15 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 
 from weekly import caps, rates
-from weekly.targets import run_targets
 
-SWITCH_FROM = date(2026, 12, 14)          # the first Monday of weekly mode for every project
-CLOSE_REASON = "replaced by weekly batches"
-PEOPLE_PER_COMPANY = 2                    # runner_quickicp_contacts: people per company
+REPLACE_REASON = "replaced by weekly batches"
+PEOPLE_PER_COMPANY = 2        # shortcut: a guess used only until this project has done accounts + contacts tasks
 ACTIVE = ("running", "waiting_human")
 OUTREACH = {("Email Agent", "emails"): "email", ("Quickhowl", "calls"): "call", ("WhatsApp Agent", "messages"): "whatsapp"}
+QUICKICP = {("QuickICP", "accounts"): "acc", ("QuickICP", "contacts"): "con"}
 CODE = {"email": "EMAIL", "call": "CALL", "whatsapp": "WA"}
 UNIT = {"email": "emails", "call": "calls", "whatsapp": "messages"}
-NOT_LAUNCHED = ("pending", "waiting_human", "failed")
+NOT_STARTED = ("pending", "waiting_human", "failed")
 DNC_SCOPES = {"email": {"all", "email"}, "call": {"all", "phone"}, "whatsapp": {"all", "phone", "whatsapp"}}
 
 
@@ -46,14 +43,20 @@ def week_start(today: date) -> date:
     return today + timedelta(days=(7 - today.weekday()) % 7)
 
 
-def mondays(monday: date) -> list[date]:
-    first = monday.replace(day=1)
-    day = first + timedelta(days=(7 - first.weekday()) % 7)
+def mondays(day: date) -> list[date]:
+    """Every Monday of day's month (4 or 5)."""
+    first = day.replace(day=1)
+    monday = first + timedelta(days=(7 - first.weekday()) % 7)
     out = []
-    while day.month == monday.month:
-        out.append(day)
-        day += timedelta(days=7)
+    while monday.month == day.month:
+        out.append(monday)
+        monday += timedelta(days=7)
     return out
+
+
+def run_month(run: dict) -> str:
+    """'acme-2026-12-r2' -> '2026-12'."""
+    return run["run_key"][len(run["customer"]) + 1:][:7]
 
 
 # ---------------------------------------------------------------- reads (all FREE, SELECT only)
@@ -81,10 +84,6 @@ class Reads:
         from state_store import get_decisions
         return get_decisions(run_id)
 
-    def targets(self, run_key):
-        from weekly.targets import approved
-        return approved(run_key)
-
     def facts(self, customer):
         from weekly.facts import read_facts
         return read_facts(customer)
@@ -105,31 +104,38 @@ class Reads:
 
 # ---------------------------------------------------------------- the plan
 
-def launched(steps: list[dict]) -> bool:
-    """A campaign started: calls / WhatsApp have a done 'start' step, email a done 'approve' (sending began)."""
-    return any(s["status"] == "done" and s["step"] in ("start", "approve") for s in steps)
+def is_weekly(task: dict) -> bool:
+    return bool((task.get("work_order") or {}).get("week_start"))
 
 
-def switch_over(reads, runs: list[dict]) -> dict:
-    """The old outreach tasks (and their open decisions) that would be closed; what stays and why."""
-    close, keep, decisions, blocked = [], [], [], []
-    for run in runs:
-        tasks = reads.tasks(run["id"])
-        old = [t for t in tasks if (t["agent"], t["output_type"]) in OUTREACH
-               and not (t.get("work_order") or {}).get("week_start") and t["status"] not in ("done", "stopped")]
-        closing = []
-        for task in old:
-            if task["status"] in NOT_LAUNCHED and not launched(reads.steps(task["id"])):
-                closing.append(task)
-            else:
-                keep.append((run, task, "running now" if task["status"] == "running" else "already launched"))
-        ids = {t["id"] for t in closing}
-        decisions += [(run, d) for d in reads.decisions(run["id"]) if d["status"] == "open" and d["task_row_id"] in ids]
-        names = {t["task_id"] for t in closing}
-        blocked += [(run, t) for t in tasks if t["status"] not in ("done", "stopped")
-                    and t not in closing and names & set(t.get("depends_on") or [])]
-        close += [(run, t) for t in closing]
-    return {"close": close, "keep": keep, "decisions": decisions, "blocked": blocked}
+def started(task: dict, steps: list[dict]) -> bool:
+    """Outreach: launched (a done 'start', or 'approve' for email). QuickICP: any done (paid) step."""
+    if (task["agent"], task["output_type"]) in OUTREACH:
+        return any(s["status"] == "done" and s["step"] in ("start", "approve") for s in steps)
+    return any(s["status"] == "done" for s in steps)
+
+
+def replaceable(reads, tasks: list[dict]) -> list[dict]:
+    """The run's own tool tasks that have not started (running ones are left alone)."""
+    return [t for t in tasks if not is_weekly(t) and t["status"] in NOT_STARTED
+            and ((t["agent"], t["output_type"]) in OUTREACH or (t["agent"], t["output_type"]) in QUICKICP)
+            and not started(t, reads.steps(t["id"]))]
+
+
+def people_per_company(runs_tasks: list[list[dict]]) -> tuple[float, str]:
+    """This project's real people per company (done accounts + contacts of its non-test runs), else the guess."""
+    accounts = contacts = 0
+    for tasks in runs_tasks:
+        done = {"acc": 0, "con": 0}
+        for t in tasks:
+            kind = QUICKICP.get((t["agent"], t["output_type"]))
+            if kind and t["status"] == "done":
+                done[kind] += t.get("achieved_number") or 0
+        if done["acc"] and done["con"]:
+            accounts, contacts = accounts + done["acc"], contacts + done["con"]
+    if accounts:
+        return contacts / accounts, f"{contacts / accounts:.1f} people a company (real: {contacts} of {accounts})"
+    return PEOPLE_PER_COMPANY, f"{PEOPLE_PER_COMPANY} people a company (a guess: no done accounts + contacts yet)"
 
 
 def template(tasks_by_run: list[list[dict]], agent: str, output: str) -> dict | None:
@@ -148,88 +154,116 @@ def work_order(base: dict, task_id: str, target: str, depends: list[str], week: 
 
 
 def behind(tasks: list[dict], channel: str, monday: date) -> int:
-    """Earlier weekly batches' shortfall on this channel (planned - reached; a closed or stopped one reached 0)."""
+    """Earlier weekly batches' shortfall on this channel (planned - reached; a stopped one reached 0)."""
     return sum(max(0, (t.get("target_number") or 0) - (t.get("achieved_number") or 0)) for t in tasks
-               if OUTREACH.get((t["agent"], t["output_type"])) == channel
-               and (t.get("work_order") or {}).get("week_start", "9999") < monday.isoformat())
+               if OUTREACH.get((t["agent"], t["output_type"])) == channel and is_weekly(t)
+               and t["work_order"]["week_start"] < monday.isoformat())
+
+
+def used_people(tasks: list[dict], replaced: set) -> int:
+    """People this run's contacts tasks bought (done) or will buy (still to run); stopped / replaced: what they got."""
+    return sum((t.get("achieved_number") or 0) if t["status"] in ("done", "stopped") else (t.get("target_number") or 0)
+               for t in tasks if t["output_type"] == "contacts" and t["id"] not in replaced)
+
+
+def weekly_run(customer: str, runs: list[dict], monday: date) -> tuple[dict | None, str]:
+    month = monday.strftime("%Y-%m")
+    active = [r for r in runs if r["status"] in ACTIVE]
+    mine = [r for r in active if run_month(r) == month and (r.get("plan") or {}).get("targets")]
+    if mine:
+        return mine[-1], ""
+    others = ", ".join(f"{r['run_key']} ({run_month(r)})" for r in active) or "none"
+    return None, f"nothing added, nothing closed: no {month} run approved in weekly mode (active runs: {others})"
 
 
 def plan_customer(customer: str, reads, today: date) -> dict | None:
     """What the Monday batch would do for one project, or None if it has no active non-test run."""
     runs = sorted([r for r in reads.runs(customer) if not r.get("test_mode")], key=lambda r: r["id"])
-    active = [r for r in runs if r["status"] in ACTIVE]
-    if not active:
+    if not any(r["status"] in ACTIVE for r in runs):
         return None
-    run, monday = active[-1], week_start(today)
-    weeks = mondays(monday)
-    out = {"customer": customer, "run": run, "monday": monday, "weeks": len(weeks), "add": [], "notes": []}
-    if monday < SWITCH_FROM:
-        out["notes"].append(f"weekly mode starts {SWITCH_FROM}: nothing planned or closed before then")
+    monday = week_start(today)
+    run, why = weekly_run(customer, runs, monday)
+    out = {"customer": customer, "run": run or [r for r in runs if r["status"] in ACTIVE][-1], "monday": monday,
+           "add": [], "notes": [why] if why else []}
+    if not run:
         return out
     tasks = reads.tasks(run["id"])
-    starts = sorted({(t.get("work_order") or {}).get("week_start") for t in tasks} - {None})
+    starts = sorted({t["work_order"]["week_start"] for t in tasks if is_weekly(t)})
     if monday.isoformat() in starts:
         out["notes"].append(f"the batch for {monday} is already planned: nothing to add")
         return out
-    n = len(starts) + 1
+    n, weeks = len(starts) + 1, mondays(monday)
 
     facts, problems = reads.facts(customer)
     missing = [p for p in problems if facts.get(p.split(":")[0]) is None]
     if missing:
         out["notes"].append("NOT PLANNED (never blind), nothing closed: " + "; ".join(missing))
         return out
-    my_rates = reads.rates(customer)
-    full = caps.weekly_capacity(facts)
-    targets = run_targets(run, rates.suggest(my_rates, full, len(weeks)), reads.targets)
-    month = monday.strftime("%Y-%m")
-    used = sum(t.get("achieved_number") or 0 for t in tasks if t["output_type"] == "contacts"
-               and (t.get("work_order") or {}).get("week_start", "").startswith(month))
+    replaced = replaceable(reads, tasks)
+    targets, full = run["plan"]["targets"], caps.weekly_capacity(facts)
+    used = used_people(tasks, {t["id"] for t in replaced})
+    left = max(0, targets["lead_budget"] - used)
     weeks_left = len([m for m in weeks if m >= monday])
-    leads_cap = max(0, targets["lead_budget"] - used) // weeks_left
+    leads_cap = left // weeks_left
     capacity = caps.weekly_capacity({**facts, "leads_per_week": leads_cap})
-    sizes = rates.realism(targets["target_interested"], my_rates, capacity, len(weeks))["sends_per_week"]
-
     older = [reads.tasks(r["id"]) for r in reversed(runs) if r["id"] != run["id"]]
-    channels = {}
+    out.update(targets=targets, used=used, leads_cap=leads_cap, weeks=len(weeks), n=n, capacity=full,
+               per_day=caps.per_day(facts), rates=reads.rates(customer))
+    if facts.get("calls_account") and not facts["calls_account"].get("caller_line") and not facts.get("calls_off"):
+        out["notes"].append("calls: no own caller line set up; the tool dials from its default line")
+
+    channels, room = {}, left - leads_cap
     for (agent, output), channel in OUTREACH.items():
-        base = sizes[channel]
+        base = capacity[channel]
         late = behind(tasks, channel, monday)
-        extra = min(late, math.floor(base * caps.CATCH_UP), capacity[channel] - base) if base else 0
-        size = base + max(extra, 0)
+        extra = max(0, min(late, math.floor(base * caps.CATCH_UP), full[channel] - base, room)) if base else 0
         source = template([tasks] + older, agent, output)
-        if not size:
+        if not base:
             out["notes"].append(f"{channel}: capacity 0 this week ({why_zero(facts, channel, leads_cap)}); not added")
         elif not source:
             out["notes"].append(f"{channel}: no {agent} work order in this project's plans to copy; not added")
         else:
-            channels[channel] = {"size": size, "catch_up": max(extra, 0), "behind": late, "work_order": source,
-                                 "agent": agent}
-    out.update(targets=targets, used=used, leads_cap=leads_cap, rates=my_rates, per_day=caps.per_day(facts),
-               capacity=full, n=n, facts=facts)
-    if not channels:
-        out["notes"].append("no channel can send this week: nothing added, nothing closed")
+            channels[channel] = {"size": base + extra, "catch_up": extra, "behind": late, "work_order": source}
+    acc, con = template([tasks] + older, "QuickICP", "accounts"), template([tasks] + older, "QuickICP", "contacts")
+    if not channels or not (acc and con):
+        out["notes"].append("no channel can send this week, or no QuickICP work order to copy: nothing added, "
+                            "nothing replaced")
         return out
 
-    week = weeks.index(monday) + 1
-    leads = max(c["size"] for c in channels.values())
-    acc, con = template([tasks] + older, "QuickICP", "accounts"), template([tasks] + older, "QuickICP", "contacts")
-    if not (acc and con):
-        out["notes"].append("no QuickICP accounts / contacts work order to copy: nothing added, nothing closed")
-        return out
-    ids = {"acc": f"W{n}-ACC", "con": f"W{n}-CON"}
-    out["add"] = [work_order(acc, ids["acc"], f"{math.ceil(leads / PEOPLE_PER_COMPANY)} accounts", [], week, monday),
-                  work_order(con, ids["con"], f"{leads} contacts", [ids["acc"]], week, monday)]
+    ratio, ratio_note = people_per_company([tasks] + older)
+    week, leads = weeks.index(monday) + 1, max(c["size"] for c in channels.values())
+    ids = {"acc": [f"W{n}-ACC"], "con": [f"W{n}-CON"]}
+    out["add"] = [work_order(acc, ids["acc"][0], f"{math.ceil(leads / ratio)} accounts", [], week, monday),
+                  work_order(con, ids["con"][0], f"{leads} contacts", ids["acc"], week, monday)]
     for channel, c in channels.items():
         halves = {"A": math.ceil(c["size"] / 2), "B": c["size"] // 2}
         for index, (variant, count) in enumerate(halves.items()):
             if count:
-                out["add"].append(work_order(c["work_order"], f"W{n}-{CODE[channel]}-{variant}",
-                                             f"{count} {UNIT[channel]}", [ids["con"]], week, monday,
-                                             split=[index, 2], variant=variant))
+                task_id = f"W{n}-{CODE[channel]}-{variant}"
+                ids.setdefault(channel, []).append(task_id)
+                out["add"].append(work_order(c["work_order"], task_id, f"{count} {UNIT[channel]}", ids["con"],
+                                             week, monday, split=[index, 2], variant=variant))
+    out["notes"].append(ratio_note)
     out["channels"] = channels
-    out["switch"] = switch_over(reads, active)
+    out["replace"] = replacement(reads, run, tasks, replaced, ids)
     out["guards"] = guard_counts(reads, customer)
     return out
+
+
+def replacement(reads, run: dict, tasks: list[dict], replaced: list[dict], ids: dict) -> dict:
+    """The replaced tasks, their open decisions, and every task re-pointed from them to the W{n} tasks."""
+    kind = {t["task_id"]: OUTREACH.get((t["agent"], t["output_type"])) or QUICKICP[(t["agent"], t["output_type"])]
+            for t in replaced}
+    rows = {t["id"] for t in replaced}
+    decisions = [d for d in reads.decisions(run["id"]) if d["status"] == "open" and d["task_row_id"] in rows]
+    repoint = []
+    for t in tasks:
+        deps = t.get("depends_on") or []
+        if t["status"] in ("done", "stopped") or t["task_id"] in kind or not set(deps) & kind.keys():
+            continue
+        new = [d for d in deps if d not in kind] + [w for d in deps if d in kind for w in ids.get(kind[d], [])]
+        repoint.append((t, deps, list(dict.fromkeys(new))))
+    return {"tasks": replaced, "decisions": decisions, "repoint": repoint}
 
 
 def why_zero(facts: dict, channel: str, leads_cap: int) -> str:
@@ -239,7 +273,7 @@ def why_zero(facts: dict, channel: str, leads_cap: int) -> str:
         return f"{len(facts.get('mailboxes') or [])} mailbox(es), none can send"
     if channel == "whatsapp":
         return f"{len(facts.get('phones') or [])} phone(s), none connected"
-    return "calls off"
+    return facts.get("calls_off") or "calls off"
 
 
 def guard_counts(reads, customer: str) -> dict:
@@ -264,11 +298,10 @@ def report(plan: dict) -> str:
     lines.append(f"== {plan['customer']}  run {run['run_key']} ({run['status']})  week of Mon {plan['monday']}"
                  + (f" = W{plan['n']}" if plan.get("n") else ""))
     if plan.get("targets"):
-        t = plan["targets"]
-        lines.append(f"   month {plan['monday']:%Y-%m}: target {t['target_interested']} interested, lead budget "
-                     f"{t['lead_budget']} ({t['source']}); {plan['weeks']} weeks; used {plan['used']}; "
+        t, per_day = plan["targets"], plan["per_day"]
+        lines.append(f"   month {plan['monday']:%Y-%m}: lead budget {t['lead_budget']}, target {t['target_interested']} "
+                     f"interested ({t['source']}); {plan['weeks']} weeks; used {plan['used']}; "
                      f"this week at most {plan['leads_cap']} people")
-        per_day = plan["per_day"]
         lines.append("   caps: " + ", ".join(f"{ch} {per_day[ch]}/day = {plan['capacity'][ch]}/week"
                                              for ch in ("email", "call", "whatsapp"))
                      + "   rates: " + ", ".join(f"{ch} {plan['rates'][ch]['rate']:.2%} ({plan['rates'][ch]['sent']} sent)"
@@ -277,26 +310,23 @@ def report(plan: dict) -> str:
         lines.append(f"   would ADD {len(plan['add'])} task(s):")
         for wo in plan["add"]:
             extra = f"  split {wo['split'][0]}/2" if "split" in wo else ""
-            lines.append(f"     {wo['task_id']:<12} {wo['agent']:<15} {wo['target']:<14} after {','.join(wo['depends_on']) or '-'}{extra}")
+            lines.append(f"     {wo['task_id']:<12} {wo['agent']:<15} {wo['target']:<14} "
+                         f"after {','.join(wo['depends_on']) or '-'}{extra}")
         for channel, c in plan["channels"].items():
-            used = c["size"] / plan["capacity"][channel] if plan["capacity"][channel] else 0
-            lines.append(f"     {channel}: {c['size']} this week = {used:.0%} of capacity"
+            share = c["size"] / plan["capacity"][channel] if plan["capacity"][channel] else 0
+            lines.append(f"     {channel}: {c['size']} this week = {share:.0%} of capacity"
                          + (f" (catch-up +{c['catch_up']} of {c['behind']} behind)" if c["behind"] else ""))
         g = plan["guards"]
         dnc = g["dnc"] if isinstance(g["dnc"], str) else ", ".join(f"{k} {v}" for k, v in g["dnc"].items())
         lines.append(f"   guards: cooldown {g['reached_90d']} people reached in 90 days (left out when picked); "
                      f"do-not-contact {dnc}")
-        s = plan["switch"]
-        lines.append(f"   would CLOSE ({CLOSE_REASON}): "
-                     + ("nothing" if not s["close"] else f"{len(s['close'])} task(s), {len(s['decisions'])} open decision(s)"))
-        for r, t in s["close"]:
-            lines.append(f"     {r['run_key']} {t['task_id']} {t['agent']}/{t['output_type']} ({t['status']})")
-        for r, d in s["decisions"]:
-            lines.append(f"     {r['run_key']} decision #{d['id']} {d['kind']}")
-        for r, t, why in s["keep"]:
-            lines.append(f"     kept: {r['run_key']} {t['task_id']} {t['agent']} ({why})")
-        for r, t in s["blocked"]:
-            lines.append(f"     blocked afterwards (untouched): {r['run_key']} {t['task_id']} {t['agent']}/{t['output_type']}")
+        r = plan["replace"]
+        lines.append(f"   would REPLACE ({REPLACE_REASON}): "
+                     + (f"{len(r['tasks'])} task(s), {len(r['decisions'])} open decision(s)" if r["tasks"] else "nothing"))
+        lines += [f"     {t['task_id']} {t['agent']}/{t['output_type']} ({t['status']})" for t in r["tasks"]]
+        lines += [f"     decision #{d['id']} {d['kind']}" for d in r["decisions"]]
+        lines += [f"     re-point {t['task_id']} {t['agent']}: after {','.join(old)} -> after {','.join(new) or '-'}"
+                  for t, old, new in r["repoint"]]
     lines += [f"   note: {note}" for note in plan["notes"]]
     return "\n".join(lines)
 

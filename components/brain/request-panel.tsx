@@ -468,8 +468,8 @@ function Approval({
           <div>
             <h4 className="text-sm font-medium">This month&apos;s numbers</h4>
             <p className="text-xs text-muted-foreground">
-              Suggested from your sending limits and past results. Change them if you want; the Brain plans each week
-              from them.
+              The lead budget starts at the plan&apos;s contacts target; the target is what that budget yields at your
+              real results. Raise or lower them here; the Brain plans each week inside the budget.
             </p>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">

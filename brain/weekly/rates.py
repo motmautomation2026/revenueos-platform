@@ -87,16 +87,18 @@ def realism(target: int, channel_rates: dict, capacity: dict, weeks: int = 4) ->
             "sends_per_week": sends, "leads_per_week": max(sends.values()), "options": options}
 
 
-def suggest(channel_rates: dict, capacity: dict, weeks: int = 4) -> dict:
+def suggest(channel_rates: dict, capacity: dict, lead_budget: int, weeks: int) -> dict:
     """
-    The numbers the month-plan approval starts from: the target that fits (FITS of full capacity; 0 when nothing can
-    send) and the lead budget that target needs (people a week x weeks; one batch gets every channel).
+    The numbers the month-plan approval starts from, from the LEAD BUDGET (the plan's own contacts target): every
+    person bought gets every channel that can send, at most each channel's weekly capacity (capacity is only an upper
+    limit); target = the interested leads that yields at the real rates (rounded down). A budget beyond what can be
+    sent is cut to it. A bigger budget is only ever set by a person, on the approval screen.
     """
-    full = sum(capacity[c] * channel_rates[c]["rate"] * weeks for c in CHANNELS)
-    target = max(1, math.floor(full * FITS)) if full else 0
-    plan = realism(target, channel_rates, capacity, weeks)
-    return {"suggested_target": target, "lead_budget": plan["leads_per_week"] * weeks if target else 0,
-            "sends_per_week": plan["sends_per_week"], "weeks": weeks}
+    per_week = math.ceil(lead_budget / weeks) if lead_budget > 0 and weeks > 0 else 0
+    sends = {c: min(capacity[c], per_week) for c in CHANNELS}
+    target = math.floor(sum(sends[c] * channel_rates[c]["rate"] for c in CHANNELS) * weeks)
+    return {"suggested_target": target, "lead_budget": min(lead_budget, max(sends.values()) * weeks),
+            "sends_per_week": sends, "weeks": weeks}
 
 
 def read(customer: str | None = None) -> tuple[list[dict], dict]:

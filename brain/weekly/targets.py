@@ -1,26 +1,47 @@
 """
-weekly/targets.py  -  the month's two numbers: the target (interested leads) and the lead budget.
+weekly/targets.py  -  the month's two numbers: the lead budget and the target (interested leads).
 
-    month_plan_targets(customer)    master_agent: {suggested_target, lead_budget} from the realism check, added to the
-                                    month plan the person approves; {} when WEEKLY_MODE is off or a sending source
-                                    cannot be read (never suggested blind; the plan is never held up by it)
+    month_plan_targets(customer, plan) master_agent: {suggested_target, lead_budget} added to the month plan the person
+                                    approves. lead budget = the plan's own contacts target; target = what that
+                                    budget yields at the real rates, within capacity (rates.suggest). {} when
+                                    WEEKLY_MODE is off, the plan has no contacts number, or a sending source cannot be
+                                    read (never suggested blind; the plan is never held up by it)
     approved(run_key)               the brain_targets row the platform saved on "yes" (sql/005), or None
     plan_with_targets(plan, run_key) orch/load.py: the plan saved in the run, with 'targets' copied in (the approved
-                                    numbers, else the suggestion); a plan without a suggestion is returned unchanged
-    run_targets(run, suggestion)    weekly/planner.py: run plan 'targets' -> brain_targets -> the suggestion (an active
-                                    run that has no numbers plans with the suggestion)
+                                    numbers, else the suggestion); a plan without a suggestion is returned unchanged.
+                                    A run whose plan has 'targets' is a weekly-mode run (weekly/planner.py).
 """
 
+from datetime import date
+
+from state_store import target_number
 from weekly import caps, rates, weekly_mode
+from weekly.planner import mondays, week_start
 
 SELFTEST_PREFIX = "selftest-"
-WEEKS = 4                # shortcut: the suggestion assumes 4 weeks; the planner shares the month by its real Mondays
 
 
-def month_plan_targets(customer: str, read_facts=None, read_rates=None) -> dict:
+def contacts_budget(plan: dict) -> int:
+    """The plan's own contacts target (all contacts tasks; the largest number in each target)."""
+    return sum(target_number(str(t.get("target") or "")) or 0 for t in plan.get("tasks") or []
+               if isinstance(t, dict) and t.get("output_type") == "contacts")
+
+
+def weeks_left(today: date) -> int:
+    """
+    The Mondays still ahead in this month (at least 1).
+    shortcut: master_agent does not know the plan's month, so it assumes the current one; the planner itself shares
+    the month by the real Mondays of the run's month. Upgrade when the request's month reaches master_agent.
+    """
+    monday = week_start(today)
+    return max(1, len([m for m in mondays(today) if m >= monday]))
+
+
+def month_plan_targets(customer: str, plan: dict, read_facts=None, read_rates=None, today: date | None = None) -> dict:
     """FREE Supabase reads. {} = nothing to add (the month plan stays exactly as before)."""
     from orch.brain_log import write
-    if not weekly_mode() or not customer or customer.startswith(SELFTEST_PREFIX):
+    budget = contacts_budget(plan)
+    if not weekly_mode() or not customer or customer.startswith(SELFTEST_PREFIX) or budget <= 0:
         return {}
     if read_facts is None:
         from weekly.facts import read_facts
@@ -33,7 +54,8 @@ def month_plan_targets(customer: str, read_facts=None, read_rates=None) -> dict:
         if missing:
             write("WARNING", f"weekly targets: no suggestion for {customer}, not suggested blind: {'; '.join(missing)}")
             return {}
-        found = rates.suggest(read_rates(customer), caps.weekly_capacity(facts), WEEKS)
+        found = rates.suggest(read_rates(customer), caps.weekly_capacity(facts), budget,
+                              weeks_left(today or date.today()))
     except Exception as error:                                   # noqa: BLE001 -- a suggestion never stops a plan
         write("WARNING", f"weekly targets: no suggestion for {customer}", error=error)
         return {}
@@ -49,13 +71,8 @@ def approved(run_key: str, db=None) -> dict | None:
     return rows[0] if rows else None
 
 
-def _approved(row: dict) -> dict:
-    return {"target_interested": int(row["target_interested"]), "lead_budget": int(row["lead_budget"]),
-            "source": "approved", "approved_by": row.get("approved_by")}
-
-
 def plan_with_targets(plan: dict, run_key: str, read=None) -> dict:
-    """The run's plan with 'targets'. Approved numbers unreadable -> the suggestion (logged); editable later."""
+    """The run's plan with 'targets'. Approved numbers unreadable -> the suggestion (logged)."""
     from orch.brain_log import write
     if "suggested_target" not in plan:
         return plan
@@ -64,22 +81,10 @@ def plan_with_targets(plan: dict, run_key: str, read=None) -> dict:
     except Exception as error:                                   # noqa: BLE001 -- the numbers only size volume
         write("WARNING", f"weekly targets: brain_targets unreadable for {run_key}; the suggestion is used", error=error)
         row = None
-    targets = _approved(row) if row else {"target_interested": int(plan["suggested_target"]),
-                                          "lead_budget": int(plan.get("lead_budget") or 0), "source": "suggested"}
-    return {**plan, "targets": targets}
-
-
-def run_targets(run: dict, suggestion: dict, read=None) -> dict:
-    """The numbers a run plans with. brain_targets unreadable -> the suggestion, and the source says so."""
-    targets = (run.get("plan") or {}).get("targets")
-    if targets:
-        return targets
-    try:
-        row = (read or approved)(run["run_key"])
-        note = "suggested: no numbers on the run"
-    except Exception as error:                                   # noqa: BLE001
-        row, note = None, f"suggested: brain_targets unreadable ({type(error).__name__})"
     if row:
-        return _approved(row)
-    return {"target_interested": suggestion["suggested_target"], "lead_budget": suggestion["lead_budget"],
-            "source": note}
+        targets = {"target_interested": int(row["target_interested"]), "lead_budget": int(row["lead_budget"]),
+                   "source": "approved", "approved_by": row.get("approved_by")}
+    else:
+        targets = {"target_interested": int(plan["suggested_target"]), "lead_budget": int(plan.get("lead_budget") or 0),
+                   "source": "suggested"}
+    return {**plan, "targets": targets}
