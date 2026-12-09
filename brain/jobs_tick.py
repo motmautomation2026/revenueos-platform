@@ -4,7 +4,8 @@ jobs_tick.py  -  the host cron's entry (every 15 minutes, inside the worker cont
     python jobs_tick.py          every customer with a brain run: 'jobs_tick.py one' in THAT customer's folder with
                                  its own settings (run_for.run_script, the worker's way; run_for.py is not changed)
     python jobs_tick.py one      one customer (CUSTOMER_KEY): brain_jobs tick, campaign_check jobs ONLY
-                                 (a run_step job stays for run_for / a person)
+                                 (a run_step job stays for run_for / a person), then weekly mode's week_tick
+                                 (orch/week.py: this week's batch for this month's weekly run; no-op when planned)
 
 Safe to overlap or to miss a run: jobs are claimed with a lease (brain_claim_jobs, FOR UPDATE SKIP LOCKED), a tick
 stops starting jobs after 8 minutes, and a missed run is caught up by the next. Exit: 0 fine, 2 a job died,
@@ -17,10 +18,17 @@ import sys
 def one() -> int:
     from brain_jobs.store import SupabaseJobs
     from brain_jobs.tick import tick
-    from state_store import current_customer
+    from orch.week import week_tick
+    from state_store import current_customer, lock_holder
     result = tick(current_customer(), SupabaseJobs(), only={"campaign_check"})
     print(result["summary"])
-    return 2 if result["counts"]["dead"] else 0
+    code = 2 if result["counts"]["dead"] else 0
+    try:                                       # weekly mode: this week's batch (no-op once planned / WEEKLY_MODE off)
+        print(week_tick(current_customer(), lock_holder()))
+    except Exception as error:                 # noqa: BLE001 -- the campaign checks above are kept; the next tick retries
+        print(f"weekly: STOPPED: {error}")
+        code = code or 1
+    return code
 
 
 def every_customer(run=None, client=None) -> int:

@@ -1,13 +1,15 @@
 """
-weekly/planner.py  -  the Monday weekly batch. Round 2: DRY RUN ONLY. Nothing here writes, launches or buys.
+weekly/planner.py  -  the weekly batch, as a PLAN (pure + FREE reads; nothing here writes, launches or buys).
+orch/week.py applies it (live, behind WEEKLY_MODE): at month-run load (W1) and every week from the jobs cron.
 
 Per project, only for its WEEKLY RUN: a running / waiting non-test run whose month = the Monday's month AND whose
 month plan was approved in weekly mode (its plan has 'targets', copied at load by orch/load.py). Older runs get
 nothing added and nothing closed here (a new month's load closes them: orch/load.py replace_older_runs).
 
-    week      the Monday on or after --today; W{n} = the run's n-th weekly batch (a Monday already planned is not
-              planned again).
-    budget    the run's approved lead budget; this week at most (budget - used) / Mondays left. used = people of this
+    week      dry run: the Monday on or after --today; live: this week's Monday (the month is today's, so a month that
+              starts mid-week gets its first week at load). W{n} = the run's n-th batch; a planned week is not
+              planned again (its replacement is still finished: safe to repeat after a crash).
+    budget    the run's approved lead budget; this week at most (budget - used) / weeks left. used = people of this
               run's contacts tasks (done: found; still to run: their target, reserved), the replaced ones excluded.
     sizes     every channel that can send gets the week's people, at most its weekly capacity (caps.weekly_capacity:
               limits, warm-up, holds, a calling account that is not set up); catch-up of earlier batches' shortfall
@@ -166,8 +168,8 @@ def used_people(tasks: list[dict], replaced: set) -> int:
                for t in tasks if t["output_type"] == "contacts" and t["id"] not in replaced)
 
 
-def weekly_run(customer: str, runs: list[dict], monday: date) -> tuple[dict | None, str]:
-    month = monday.strftime("%Y-%m")
+def weekly_run(customer: str, runs: list[dict], month_day: date) -> tuple[dict | None, str]:
+    month = month_day.strftime("%Y-%m")
     active = [r for r in runs if r["status"] in ACTIVE]
     mine = [r for r in active if run_month(r) == month and (r.get("plan") or {}).get("targets")]
     if mine:
@@ -176,13 +178,33 @@ def weekly_run(customer: str, runs: list[dict], monday: date) -> tuple[dict | No
     return None, f"nothing added, nothing closed: no {month} run approved in weekly mode (active runs: {others})"
 
 
-def plan_customer(customer: str, reads, today: date) -> dict | None:
-    """What the Monday batch would do for one project, or None if it has no active non-test run."""
-    runs = sorted([r for r in reads.runs(customer) if not r.get("test_mode")], key=lambda r: r["id"])
-    if not any(r["status"] in ACTIVE for r in runs):
+def ids_of(tasks: list[dict]) -> dict:
+    """W tasks by kind: {'acc': [...], 'con': [...], 'email': [...], ...}."""
+    ids: dict = {}
+    for t in tasks:
+        kind = OUTREACH.get((t["agent"], t["output_type"])) or QUICKICP.get((t["agent"], t["output_type"]))
+        if kind:
+            ids.setdefault(kind, []).append(t["task_id"])
+    return ids
+
+
+def plan_customer(customer: str, reads, today: date, live: bool = False, run: dict | None = None) -> dict | None:
+    """
+    What this week's batch does for one project, or None if it has no active non-test run. live: this week's Monday
+    and today's month; run: the weekly run to plan (at load, while it is still 'planning').
+    """
+    runs = sorted([r for r in reads.runs(customer) if not r.get("test_mode") or (run and r["id"] == run["id"])],
+                  key=lambda r: r["id"])
+    if not run and not any(r["status"] in ACTIVE for r in runs):
         return None
-    monday = week_start(today)
-    run, why = weekly_run(customer, runs, monday)
+    monday = today - timedelta(days=today.weekday()) if live else week_start(today)
+    month_day = today if live else monday
+    if run:
+        ok = run_month(run) == month_day.strftime("%Y-%m") and (run.get("plan") or {}).get("targets")
+        why = "" if ok else f"{run['run_key']} is not this month's run approved in weekly mode"
+        run = run if ok else None
+    else:
+        run, why = weekly_run(customer, runs, month_day)
     out = {"customer": customer, "run": run or [r for r in runs if r["status"] in ACTIVE][-1], "monday": monday,
            "add": [], "notes": [why] if why else []}
     if not run:
@@ -191,8 +213,11 @@ def plan_customer(customer: str, reads, today: date) -> dict | None:
     starts = sorted({t["work_order"]["week_start"] for t in tasks if is_weekly(t)})
     if monday.isoformat() in starts:
         out["notes"].append(f"the batch for {monday} is already planned: nothing to add")
+        mine = [t for t in tasks if is_weekly(t) and t["work_order"]["week_start"] == monday.isoformat()]
+        out["replace"] = replacement(reads, run, tasks, replaceable(reads, tasks), ids_of(mine))
         return out
-    n, weeks = len(starts) + 1, mondays(monday)
+    later = [m for m in mondays(month_day) if m > monday]
+    n, weeks_left, week = len(starts) + 1, 1 + len(later), 1 + len([m for m in mondays(month_day) if m < monday])
 
     facts, problems = reads.facts(customer)
     missing = [p for p in problems if facts.get(p.split(":")[0]) is None]
@@ -203,11 +228,10 @@ def plan_customer(customer: str, reads, today: date) -> dict | None:
     targets, full = run["plan"]["targets"], caps.weekly_capacity(facts)
     used = used_people(tasks, {t["id"] for t in replaced})
     left = max(0, targets["lead_budget"] - used)
-    weeks_left = len([m for m in weeks if m >= monday])
     leads_cap = left // weeks_left
     capacity = caps.weekly_capacity({**facts, "leads_per_week": leads_cap})
     older = [reads.tasks(r["id"]) for r in reversed(runs) if r["id"] != run["id"]]
-    out.update(targets=targets, used=used, leads_cap=leads_cap, weeks=len(weeks), n=n, capacity=full,
+    out.update(targets=targets, used=used, leads_cap=leads_cap, weeks=weeks_left, n=n, capacity=full,
                per_day=caps.per_day(facts), rates=reads.rates(customer))
     if facts.get("calls_account") and not facts["calls_account"].get("caller_line") and not facts.get("calls_off"):
         out["notes"].append("calls: no own caller line set up; the tool dials from its default line")
@@ -231,7 +255,7 @@ def plan_customer(customer: str, reads, today: date) -> dict | None:
         return out
 
     ratio, ratio_note = people_per_company([tasks] + older)
-    week, leads = weeks.index(monday) + 1, max(c["size"] for c in channels.values())
+    leads = max(c["size"] for c in channels.values())
     ids = {"acc": [f"W{n}-ACC"], "con": [f"W{n}-CON"]}
     out["add"] = [work_order(acc, ids["acc"][0], f"{math.ceil(leads / ratio)} accounts", [], week, monday),
                   work_order(con, ids["con"][0], f"{leads} contacts", ids["acc"], week, monday)]
@@ -300,7 +324,7 @@ def report(plan: dict) -> str:
     if plan.get("targets"):
         t, per_day = plan["targets"], plan["per_day"]
         lines.append(f"   month {plan['monday']:%Y-%m}: lead budget {t['lead_budget']}, target {t['target_interested']} "
-                     f"interested ({t['source']}); {plan['weeks']} weeks; used {plan['used']}; "
+                     f"interested ({t['source']}); {plan['weeks']} week(s) left; used {plan['used']}; "
                      f"this week at most {plan['leads_cap']} people")
         lines.append("   caps: " + ", ".join(f"{ch} {per_day[ch]}/day = {plan['capacity'][ch]}/week"
                                              for ch in ("email", "call", "whatsapp"))

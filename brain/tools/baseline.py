@@ -250,7 +250,9 @@ def check_imports() -> bool:
                     "state_store": {"get_runs", "get_tasks", "get_steps", "get_decisions", "target_number"},
                     "runner_kit": {"recently_contacted"},                   # the 90-day cooldown read
                     "orch": {"write"}},                                     # brain_log.write
-                   {"master_agent.py": {"month_plan_targets"}, "orch/load.py": {"plan_with_targets"}},
+                   {"master_agent.py": {"month_plan_targets"}, "orch/load.py": {"plan_with_targets", "weekly_mode"},
+                    "orch/week.py": {"weekly_mode", "REPLACE_REASON", "Reads", "mondays", "plan_customer", "report",
+                                     "run_month"}},
                    "run_cli, the Supabase client and state_store reads, the cooldown read and the log"),
     }
     ours = {f[:-3] for f in os.listdir(ROOT) if f.endswith(".py")} | {"orch", "orch_tests", "tools", "archive"} | set(packages)

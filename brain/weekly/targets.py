@@ -74,8 +74,10 @@ def approved(run_key: str, db=None) -> dict | None:
 def plan_with_targets(plan: dict, run_key: str, read=None) -> dict:
     """The run's plan with 'targets'. Approved numbers unreadable -> the suggestion (logged)."""
     from orch.brain_log import write
-    if "suggested_target" not in plan:
+    if "suggested_target" not in plan or not weekly_mode():
         return plan
+    if read is None and run_key.startswith(SELFTEST_PREFIX):
+        read = lambda key: None                                   # noqa: E731 -- selftest runs have no platform row
     try:
         row = (read or approved)(run_key)
     except Exception as error:                                   # noqa: BLE001 -- the numbers only size volume

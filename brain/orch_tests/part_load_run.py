@@ -282,3 +282,103 @@ def selftest_replace_older() -> bool:
         _, left = sweep_selftest_runs(customer)
         expect("replace-older selftest rows deleted", not left)
     return ok
+
+
+def selftest_weekly_live() -> bool:
+    """Weekly mode live (fake sending facts): approving a December plan -> W1 at load, the plan's own tool tasks replaced
+    before anything can start, nothing launched twice; next Monday adds W2; the run stays open until its last week;
+    WEEKLY_MODE=off -> today's behaviour exactly."""
+    import os
+    from datetime import date
+    import orch.week as week
+    import state_store as ss
+
+    REPLACE_REASON = week.REPLACE_REASON
+
+    class FakeWeekReads(week.Reads):
+        def facts(self, customer):
+            return {"mailboxes": [{"age_days": 60}, {"age_days": 60}], "phones": [], "calls": {},
+                    "calls_account": {"status": "reused", "caller_line": True}}, []
+
+        def rates(self, customer):
+            return {c: {"rate": 0.005, "sent": 0, "interested": 0, "warm": 0} for c in ("call", "email", "whatsapp")}
+
+        def reached(self, customer):
+            return set()
+
+        def dnc(self, customer):
+            return []
+
+    def wo(task_id, agent, output, deps, target):
+        return {"work_order_id": f"WO-{task_id}", "task_id": task_id, "agent": agent, "output_type": output,
+                "week": 1, "depends_on": deps, "target": target, "instructions": ["test"]}
+    orders = [wo("T1", "QuickICP", "accounts", [], "100 accounts"), wo("T2", "QuickICP", "contacts", ["T1"], "200 contacts"),
+              wo("T3", "Email Agent", "emails", ["T2"], "200 emails"), wo("T4", "Quickhowl", "calls", ["T2"], "200 calls"),
+              wo("T5", "Human Tele Calling", "qualified_leads", ["T4"], "5 leads"), wo("T6", "CAM", "coordination", [], "1 call")]
+    proof = {"approved_at": "2026-12-09T08:00:00+00:00", "approved_by": "Test Person", "answer": "yes",
+             "overridden": False, "override_reason": None, "work_orders_count": len(orders),
+             "validation_errors_at_approval": [], "work_orders_sha256": "x" * 64, "month_plan_sha256": "y" * 64}
+    plan = {"month": "December 2026", "tasks": [], "suggested_target": 2, "lead_budget": 400, "revenue_analysis": {}}
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
+    on, off = f"selftest-weekly-{stamp}", f"selftest-weekly-off-{stamp}"
+    saved = (week.week_reads, week.week_today, os.environ.pop("WEEKLY_MODE", None))
+    week.week_reads, week.week_today = FakeWeekReads, (lambda: date(2026, 12, 9))
+    ok = False
+    try:
+        run, _ = load_run(on, "2026-12", orders, plan, {}, False, proof)
+        tasks = {t["task_id"]: t for t in ss.get_tasks(run["id"])}
+        expect("load (Wed 9 Dec): W1 exists at once (accounts -> contacts -> email + calls, A + B)",
+               {"W1-ACC", "W1-CON", "W1-EMAIL-A", "W1-EMAIL-B", "W1-CALL-A", "W1-CALL-B"} <= tasks.keys()
+               and run["status"] == "running" and tasks["W1-CON"]["work_order"]["week_start"] == "2026-12-07")
+        expect("budget 400 over the 4 weeks left -> W1 buys 100 people",
+               tasks["W1-CON"]["target_number"] == 100)
+        expect("the plan's own tool tasks are replaced before anything started (T1-T4 stopped, reason given)",
+               all(tasks[t]["status"] == "stopped" and tasks[t]["last_error"] == REPLACE_REASON
+                   for t in ("T1", "T2", "T3", "T4")))
+        expect("the human task after the calls is re-pointed to the W1 calls; the other human task is untouched",
+               tasks["T5"]["depends_on"] == ["W1-CALL-A", "W1-CALL-B"] and tasks["T6"]["status"] == "pending")
+        expect("nothing can launch twice: only W1-ACC and the independent human task are ready",
+               {t["task_id"] for t in ss.ready_tasks(run["id"])} == {"W1-ACC", "T6"})
+        count = len(tasks)
+        load_run(on, "2026-12", orders, plan, {}, False, proof)
+        expect("loading again changes nothing (weekly tasks are not 'plan changes')", len(ss.get_tasks(run["id"])) == count)
+
+        for t in ss.get_tasks(run["id"]):
+            if t["task_id"].startswith("W1"):
+                ss.update_task(t["id"], status="done", achieved_number=t["target_number"])
+        line = week.week_tick(on, "selftest", date(2026, 12, 14))
+        tasks = {t["task_id"]: t for t in ss.get_tasks(run["id"])}
+        expect("next Monday (14 Dec) the cron adds W2 (100 more people: 300 left over 3 weeks)",
+               "W2-ACC" in tasks and tasks["W2-CON"]["target_number"] == 100 and "added" in line)
+        week.week_tick(on, "selftest", date(2026, 12, 15))
+        expect("a planned week is not planned again; the run's lock is released",
+               len(ss.get_tasks(run["id"])) == len(tasks) and ss.get_run(run["run_key"])["locked_by"] is None)
+
+        for t in ss.get_tasks(run["id"]):
+            if t["status"] != "stopped":
+                ss.update_task(t["id"], status="done")
+        expect("everything done before the last week (28 Dec) started: the run stays running (next week adds tasks)",
+               settle_run(ss.get_run(run["run_key"]))["status"] == "running")
+        week.week_today = lambda: date(2026, 12, 29)
+        expect("after the last week started: done (the replaced tasks do not count as stopped)",
+               settle_run(ss.get_run(run["run_key"]))["status"] == "done")
+
+        os.environ["WEEKLY_MODE"] = "off"
+        week.week_today = lambda: date(2026, 12, 9)
+        old_run, _ = load_run(off, "2026-12", orders, plan, {}, False, proof)
+        plain = {t["task_id"]: t for t in ss.get_tasks(old_run["id"])}
+        expect("WEEKLY_MODE=off: today's behaviour: the plan's tasks only, all pending, no targets, no W tasks",
+               set(plain) == {o["task_id"] for o in orders} and all(t["status"] == "pending" for t in plain.values())
+               and "targets" not in (old_run["plan"] or {}))
+        expect("WEEKLY_MODE=off: the plan's own first tasks are ready; the cron adds nothing",
+               {t["task_id"] for t in ss.ready_tasks(old_run["id"])} == {"T1", "T6"}
+               and week.week_tick(off, "selftest") == "weekly: WEEKLY_MODE off")
+        ok = True
+    finally:
+        week.week_reads, week.week_today = saved[0], saved[1]
+        os.environ.pop("WEEKLY_MODE", None)
+        if saved[2] is not None:
+            os.environ["WEEKLY_MODE"] = saved[2]
+        left = [sweep_selftest_runs(key)[1] for key in (on, off)]
+        expect("weekly selftest rows deleted", not any(left))
+    return ok

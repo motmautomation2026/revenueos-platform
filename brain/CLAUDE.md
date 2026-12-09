@@ -63,8 +63,9 @@ folder or `selftest-*` rows that are deleted at the end).
 - **`weekly/`:** Phase B planning (pure + FREE Supabase reads): `rates.py` (interested rates per channel from
   027 + reply labels, prior 300 x default; the realism check; `suggest`), `caps.py` (every sending limit, weekly
   capacity, even spread, catch-up <= +30%), `facts.py` (the sending facts, read-only), `targets.py` (the month's
-  target + lead budget), `planner.py` (the Monday batch; DRY RUN only so far). Only `master_agent.py`
-  (`month_plan_targets`) and `orch/load.py` (`plan_with_targets`) import it; check-imports enforces this.
+  target + lead budget), `planner.py` (the Monday batch). Live writes are in `orch/week.py` (`plan_at_load`, `week_tick`, the settle
+  guard). Only `master_agent.py` (`month_plan_targets`), `orch/load.py` (`plan_with_targets`, `weekly_mode`) and
+  `orch/week.py` import it; check-imports enforces this.
   `python -m weekly selftest | rates | realism | plan [<customer>|--all] --dry [--today YYYY-MM-DD]`. Batch per version (`split`) and the 90-day cooldown live in
   `runner_kit.contacts_split`.
 - **Theirs, read-only (platform developers):** `run_for.py` (project choice, per-customer folders,
@@ -168,5 +169,10 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   `campaign_health` warning; a new version always asks a person (email, calls, WhatsApp). The email tool's
   `config_digest` is a hash of objective + email steps + prompt version + model, no campaign id: the same content in
   a new campaign gives the same digest (it changes when the tool's prompt version or model changes).
+- **Live (behind WEEKLY_MODE)**: `load_run` plans W1 and replaces the plan's not-started tool tasks BEFORE the run
+  becomes running (W1 cannot be planned = STOPPED, nothing starts); `jobs_tick.py` calls `week_tick` every tick (adds
+  W{n} once per Monday, under the run lock; busy = next tick); `settle_run` never closes a weekly run before its last
+  Monday, and replaced tasks do not count; new-month closure at load. `python -m weekly plan --dry` stays a dry run.
+  Runs of other months are never touched.
 - **campaign_monitor tracks campaigns after their run is done**: it finds campaigns in the ledger of every run (any
   status), and the cron ticks every customer with any run.

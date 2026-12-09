@@ -10,7 +10,9 @@ re-exports every name; this file never imports orchestrator.
 import os
 from plan_approval import describe, read_proof
 from quickicp import TEST_MODE, ToolError, load_json
+from weekly import weekly_mode
 from weekly.targets import plan_with_targets
+from orch.week import plan_at_load
 from state_store import (
     add_tasks, answer_decision, create_run, current_customer, get_run, get_runs, get_steps, get_tasks,
     list_open_decisions, lock_holder, now_iso, record_decision, release_run_lock, take_run_lock, update_run,
@@ -59,6 +61,8 @@ def changed_tasks(saved_tasks: list[dict], work_orders: list[dict]) -> list[str]
     by_id = {wo["task_id"]: wo for wo in work_orders}
     changes = []
     for task in saved_tasks:
+        if (task.get("work_order") or {}).get("week_start"):
+            continue                                       # a weekly batch the brain added, not part of the plan file
         if task["task_id"] not in by_id:
             changes.append(f"{task['task_id']} is in the run but not in {WORK_ORDERS_FILE}")
         elif task["work_order"] != by_id[task["task_id"]]:
@@ -118,8 +122,11 @@ def load_run(customer: str, month: str, work_orders: list[dict], plan: dict | No
         run = update_run(run["id"], plan=plan_with_targets(plan, run_key))   # + the approved month numbers
     count = add_tasks(run["id"], work_orders)
 
-    if not existing and not run["test_mode"] and (run.get("plan") or {}).get("targets"):
+    if not existing and not run["test_mode"] and (run.get("plan") or {}).get("targets") and weekly_mode():
         for line in replace_older_runs(run, lock_holder()):        # a new weekly-mode month replaces older runs
+            print(line)
+    if run["status"] == "planning":                                # W1 BEFORE the run can start (weekly mode only)
+        for line in plan_at_load(run):
             print(line)
 
     if needs_approval:

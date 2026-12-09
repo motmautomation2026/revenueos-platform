@@ -179,8 +179,15 @@ def blocked_tasks(tasks: list[dict]) -> dict[str, list[str]]:
 
 
 def settle_run(run: dict) -> dict:
-    """Run -> 'done' when every task is done; -> 'stopped' when nothing can move and some task is stopped."""
-    tasks = get_tasks(run["id"])
+    """
+    Run -> 'done' when every task is done; -> 'stopped' when nothing can move and some task is stopped.
+    Weekly mode: a weekly run stays open until its month's last week has started (the next week adds tasks), and a
+    task the weekly batches replaced does not count.
+    """
+    from orch.week import is_replaced, weekly_open
+    if weekly_open(run):
+        return run
+    tasks = [t for t in get_tasks(run["id"]) if not is_replaced(t)]
     statuses = {t["status"] for t in tasks}
     if statuses == {"done"}:
         return update_run(run["id"], status="done")

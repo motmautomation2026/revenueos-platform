@@ -190,6 +190,7 @@ from orch.show import *  # noqa: F401,F403
 from orch.run import *  # noqa: F401,F403
 from orch.answer import *  # noqa: F401,F403
 from orch.close import *  # noqa: F401,F403
+from orch.week import *  # noqa: F401,F403
 
 
 # ================= RUN =================
