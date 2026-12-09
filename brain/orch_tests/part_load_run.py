@@ -284,13 +284,13 @@ def selftest_replace_older() -> bool:
     return ok
 
 
-def week_fakes():
+def week_fakes(mailboxes: int = 2):
     """Fake sending facts for orch.week (2 mailboxes, a working calling account, no phones) + a work order maker."""
     import orch.week as week
 
     class FakeWeekReads(week.Reads):
         def facts(self, customer):
-            return {"mailboxes": [{"age_days": 60}, {"age_days": 60}], "phones": [], "calls": {},
+            return {"mailboxes": [{"age_days": 60}] * mailboxes, "phones": [], "calls": {},
                     "calls_account": {"status": "reused", "caller_line": True}}, []
 
         def rates(self, customer):
@@ -363,11 +363,11 @@ def selftest_weekly_gates() -> bool:
                       f"after {', '.join(t['depends_on']) or '-'}")
         expect("objectives use the weekly numbers (1 lead, 350 people), never the LLM's 10-12",
                run["plan"]["objectives"][0].startswith("Weekly mode: 1 interested")
-               and run["plan"]["objectives"][1:] == ["Generate 1 qualified leads/enquiries", "Reach 350 contacts"])
+               and run["plan"]["objectives"][1:] == ["Generate 1 qualified lead/enquiry", "Reach 350 contacts"])
         expect("W1-ACC waits for CAM's inputs (T1), as the replaced accounts task did",
-               tasks["W1-ACC"]["depends_on"] == ["T1"] and tasks["W1-CON"]["depends_on"] == ["W1-ACC"])
-        expect("W1 outreach waits for its contacts AND the content approval (T7 <- list approval T5 + content T6)",
-               all(tasks[t]["depends_on"] == ["W1-CON", "T7"] for t in ("W1-EMAIL-A", "W1-EMAIL-B", "W1-CALL-A", "W1-CALL-B")))
+               tasks["W1-ACC"]["depends_on"] == ["T1"] and tasks["W1-CON"]["depends_on"] == ["W1-ACC", "T1"])
+        expect("W1 outreach waits for its contacts AND directly the list approval (T5) + the content approval (T7)",
+               all(tasks[t]["depends_on"] == ["W1-CON", "T7", "T5"] for t in ("W1-EMAIL-A", "W1-EMAIL-B", "W1-CALL-A", "W1-CALL-B")))
         expect("the list approval (T5) now approves W1-CON's list; the human calls after W1 calls + readiness (T9)",
                tasks["T5"]["depends_on"] == ["W1-CON"] and set(tasks["T10"]["depends_on"]) == {"T9", "W1-CALL-A", "W1-CALL-B"})
         expect("at load only CAM's first task can start", ready() == {"T1"})
@@ -384,7 +384,7 @@ def selftest_weekly_gates() -> bool:
         expect("W2: no content / training gates again (T7 done is reused); its own copy of the list approval",
                tasks["W2-ACC"]["depends_on"] == ["T1"] and tasks["W2-LIST"]["depends_on"] == ["W2-CON"]
                and tasks["W2-LIST"]["agent"] == "CAM" and tasks["W2-LIST"]["work_order"]["target"].startswith("Client approval")
-               and all(tasks[t]["depends_on"] == ["W2-CON", "T7", "W2-LIST"] for t in ("W2-EMAIL-A", "W2-CALL-B")))
+               and all(tasks[t]["depends_on"] == ["W2-CON", "T7", "T5", "W2-LIST"] for t in ("W2-EMAIL-A", "W2-CALL-B")))
         done("W2-ACC", "W2-CON")
         expect("W2 outreach waits for this week's list approval only", ready() & {"W2-EMAIL-A"} == set() and "W2-LIST" in ready())
         done("W2-LIST")
@@ -395,6 +395,72 @@ def selftest_weekly_gates() -> bool:
         if saved[2] is not None:
             os.environ["WEEKLY_MODE"] = saved[2]
         expect("gates selftest rows deleted", not sweep_selftest_runs(key)[1])
+    return ok
+
+
+def selftest_weekly_anvixa_dec() -> bool:
+    """The real Anvixa Ai Version2 December plan (request 9b984345, test mode): contacts BEFORE accounts, the list
+    approval (T7) fed by accounts. 1 mailbox, calls working, no WhatsApp phone."""
+    import os
+    from datetime import date
+    import orch.week as week
+    import state_store as ss
+
+    FakeWeekReads, wo = week_fakes(mailboxes=1)
+    shape = [("T1", "CAM", "coordination", []), ("T2", "CAM", "coordination", ["T1"]),
+             ("T3", "Content & Training", "assets", ["T2"]), ("T4", "Content & Training", "assessments", ["T2"]),
+             ("T5", "QuickICP", "contacts", ["T1"]), ("T6", "QuickICP", "accounts", ["T5"]),
+             ("T7", "CAM", "coordination", ["T6"]), ("T8", "Quickhowl", "calls", ["T3", "T4", "T7"]),
+             ("T9", "Email Agent", "emails", ["T5", "T6", "T7"]),
+             ("T10", "Human Tele Calling", "qualified_leads", ["T8"]),
+             ("T11", "Human Tele Calling", "qualified_leads", ["T9", "T4", "T7"]),
+             ("T12", "CAM", "handover", ["T10", "T11"]), ("T13", "Sales Engineer", "opportunities", ["T12"]),
+             ("T14", "LinkedIn Agent", "outreach", ["T2"]), ("T15", "WhatsApp Agent", "messages", ["T7"]),
+             ("T16", "CAM", "coordination", ["T1"]), ("T17", "CAM", "review", ["T1"])]
+    targets = {"contacts": "200 contacts", "accounts": "100 accounts", "calls": "200 calls", "emails": "200 emails",
+               "messages": "200 messages", "qualified_leads": "10-12 leads"}
+    orders = [wo(t, a, o, d, targets.get(o, "no numeric target")) for t, a, o, d in shape]
+    proof = {"approved_at": "2026-12-09T08:00:00+00:00", "approved_by": "Test Person", "answer": "yes",
+             "overridden": False, "override_reason": None, "work_orders_count": len(orders),
+             "validation_errors_at_approval": [], "work_orders_sha256": "x" * 64, "month_plan_sha256": "y" * 64}
+    plan = {"month": "December 2026", "tasks": [], "suggested_target": 1, "lead_budget": 200, "revenue_analysis": {},
+            "objectives": ["Generate 10-12 qualified leads/enquiries"]}
+    key = f"selftest-anvixa-dec-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}"
+    saved = (week.week_reads, week.week_today, os.environ.pop("WEEKLY_MODE", None))
+    week.week_reads, week.week_today = FakeWeekReads, (lambda: date(2026, 12, 9))
+    ok = False
+    try:
+        run, _ = load_run(key, "2026-12", orders, plan, {}, True, proof)
+        tasks = {t["task_id"]: t for t in ss.get_tasks(run["id"])}
+        print("  Anvixa Ai Version2 December, every task after load (depends_on):")
+        for t in sorted(tasks.values(), key=lambda t: t["id"]):
+            print(f"    {t['task_id']:<11} {t['agent'] + '/' + t['output_type']:<36} {t['target_number'] or '':>4} {t['status']:<8} "
+                  f"after {', '.join(t['depends_on']) or '-'}")
+        replaced = {"T5", "T6", "T8", "T9", "T15"}
+        outreach = ("W1-EMAIL-A", "W1-EMAIL-B", "W1-CALL-A", "W1-CALL-B")
+        expect("replaced: T5, T6, T8, T9, T15 (WhatsApp: no phone, no W task)",
+               {t for t, row in tasks.items() if row["last_error"] == week.REPLACE_REASON} == replaced
+               and not any(t.startswith("W1-WA") for t in tasks))
+        expect("contacts before accounts in the plan still gives W1-ACC -> W1-CON (both after CAM's T1)",
+               tasks["W1-ACC"]["depends_on"] == ["T1"] and tasks["W1-CON"]["depends_on"] == ["W1-ACC", "T1"])
+        expect("W1 outreach waits directly for the list approval (T7) and the content / readiness gates (T3, T4)",
+               all(set(tasks[t]["depends_on"]) == {"W1-CON", "T3", "T4", "T7"} for t in outreach))
+        expect("the list approval (T7, fed by accounts) now approves W1-CON's list",
+               tasks["T7"]["depends_on"] == ["W1-CON"])
+        expect("T10 after the W1 calls, T11 after the W1 email (+ its own gates T4, T7)",
+               tasks["T10"]["depends_on"] == ["W1-CALL-A", "W1-CALL-B"]
+               and tasks["T11"]["depends_on"] == ["W1-EMAIL-A", "W1-EMAIL-B", "T4", "T7"])
+        expect("no live task waits on a replaced task",
+               not any(set(t["depends_on"]) & replaced for t in tasks.values() if t["task_id"] not in replaced))
+        expect("objectives: '1 qualified lead/enquiry' (singular)",
+               run["plan"]["objectives"] == ["Weekly mode: 1 interested lead this month from a lead budget of 200 "
+                                             "people, sent in weekly batches", "Generate 1 qualified lead/enquiry"])
+        ok = True
+    finally:
+        week.week_reads, week.week_today = saved[0], saved[1]
+        if saved[2] is not None:
+            os.environ["WEEKLY_MODE"] = saved[2]
+        expect("anvixa selftest rows deleted", not sweep_selftest_runs(key)[1])
     return ok
 
 

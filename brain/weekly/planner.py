@@ -209,9 +209,15 @@ def resolver(replaced: list[dict], ids: dict):
     return resolve
 
 
+LIST_AGENTS = ("CAM", "Human")
+
+
 def list_gates(tasks: list[dict]) -> list[dict]:
-    """The plan's own steps that approve a contacts list before outreach (e.g. CAM: client approves the data)."""
-    contacts = {t["task_id"] for t in tasks if t["output_type"] == "contacts"}
+    """
+    The plan's own list approval: a CAM / human step that an accounts or contacts task feeds into and that outreach
+    waits for (e.g. CAM: the client approves the target data). Plans differ in order (contacts before accounts too).
+    """
+    lists = {t["task_id"] for t in tasks if kind_of(t) in ("acc", "con")}
     deps = {t["task_id"]: t.get("depends_on") or [] for t in tasks}
     reach, todo = set(), [t["task_id"] for t in tasks if kind_of(t) in CODE]
     while todo:
@@ -219,27 +225,28 @@ def list_gates(tasks: list[dict]) -> list[dict]:
             if d not in reach:
                 reach.add(d)
                 todo.append(d)
-    return [t for t in tasks if not is_weekly(t) and not kind_of(t) and t["task_id"] in reach
-            and set(t.get("depends_on") or []) & contacts]
+    return [t for t in tasks if not is_weekly(t) and not kind_of(t) and t["agent"].startswith(LIST_AGENTS)
+            and t["task_id"] in reach and set(t.get("depends_on") or []) & lists]
 
 
 def inherit_gates(add: list[dict], tasks: list[dict], replaced: list[dict], ids: dict, n: int, week: int,
                   monday: date) -> list[dict]:
     """
-    W1: each W task also waits for what the replaced tasks of its kind waited for (CAM inputs, content, training,
-    approvals); a channel the plan had no task for waits for every replaced outreach task's prerequisites. W2+: last
-    week's prerequisites (approved content / training are not asked again) + this week's copy of the plan's list
-    approval, if the plan has one. Returns the list-approval copies to add.
+    W1: W1-ACC / W1-CON wait for every prerequisite of the replaced accounts + contacts tasks, W1 outreach for every
+    prerequisite of the replaced outreach tasks (content, training, readiness, approvals) AND directly for the plan's
+    list approval; never for a replaced or W task (the W order is accounts -> contacts -> outreach, whatever the plan's
+    order). W2+: last week's prerequisites (approved content / training are not asked again) + this week's copy of the
+    plan's list approval, if the plan has one. Returns the list-approval copies to add.
     """
     resolve, prev = resolver(replaced, ids), f"W{n - 1}-"
+    own_ids = {w for ws in ids.values() for w in ws}
     last = {t["task_id"]: t.get("depends_on") or [] for t in tasks if t["task_id"].startswith(prev) and is_weekly(t)}
+    gates, lists = list_gates(tasks), {t["task_id"] for t in tasks if kind_of(t) in ("acc", "con")}
     copies = []
     if n > 1:
-        gates = list_gates(tasks)
-        contacts = {t["task_id"] for t in tasks if t["output_type"] == "contacts"}
         for i, gate in enumerate(gates):
             task_id = f"W{n}-LIST" + (str(i + 1) if len(gates) > 1 else "")
-            deps = [ids["con"][0] if d in contacts else d for d in gate.get("depends_on") or []]
+            deps = list(dict.fromkeys(ids["con"][0] if d in lists else d for d in gate.get("depends_on") or []))
             copies.append(work_order(gate["work_order"], task_id, gate["work_order"].get("target") or "", deps,
                                      week, monday))
     for wo in add:
@@ -253,10 +260,12 @@ def inherit_gates(add: list[dict], tasks: list[dict], replaced: list[dict], ids:
             if kind in CODE:
                 deps += [c["task_id"] for c in copies]
         else:
-            mine = [t for t in replaced if kind_of(t) == kind] or [t for t in replaced if kind in CODE and kind_of(t) in CODE]
-            deps = resolve([d for t in mine for d in t.get("depends_on") or []])
-        own = set(ids.get(kind, []))
-        wo["depends_on"] = list(dict.fromkeys(d for d in wo["depends_on"] + deps if d not in own))
+            group = ("acc", "con") if kind in ("acc", "con") else tuple(CODE)
+            mine = [t for t in replaced if kind_of(t) in group]
+            deps = [d for d in resolve([d for t in mine for d in t.get("depends_on") or []]) if d not in own_ids]
+            if kind in CODE:
+                deps += [g["task_id"] for g in gates]
+        wo["depends_on"] = list(dict.fromkeys(d for d in wo["depends_on"] + deps if d not in ids.get(kind, [])))
     return copies
 
 
@@ -352,12 +361,14 @@ def replacement(reads, run: dict, tasks: list[dict], replaced: list[dict], ids: 
     kind, resolve = {t["task_id"]: kind_of(t) for t in replaced}, resolver(replaced, ids)
     rows = {t["id"] for t in replaced}
     decisions = [d for d in reads.decisions(run["id"]) if d["status"] == "open" and d["task_row_id"] in rows]
-    repoint = []
+    gates, repoint = {g["task_id"] for g in list_gates(tasks)}, []
     for t in tasks:
         deps = t.get("depends_on") or []
         if t["status"] in ("done", "stopped") or t["task_id"] in kind or not set(deps) & kind.keys():
             continue
-        repoint.append((t, deps, resolve(deps)))
+        if t["task_id"] in gates and ids.get("con"):          # the list approval approves the finished list
+            deps = [ids["con"][0] if kind.get(d) in ("acc", "con") else d for d in deps]
+        repoint.append((t, t.get("depends_on") or [], resolve(deps)))
     return {"tasks": replaced, "decisions": decisions, "repoint": repoint}
 
 

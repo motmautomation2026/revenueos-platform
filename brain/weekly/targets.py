@@ -23,8 +23,18 @@ SELFTEST_PREFIX = "selftest-"
 OBJECTIVE_MARK = "Weekly mode:"
 NUMBER = r"\d[\d,]*(?:\s*(?:-|–|—|to)\s*\d[\d,]*)?"
 BETWEEN = r"(?=\s+(?:[\w&/-]+\s+){0,3}?"
-LEADS = re.compile(r"\b" + NUMBER + BETWEEN + r"(?:leads?|enquir\w*|inquir\w*|prospects?)\b)", re.I)
+LEAD_NOUN = r"(?:leads?|enquir(?:y|ies)|inquir(?:y|ies)|prospects?)"
+LEADS = re.compile(r"\b" + NUMBER + r"(\s+(?:[\w&-]+\s+){0,3}?)(" + LEAD_NOUN + r"(?:/" + LEAD_NOUN + r")*)\b", re.I)
 CONTACTS = re.compile(r"\b" + NUMBER + BETWEEN + r"(?:contacts?|people|decision[- ]makers?)\b)", re.I)
+SINGULAR = {"leads": "lead", "enquiries": "enquiry", "inquiries": "inquiry", "prospects": "prospect"}
+
+
+def lead_count(match: re.Match, target: int) -> str:
+    """'10-12 qualified leads/enquiries' -> '1 qualified lead/enquiry' (singular for 1)."""
+    nouns = match.group(2).split("/")
+    if target == 1:
+        nouns = [SINGULAR.get(n.lower(), n) for n in nouns]
+    return f"{target}{match.group(1)}{'/'.join(nouns)}"
 
 
 def objectives_with(objectives: list, target: int, budget: int) -> list[str]:
@@ -33,8 +43,8 @@ def objectives_with(objectives: list, target: int, budget: int) -> list[str]:
     budget, and one line from code first (replaced, never added twice). Code, not the LLM, so the numbers always match.
     """
     kept = [str(o) for o in objectives or [] if not str(o).startswith(OBJECTIVE_MARK)]
-    fixed = [CONTACTS.sub(str(budget), LEADS.sub(str(target), o)) for o in kept]
-    return [f"{OBJECTIVE_MARK} {target} interested lead(s) this month from a lead budget of {budget} people, "
+    fixed = [CONTACTS.sub(str(budget), LEADS.sub(lambda m: lead_count(m, target), o)) for o in kept]
+    return [f"{OBJECTIVE_MARK} {target} interested lead{'' if target == 1 else 's'} this month from a lead budget of {budget} people, "
             f"sent in weekly batches"] + fixed
 
 
