@@ -481,6 +481,18 @@ def crm_dnc(customer: str) -> list[dict]:
               .eq("customer", customer).execute().data) or []
 
 
+def crm_recent_contacts(customer: str, since: str) -> list[dict]:
+    """
+    Every lead the brain's campaigns reached for THIS customer since `since` (ISO), any channel (view brain_results_lead,
+    migration 027): {run_key, task_id, quickicp_person_id}. For the 90-day cooldown (runner_kit.recently_contacted).
+    FAIL-CLOSED like crm_dnc: any read error RAISES. Selftest customers have no CRM side: an empty list.
+    """
+    if not customer or customer.startswith(SELFTEST_PREFIX):
+        return []
+    return (db.table("brain_results_lead").select("run_key, task_id, quickicp_person_id")
+              .eq("customer", customer).gte("first_at", since).execute().data) or []
+
+
 def crm_results(customer: str, channel: str, campaign_ref: str) -> tuple[dict | None, list[dict]]:
     """
     One campaign's real results from the CRM (views brain_results_campaign / brain_results_lead, migration 027):

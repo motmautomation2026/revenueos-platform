@@ -44,6 +44,7 @@ DEBUGGING
 """
 
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from quickicp import COUNTED_TOOL_TASKS, ToolError, percent_base, percent_of
@@ -195,36 +196,119 @@ class RunnerContext:
         return self.paid_call(step, f"{batch_id}:a{len(rows) + 1}", fn, request, tool)
 
 
-def contacts_people_ids(ctx: RunnerContext) -> list[int]:
-    """The person ids recorded by this run's done QuickICP contacts task (T4). Stops if there are none."""
-    from state_store import get_tasks
-    done = [t for t in get_tasks(ctx.run["id"]) if t["agent"] == "QuickICP" and t["output_type"] == "contacts"
+OUTREACH_TASKS = {("Email Agent", "emails"), ("Quickhowl", "calls"), ("WhatsApp Agent", "messages")}
+COOLDOWN_DAYS = 90       # nobody contacted on ANY channel in this many days goes into a new campaign
+
+
+def contacts_source(task: dict, tasks: list[dict]) -> dict | None:
+    """
+    The done QuickICP contacts task (the batch) whose people an outreach task uses: the one it depends on (weekly
+    batches: each week's campaigns depend on that week's contacts task), else, for older plans, the latest done one.
+    """
+    done = [t for t in tasks if t["agent"] == "QuickICP" and t["output_type"] == "contacts"
             and t["status"] == "done" and (t["result"] or {}).get("people_ids")]
-    if not done:
+    mine = [t for t in done if t["task_id"] in (task.get("depends_on") or [])]
+    return (mine or done or [None])[-1]
+
+
+def version_half(people_ids: list[int], split) -> list[int]:
+    """
+    A version's share of its batch: work order 'split' = [index, count], e.g. [0, 2] = version A's half, [1, 2] = B's.
+    Every count-th id in id order, so the halves are fixed, disjoint and mixed. No split = the whole batch.
+    """
+    if split is None:
+        return people_ids
+    if not (isinstance(split, (list, tuple)) and len(split) == 2 and all(type(x) is int for x in split)
+            and 0 <= split[0] < split[1]):
+        raise ToolError(f"STOPPED: work order 'split' must be [index, count] with 0 <= index < count, got {split!r}.")
+    return sorted(people_ids)[split[0]::split[1]]
+
+
+def contacts_people_ids(ctx: RunnerContext) -> list[int]:
+    """This task's person ids: its batch (contacts_source), its version's half (version_half). Stops if there is none."""
+    from state_store import get_tasks
+    source = contacts_source(ctx.task, get_tasks(ctx.run["id"]))
+    if not source:
         raise ToolError(f"STOPPED: {ctx.task['task_id']} needs the people ids of a done QuickICP contacts task "
                         "in this run (e.g. T4). Run that task first.")
-    return done[-1]["result"]["people_ids"]
+    return version_half(source["result"]["people_ids"], ctx.task["work_order"].get("split"))
 
 
-def contacts_split(ctx: RunnerContext) -> tuple[list[int], list[int]]:
+def _when(value) -> datetime | None:
+    """An ISO time from Supabase or SQLite as an aware datetime (no zone = UTC); unreadable -> None."""
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00").replace(" ", "T"))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def recently_contacted(ctx, days: int = COOLDOWN_DAYS, read=None, now: datetime | None = None) -> set[int]:
     """
-    T4's person ids split into (to contact, left out because the CRM is already working them). Both
-    outreach runners (calls, email) select their people through this, so the brain never re-contacts
-    a lead a human already handled -- and the left-out ones can be shown and counted. Fail-open: a
-    feed problem leaves the list whole (nothing skipped). The runner records the skipped ids.
+    QuickICP person ids this customer reached on ANY channel in the last `days`: the CRM's lead results (027) + the
+    people of the brain's own launched outreach tasks (result.people_ids; test runs reached only our test numbers).
+    Not counted: this task and the other outreach tasks of THIS run that use the SAME batch (one batch gets every
+    channel). CRM unreadable -> CrmWait (fail-closed, like do-not-contact).
+    shortcut: matches by QuickICP person id only (no email/phone match); upgrade if one human gets several ids.
     """
-    people_ids = contacts_people_ids(ctx)
+    from state_store import get_runs, get_tasks
+    if read is None:
+        from supabase_store import crm_recent_contacts as read
+    since = (now or datetime.now(timezone.utc)) - timedelta(days=days)
+    here = get_tasks(ctx.run["id"])
+    batch = (contacts_source(ctx.task, here) or {}).get("task_id")
+
+    def same_batch(task: dict) -> bool:
+        return task["task_id"] == ctx.task["task_id"] or (contacts_source(task, here) or {}).get("task_id") == batch
+
+    by_id = {t["task_id"]: t for t in here}
+    try:
+        crm = read(ctx.run["customer"], since.isoformat())
+    except Exception as error:                                   # noqa: BLE001 -- any read problem = wait
+        raise CrmWait(f"waiting: the CRM's contact history cannot be read now ({type(error).__name__}); "
+                      "nothing is launched until it can (90-day cooldown).") from error
+    ids = {int(r["quickicp_person_id"]) for r in crm if str(r.get("quickicp_person_id") or "").isdigit()
+           and not (r.get("run_key") == ctx.run["run_key"] and r.get("task_id") in by_id and same_batch(by_id[r["task_id"]]))}
+    for run in get_runs(ctx.run["customer"]):
+        if run.get("test_mode"):
+            continue
+        for task in (here if run["id"] == ctx.run["id"] else get_tasks(run["id"])):
+            people = (task.get("result") or {}).get("people_ids") or []
+            finished = _when(task.get("finished_at"))
+            if ((task["agent"], task["output_type"]) in OUTREACH_TASKS and people and finished and finished >= since
+                    and not (run["id"] == ctx.run["id"] and same_batch(task))):
+                ids.update(int(p) for p in people)
+    return ids
+
+
+def contacts_split(ctx: RunnerContext, read=None) -> tuple[list[int], list[int], list[int]]:
+    """
+    This task's person ids split into (to contact, left out because the CRM is already working them, left out by
+    the 90-day cooldown). Every outreach runner selects its people through this, so the brain never re-contacts
+    a lead a human already handled or one any channel reached lately. The CRM-handled feed is fail-open (a feed
+    problem skips nobody); the cooldown is fail-closed (CrmWait). The runner records the skipped ids.
+    """
+    batch = contacts_people_ids(ctx)
+    cooled = recently_contacted(ctx, read=read)
+    people_ids = [pid for pid in batch if pid not in cooled]
+    cooled_out = [pid for pid in batch if pid in cooled]
+    if batch and not people_ids:
+        raise ToolError(f"STOPPED: all {len(batch)} of {ctx.task['task_id']}'s contacts were reached on some channel "
+                        f"in the last {COOLDOWN_DAYS} days; nothing to send. A new batch of contacts is needed.")
+    from orch import brain_log
+    if cooled_out:
+        brain_log.write("INFO", f"cooldown: {ctx.task['task_id']} left out {len(cooled_out)} of {len(batch)} "
+                                f"contact(s) reached in the last {COOLDOWN_DAYS} days.")
     from supabase_store import crm_handled_quickicp_ids
     handled = crm_handled_quickicp_ids(ctx.run["customer"])
     if not handled:
-        return people_ids, []
+        return people_ids, [], cooled_out
     kept = [pid for pid in people_ids if pid not in handled]
     skipped = [pid for pid in people_ids if pid in handled]
     if skipped:
-        from orch import brain_log
         brain_log.write("INFO", f"crm feedback: {ctx.task['task_id']} left out {len(skipped)} of "
                                 f"{len(people_ids)} contact(s) already being worked in the CRM.")
-    return kept, skipped
+    return kept, skipped, cooled_out
 
 
 class CrmWait(ToolError):

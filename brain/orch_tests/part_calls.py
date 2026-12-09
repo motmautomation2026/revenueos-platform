@@ -227,6 +227,55 @@ def selftest_calls() -> bool:
         finally:
             supabase_store.crm_dnc = saved_dnc
 
+        # Q17. Phase B: batch per version (dependent contacts task + its half) and the 90-day cooldown
+        from datetime import timedelta
+        from runner_kit import contacts_people_ids, contacts_source, contacts_split, recently_contacted, version_half
+        from state_store import update_run
+        expect("Q17 halves [0,2] / [1,2]: disjoint, together the whole batch, fixed by id order",
+               version_half([915, 911, 913, 912, 914], [0, 2]) == [911, 913, 915]
+               and version_half([915, 911, 913, 912, 914], [1, 2]) == [912, 914]
+               and version_half([3, 1], None) == [3, 1])
+        expect("Q17 a bad split is refused", raises(lambda: version_half([1], [2, 2])) and raises(lambda: version_half([1], "A")))
+        tasks_ = [{"task_id": "T1", "agent": "QuickICP", "output_type": "contacts", "status": "done", "result": {"people_ids": [1]}},
+                  {"task_id": "T5", "agent": "QuickICP", "output_type": "contacts", "status": "done", "result": {"people_ids": [2]}}]
+        expect("Q17 source batch: the contacts task it depends on; older plans (no such dependency): the latest done one",
+               contacts_source({"depends_on": ["T1"]}, tasks_)["task_id"] == "T1"
+               and contacts_source({"depends_on": ["T3"]}, tasks_)["task_id"] == "T5"
+               and contacts_source({"depends_on": []}, tasks_[:0]) is None)
+        run_a = outreach_fixture(customer, "2030-05", "Quickhowl", "calls", [r["id"] for r in rows])
+        task_a = t2(run_a)
+
+        def ctx_for(run, task_id="T2", split=None, deps=("T1",)):
+            return type("Ctx", (), {"run": run, "task": {"task_id": task_id, "depends_on": list(deps),
+                                                        "work_order": {"split": split} if split else {}}})()
+        expect("Q17 a version task gets only its half of its batch; a single-version task the whole batch",
+               contacts_people_ids(ctx_for(run_a, split=[1, 2])) == [912, 914]
+               and contacts_people_ids(ctx_for(run_a)) == [r["id"] for r in rows])
+        run_b = outreach_fixture(customer, "2030-06", "Quickhowl", "calls", [r["id"] for r in rows])
+        update_run(run_b["id"], test_mode=False)
+        run_b = get_run(run_b["run_key"])
+        update_task(t2(run_b)["id"], status="done", finished_at=now_iso(),
+                    result={"people_ids": [911, 912], "customer": customer, "run_key": run_b["run_key"]})
+        crm = [{"run_key": "elsewhere-2030-01", "task_id": "T2", "quickicp_person_id": "913"},
+               {"run_key": run_b["run_key"], "task_id": "T2", "quickicp_person_id": "914"},
+               {"run_key": "elsewhere-2030-01", "task_id": "T2", "quickicp_person_id": None}]
+        expect("Q17 cooldown: the brain's real launches (911, 912) + the CRM's leads (913, 914) count",
+               recently_contacted(ctx_for(run_a), read=lambda c, s: crm) == {911, 912, 913, 914})
+        expect("Q17 cooldown: another channel on the SAME batch of the same run is not blocked (one batch, every channel)",
+               recently_contacted(ctx_for(run_b, "T9"), read=lambda c, s: crm) == {913})
+        later_ = datetime.now(timezone.utc) + timedelta(days=91)
+        expect("Q17 cooldown: a launch more than 90 days ago no longer counts; test runs never count",
+               recently_contacted(ctx_for(run_a), read=lambda c, s: [], now=later_) == set()
+               and recently_contacted(ctx_for(run_b, "T9", deps=("T1",)), read=lambda c, s: []) == set())
+        expect("Q17 cooldown: the CRM history unreadable -> CrmWait (nothing launched)",
+               isinstance(capture_error(lambda: recently_contacted(ctx_for(run_a), read=lambda c, s: (_ for _ in ()).throw(OSError()))), CrmWait))
+        kept_, crm_skip_, cooled_ = contacts_split(ctx_for(run_a), read=lambda c, s: crm)
+        expect("Q17 contacts_split: cooled people left out and returned; the rest kept",
+               kept_ == [915] and crm_skip_ == [] and cooled_ == [911, 912, 913, 914])
+        expect("Q17 contacts_split: everyone cooled -> STOPPED (a new batch is needed)",
+               raises(lambda: contacts_split(ctx_for(run_a), read=lambda c, s: [{"quickicp_person_id": r["id"]} for r in rows])))
+        expect("Q17 the fixture task is untouched", t2(run_a)["status"] == task_a["status"])
+
         # Q16. run locked by the campaign monitor: wait for it; still held -> the worker's 'look again' line, exit 0
         import io as io_
         import orch.run as orch_run

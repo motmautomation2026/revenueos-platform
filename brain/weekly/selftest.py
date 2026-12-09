@@ -1,0 +1,93 @@
+"""weekly selftest: rates, caps, spread and the realism check on fixed numbers (pure; no network, no Supabase)."""
+
+from weekly import caps, rates
+
+failures: list[str] = []
+
+
+def expect(label: str, condition: bool) -> None:
+    print(f"  {'PASS' if condition else 'FAIL'}  {label}")
+    if not condition:
+        failures.append(label)
+
+
+def selftest() -> bool:
+    failures.clear()
+    print("\nweekly SELFTEST")
+
+    # rates: interested = call outcome or reply label (never a deal); warm separate; one row per lead
+    leads = ([{"customer": "a", "channel": "call", "campaign_ref": "q1", "contact_id": i, "call_outcome": "no_answer"}
+              for i in range(97)]
+             + [{"customer": "a", "channel": "call", "campaign_ref": "q1", "contact_id": 97, "call_outcome": "interested"},
+                {"customer": "a", "channel": "call", "campaign_ref": "q1", "contact_id": 98, "call_outcome": "callback_requested"},
+                {"customer": "a", "channel": "call", "campaign_ref": "q1", "contact_id": 99, "call_outcome": None},
+                {"customer": "a", "channel": "email", "campaign_ref": "e1", "contact_id": 5, "call_outcome": None},
+                {"customer": "a", "channel": "email", "campaign_ref": "e1", "contact_id": 6, "call_outcome": None},
+                {"customer": "b", "channel": "email", "campaign_ref": "e2", "contact_id": 7, "call_outcome": None}])
+    labels = {"email:e1:5:2026-11-20T10:00:00+00:00": {"label": "interested"},
+              "email:e1:6:2026-11-21T10:00:00+00:00": {"label": "not_now"},
+              "email:e2:7:2026-11-22T10:00:00+00:00": {"label": "interested"},
+              "email:e2:7:2026-11-23T10:00:00+00:00": {"label": "not_now"},
+              "bad-key": {"label": "interested"}}
+    counts = rates.count(leads, labels)
+    expect("calls: 100 sent, 1 interested (outcome), 1 warm (callback)",
+           counts["a"]["call"] == {"sent": 100, "interested": 1, "warm": 1})
+    expect("email: a reply label counts (interested 1, warm 1); the colons in replied_at are kept",
+           counts["a"]["email"] == {"sent": 2, "interested": 1, "warm": 1})
+    expect("a lead labelled interested AND not_now is interested, not warm",
+           counts["b"]["email"] == {"sent": 1, "interested": 1, "warm": 0})
+    mine = rates.rates(counts, "a")
+    expect("rate = (interested + 300 x default) / (sent + 300)",
+           abs(mine["call"]["rate"] - (1 + 1.5) / 400) < 1e-12)
+    expect("no results at all = the default (WhatsApp 0.5%), never 0",
+           mine["whatsapp"]["sent"] == 0 and mine["whatsapp"]["rate"] == 0.005)
+    expect("zero interested after many sends: lower, still above 0",
+           0 < rates.rate(0, 3000, 0.003) < 0.003)
+    pooled = rates.rates(counts)
+    expect("pooled adds every customer", pooled["email"]["sent"] == 3 and pooled["email"]["interested"] == 2)
+
+    # caps: every limit in one place
+    expect("email: a mailbox older than 3 weeks = 50/day; on hold = 0",
+           caps.email_per_day([{"age_days": 30}, {"age_days": 40, "hold": True}]) == 50)
+    expect("email warm-up: 3 days 10, 10 days 20, 14 days 35",
+           [caps.email_per_day([{"age_days": d}]) for d in (3, 10, 14)] == [10, 20, 35])
+    expect("email: a 30-minute window caps by spacing (60 s) at 30", caps.email_per_day([{"age_days": 99}], 0.5) == 30)
+    expect("whatsapp: 50 per 25 h = 48/day per phone; paused = 0",
+           caps.whatsapp_per_day([{"age_days": 99}, {"age_days": 99, "paused": True}]) == 48)
+    expect("whatsapp: 3 phones are held to 30/day per campaign (2 versions = 60)",
+           caps.whatsapp_per_day([{"age_days": 99}] * 3) == 60)
+    expect("whatsapp warm-up: a 4-day-old phone 10/day", caps.whatsapp_per_day([{"age_days": 4}]) == 10)
+    expect("calls: 10 h window, one at a time, 30 s call + 30 s prep = 600/day", caps.calls_per_day() == 600)
+    week = caps.weekly_capacity({"mailboxes": [{"age_days": 30}], "phones": [{"age_days": 30}], "leads_per_week": 200})
+    expect("weekly = daily x 5 working days, capped by the lead budget",
+           week == {"email": 200, "whatsapp": 200, "call": 200})
+    expect("no mailbox / phone = 0 for that channel",
+           caps.weekly_capacity({}) == {"email": 0, "whatsapp": 0, "call": 3000})
+
+    # spread: even, catch-up at most +30%, never above the daily cap
+    expect("spread 52 over 5 days = 11,11,10,10,10", caps.spread(52, 50) == [11, 11, 10, 10, 10])
+    expect("catch-up adds at most 30% a day", caps.spread(100, 50, behind=100) == [26, 26, 26, 26, 26])
+    expect("catch-up never above the daily cap", caps.spread(200, 45, behind=50) == [45] * 5)
+    expect("a week above the daily cap is cut to the cap", caps.spread(300, 50) == [50] * 5)
+
+    # realism: target -> sends a week within capacity; verdicts; options never stop a channel
+    flat = {c: {"rate": 0.005} for c in rates.CHANNELS}
+    cap = {"email": 250, "whatsapp": 250, "call": 500}
+    small = rates.realism(4, flat, cap)               # full capacity = 1000 x 0.005 x 4 = 20
+    expect("target 4 of 20 at full capacity: fits, every channel at least 40 a week",
+           small["verdict"] == "fits" and all(v >= 40 for v in small["sends_per_week"].values())
+           and small["full_capacity_interested"] == 20.0 and small["options"] == [])
+    middle = rates.realism(18, flat, cap)
+    expect("target 18 of 20: stretch, 90% of each channel's capacity",
+           middle["verdict"] == "stretch" and middle["sends_per_week"] == {"email": 225, "whatsapp": 225, "call": 450})
+    big = rates.realism(50, flat, cap)
+    expect("target 50 of 20: won't fit, every channel at capacity, options offered",
+           big["verdict"] == "wont_fit" and big["sends_per_week"] == cap and len(big["options"]) == 4)
+    expect("no option ever stops or pauses a channel",
+           not any("stop" in o or "pause" in o for o in big["options"] + middle["options"]))
+    held = rates.realism(4, flat, {"email": 0, "whatsapp": 250, "call": 500})
+    expect("a channel on a safety hold (capacity 0) sends 0, the others still run",
+           held["sends_per_week"]["email"] == 0 and held["sends_per_week"]["call"] >= 40)
+
+    print(f"\nweekly SELFTEST: {'OK' if not failures else 'FAILED'} ({len(failures)} failed)")
+    return not failures

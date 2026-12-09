@@ -214,7 +214,7 @@ class FakeWhatsAppTools:
 def _pick(ctx: RunnerContext, tools, customer: str) -> dict:
     """Recipients for this run (phone required, CRM-handled dropped, TEST_MODE -> our test numbers)."""
     import whatsapp_tool
-    kept, crm_skipped = contacts_split(ctx)
+    kept, crm_skipped, cooled = contacts_split(ctx)
     if not kept and crm_skipped:
         raise ToolError(f"STOPPED: all {len(crm_skipped)} contact(s) are already being worked in the CRM; "
                         "nothing to message on WhatsApp.")
@@ -235,7 +235,7 @@ def _pick(ctx: RunnerContext, tools, customer: str) -> dict:
         recipients = [{**r, "phone": numbers[i % len(numbers)]} for i, r in enumerate(recipients[:len(numbers)])]
         person_ids = person_ids[:len(recipients)]
     return {"recipients": recipients, "person_ids": person_ids, "skipped": skipped, "crm_skipped": crm_skipped,
-            "dnc_skipped": dnc_skipped}
+            "dnc_skipped": dnc_skipped, "cooldown_skipped": cooled}
 
 
 def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
@@ -331,7 +331,8 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
     output = owned_rows_output(ctx.run, people_ids=picked["person_ids"], achieved=target, target=target,
                                reference=reference, sample_message=(messages[0] if messages else None),
                                skipped_no_phone=picked["skipped"], skipped_crm_handled=picked["crm_skipped"],
-                               dnc_skipped=picked.get("dnc_skipped") or [], test_mode=TEST_MODE, tracking=not TEST_MODE)
+                               dnc_skipped=picked.get("dnc_skipped") or [], cooldown_skipped=picked.get("cooldown_skipped") or [],
+                               test_mode=TEST_MODE, tracking=not TEST_MODE)
     note = (f"WhatsApp campaign {reference} started for {target} recipient(s); results are tracked"
             + (" (TEST MODE: WHATSAPP_TEST_NUMBERS)" if TEST_MODE else ""))
     return RunnerResult.done(target, target, output, note)

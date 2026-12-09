@@ -60,6 +60,10 @@ folder or `selftest-*` rows that are deleted at the end).
   decision (never open); heartbeat for "worker offline". `run_step` only by hand or at a set time. Nothing imports
   it; check-imports enforces this. `python -m brain_jobs ...` (tick / enqueue / realtest need "run it"), see
   `brain_jobs/README.md`.
+- **`weekly/`:** Phase B planning numbers (pure + FREE Supabase reads): `rates.py` (interested rates per channel from
+  027 + reply labels, prior 300 x default), `caps.py` (every sending limit, weekly capacity, even spread, catch-up
+  <= +30%), the realism check. Nothing imports it; check-imports enforces this. `python -m weekly selftest | rates |
+  realism`. Batch per version (`split`) and the 90-day cooldown live in `runner_kit.contacts_split`.
 - **Theirs, read-only (platform developers):** `run_for.py` (project choice, per-customer folders,
   the worker), `platform_approval.py` (plan approval in the platform), `install_worker.ps1`. See Scope.
 

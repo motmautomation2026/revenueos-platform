@@ -328,7 +328,7 @@ def run_email(ctx: RunnerContext, tools) -> RunnerResult:
 
     # 1. the request: recipients + content + reference, made ONCE (FREE, then reused)
     def build():
-        kept, crm_skipped = contacts_split(ctx)      # drop leads a human is already working in the CRM
+        kept, crm_skipped, cooled = contacts_split(ctx)   # drop leads the CRM is working / reached in 90 days
         if not kept and crm_skipped:
             raise ToolError(f"STOPPED: all {len(crm_skipped)} of T4's contacts are already being worked in "
                             "the CRM; nothing to email.")
@@ -339,7 +339,7 @@ def run_email(ctx: RunnerContext, tools) -> RunnerResult:
         if not rows:
             raise ToolError(f"STOPPED: all {len(dnc_skipped)} remaining contact(s) are do-not-contact for email "
                             "in the CRM; nothing to email.")
-        return {**tools.build_request(rows), "dnc_skipped": dnc_skipped}
+        return {**tools.build_request(rows), "dnc_skipped": dnc_skipped, "cooldown_skipped": cooled}
     request = ctx.free_call("request", build, tool="email_tool")
     body, person_ids = request["body"], request["person_ids"]
     reference = body["reference"]
@@ -523,7 +523,8 @@ def run_email(ctx: RunnerContext, tools) -> RunnerResult:
                                workspace_id=state["workspace_id"], campaign_status=status,
                                recipients=len(body["recipients"]), rejected=rejected, test_mode=TEST_MODE,
                                campaign_type=kind["type"], type_note=kind["note"],
-                               dnc_skipped=request.get("dnc_skipped") or [], tracking=not TEST_MODE)
+                               dnc_skipped=request.get("dnc_skipped") or [],
+                               cooldown_skipped=request.get("cooldown_skipped") or [], tracking=not TEST_MODE)
     note = (f"campaign {reference} RUNNING for {achieved} recipient(s)"
             + (" (TEST MODE: team inboxes)" if TEST_MODE else ""))
     return RunnerResult.done(achieved, len(body["recipients"]), output, note)
