@@ -146,8 +146,9 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   `data/month_plan.json` (the LLM schema is unchanged; WEEKLY_MODE off, no contacts number or a source unreadable =
   no suggestion). The platform saves the approved numbers to `brain_targets` (`sql/005_brain_targets.sql`, key
   `<customer>-<month>`); `orch/load.py` copies them into the run's plan as `targets`.
-- **Weekly batches only for the weekly run**: a non-test run whose month = the current (Monday's) month AND whose plan
-  was approved in weekly mode (plan has `targets`). Older runs get nothing added or closed by the planner. In the weekly
+- **Weekly batches only for the weekly run**: a run whose month = the current (Monday's) month AND whose plan
+  was approved in weekly mode (plan has `targets`). Test-mode runs too, same rules (their sends go to test recipients
+  only); a real run wins over a test run of the same month; only non-test runs give templates / ratios. Older runs get nothing added or closed by the planner. In the weekly
   run, its own tool tasks that never started (accounts, contacts, outreach) are replaced by the W batches ("replaced
   by weekly batches") and tasks after them re-pointed to the matching W tasks.
 - **New month replaces older runs** (`orch/load.py replace_older_runs`, when a weekly-mode month run is loaded): every

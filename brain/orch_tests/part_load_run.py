@@ -455,6 +455,11 @@ def selftest_weekly_anvixa_dec() -> bool:
         expect("objectives: '1 qualified lead/enquiry' (singular)",
                run["plan"]["objectives"] == ["Weekly mode: 1 interested lead this month from a lead budget of 200 "
                                              "people, sent in weekly batches", "Generate 1 qualified lead/enquiry"])
+        line = week.week_tick(key, "selftest", date(2026, 12, 14))
+        tasks = {t["task_id"]: t for t in ss.get_tasks(run["id"])}
+        expect("test mode: next Monday the cron adds W2 too (same rules), with its own copy of the list approval (T7)",
+               run["test_mode"] and "added" in line and tasks["W2-CON"]["target_number"] == 65   # 50 + 30% catch-up: W1 was not sent
+               and tasks["W2-LIST"]["depends_on"] == ["W2-CON"] and "W2-LIST" in tasks["W2-CALL-A"]["depends_on"])
         ok = True
     finally:
         week.week_reads, week.week_today = saved[0], saved[1]

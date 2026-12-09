@@ -277,13 +277,18 @@ def targets_and_planner(flat: dict) -> None:
     expect("guards counted: cooldown 3, do-not-contact email 2 / call 1 / WhatsApp 1",
            out["guards"] == {"reached_90d": 3, "dnc": {"email": 2, "call": 1, "whatsapp": 1}})
     text = planner.dry_run(None, date(2026, 12, 9), reads)
-    expect("dry run: the old November run, test runs and selftest customers are not planned; nothing written",
+    expect("dry run: the old November run, a test run beside the real one and selftest customers are not planned; nothing written",
            "1 active project" in text and "acme-2026-11 " not in text and "-r2" not in text and "nothing written" in text)
 
     reads.run = {**reads.run, "plan": {}}
+    test = planner.plan_customer("acme", reads, date(2026, 12, 9))
+    expect("the real December run not in weekly mode: the test-mode December run (weekly) is planned, same rules",
+           test["run"]["run_key"] == "acme-2026-12-r2" and test["add"])
+    saved_test, reads.test_run = reads.test_run, {**reads.test_run, "plan": {}}
     none = planner.plan_customer("acme", reads, date(2026, 12, 9))
-    expect("a December run NOT approved in weekly mode (no targets) -> nothing added, nothing replaced",
+    expect("no December run approved in weekly mode (no targets) -> nothing added, nothing replaced",
            not none["add"] and "nothing added" in none["notes"][0])
+    reads.test_run = saved_test
     reads.run = {**reads.old, "id": 1, "run_key": "acme-2026-12"}
     nov = planner.plan_customer("acme", reads, date(2026, 11, 25))
     expect("in November the November run is the weekly one (current month only)", nov["run"]["run_key"] == "acme-2026-11")

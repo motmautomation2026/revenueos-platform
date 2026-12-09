@@ -172,8 +172,8 @@ def weekly_run(customer: str, runs: list[dict], month_day: date) -> tuple[dict |
     month = month_day.strftime("%Y-%m")
     active = [r for r in runs if r["status"] in ACTIVE]
     mine = [r for r in active if run_month(r) == month and (r.get("plan") or {}).get("targets")]
-    if mine:
-        return mine[-1], ""
+    if mine:                                               # a real run wins over a test run of the same month
+        return max(mine, key=lambda r: (not r.get("test_mode"), r["id"])), ""
     others = ", ".join(f"{r['run_key']} ({run_month(r)})" for r in active) or "none"
     return None, f"nothing added, nothing closed: no {month} run approved in weekly mode (active runs: {others})"
 
@@ -271,11 +271,11 @@ def inherit_gates(add: list[dict], tasks: list[dict], replaced: list[dict], ids:
 
 def plan_customer(customer: str, reads, today: date, live: bool = False, run: dict | None = None) -> dict | None:
     """
-    What this week's batch does for one project, or None if it has no active non-test run. live: this week's Monday
-    and today's month; run: the weekly run to plan (at load, while it is still 'planning').
+    What this week's batch does for one project, or None if it has no active run. live: this week's Monday and today's
+    month; run: the weekly run to plan (at load, while it is still 'planning'). A test-mode run is planned the same
+    way (its sends go to test recipients only, as test mode already does); only non-test runs give templates / ratios.
     """
-    runs = sorted([r for r in reads.runs(customer) if not r.get("test_mode") or (run and r["id"] == run["id"])],
-                  key=lambda r: r["id"])
+    runs = sorted(reads.runs(customer), key=lambda r: r["id"])
     if not run and not any(r["status"] in ACTIVE for r in runs):
         return None
     monday = today - timedelta(days=today.weekday()) if live else week_start(today)
@@ -311,7 +311,7 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
     left = max(0, targets["lead_budget"] - used)
     leads_cap = left // weeks_left
     capacity = caps.weekly_capacity({**facts, "leads_per_week": leads_cap})
-    older = [reads.tasks(r["id"]) for r in reversed(runs) if r["id"] != run["id"]]
+    older = [reads.tasks(r["id"]) for r in reversed(runs) if r["id"] != run["id"] and not r.get("test_mode")]
     out.update(targets=targets, used=used, leads_cap=leads_cap, weeks=weeks_left, n=n, capacity=full,
                per_day=caps.per_day(facts), rates=reads.rates(customer))
     if facts.get("calls_account") and not facts["calls_account"].get("caller_line") and not facts.get("calls_off"):
