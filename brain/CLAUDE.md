@@ -159,7 +159,13 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   (`revenueos_brain_accounts.calls_account_status`; no own caller line = a note, the tool's default line is used);
   email a mailbox that may send; WhatsApp a connected phone. Else capacity 0 with the reason.
 - **Guesses are marked `shortcut:`** and replaced by real numbers when there are any: people per company (2 until
-  the project has done accounts + contacts tasks), the suggestion's weeks (master_agent assumes the current month).
+  the project has >= 100 done accounts with contacts), the suggestion's weeks (master_agent assumes the current month).
+  Accounts are never more than contacts x 1.5.
+- **Staging is NOT test mode**: a staging project emails and calls REAL prospects (`BRAIN_TEST_MODE=false`), only
+  capped by `STAGING_COMPANIES` / `STAGING_PEOPLE`. The planner caps W accounts / contacts / sends to them; the month
+  plan, the run's `targets.staging` and the load line say "STAGING: real prospects, max X companies / Y people".
+  The request's `test_mode` column records staging (run_for.py, theirs); the platform labels it "Staging (real
+  prospects, small)".
 - **Week**: Mon-Sun, the Monday's month (4 or 5 Mondays); this week at most (budget - used) / Mondays left, catch-up
   <= +30%; W{n} = accounts -> contacts -> email / call / WhatsApp versions A + B on halves of one batch.
 - **Winner pick** (per channel, last week's A vs B): by interested only if A + B have >= 5 interested together; else

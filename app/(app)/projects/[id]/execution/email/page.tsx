@@ -301,7 +301,7 @@ function AtAGlance({ plan, campaign }: { plan: EmailPlan; campaign: EmailCampaig
       label: "Recipients",
       value: number.format(people),
       note: capped
-        ? `${people === 1 ? "person" : "people"} · capped for testing (plan ${number.format(campaign.planTarget!)})`
+        ? `${people === 1 ? "person" : "people"} · capped by Staging or test mode (plan ${number.format(campaign.planTarget!)})`
         : people === 1
           ? "person"
           : "people",

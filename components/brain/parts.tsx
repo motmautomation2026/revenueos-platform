@@ -74,10 +74,13 @@ export function ExecutionHeader({
   view,
   runs,
   basePath,
+  staging,
 }: {
   title: string;
   view: ExecutionView;
   runs: RunOption[];
+  /** The project is in Staging: real prospects, small limits (not the Brain's test mode). */
+  staging?: boolean;
   /** The current tab's path, so switching month keeps you on the same tab. */
   basePath: string;
 }) {
@@ -91,10 +94,19 @@ export function ExecutionHeader({
       {view.testMode && (
         <span
           className="inline-flex items-center gap-1 rounded-full border border-amber-500/50 px-2 py-0.5 text-xs font-medium text-amber-900"
-          title="Staging: small volumes; emails and calls go only to your test recipients."
+          title="Test mode: small volumes; emails and calls go only to team inboxes and test numbers."
         >
           <FlaskConical className="size-3" aria-hidden />
-          Staging
+          Test mode
+        </span>
+      )}
+      {staging && !view.testMode && (
+        <span
+          className="inline-flex items-center gap-1 rounded-full border border-amber-500/50 px-2 py-0.5 text-xs font-medium text-amber-900"
+          title="Staging: real prospects are emailed and called, within your small limits."
+        >
+          <FlaskConical className="size-3" aria-hidden />
+          Staging (real prospects, small)
         </span>
       )}
 
@@ -183,7 +195,7 @@ export function StatTile({
 /** The note that explains a capped run, so a full bar is not read as hitting the real target. */
 export function capNote(target: number | null, planTarget: number | null) {
   return planTarget != null && target != null && planTarget !== target
-    ? `Plan target ${number.format(planTarget)}; this run was capped for testing`
+    ? `Plan target ${number.format(planTarget)}; this run was capped (Staging or test mode)`
     : undefined;
 }
 

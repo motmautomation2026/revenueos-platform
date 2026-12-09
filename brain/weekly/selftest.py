@@ -1,5 +1,7 @@
 """weekly selftest: rates, caps, spread and the realism check on fixed numbers (pure; no network, no Supabase)."""
 
+import os
+
 from weekly import caps, rates
 
 failures: list[str] = []
@@ -261,9 +263,32 @@ def targets_and_planner(flat: dict) -> None:
     by = {wo["task_id"]: wo for wo in out["add"]}
     expect("budget: 400 - 150 found by T2 = 250 left over 3 Mondays -> 83 people this week, every channel <= that",
            out["used"] == 150 and out["leads_cap"] == 83 and all(c["size"] <= 83 for c in out["channels"].values()))
-    expect("people a company from this project's real tasks (150 of 50 = 3), else the marked guess 2",
-           by["W1-ACC"]["target"] == "28 accounts" and "real" in " ".join(out["notes"])
+    expect("people a company from this project's real tasks (300 of 100 done accounts = 3), else the marked guess 2",
+           by["W1-ACC"]["target"] == "28 accounts" and "real: 300 of 100" in " ".join(out["notes"])
            and planner.people_per_company([[]])[0] == planner.PEOPLE_PER_COMPANY)
+    acc_rows = lambda a, c: [[{"agent": "QuickICP", "output_type": "accounts", "status": "done", "achieved_number": a},
+                              {"agent": "QuickICP", "output_type": "contacts", "status": "done", "achieved_number": c}]]
+    expect("fewer than 100 done accounts is too small a sample: the guess 2 (Anvixa's 5 of 13 is not used)",
+           planner.people_per_company(acc_rows(13, 5))[0] == planner.PEOPLE_PER_COMPANY
+           and planner.people_per_company(acc_rows(100, 300))[0] == 3)
+    expect("accounts never more than people x 1.5 (Anvixa: 0.385 a company would ask 227 for 87 people -> 131)",
+           planner.accounts_for(87, 5 / 13) == 131 and planner.accounts_for(83, 3) == 28 and planner.accounts_for(83, 2) == 42)
+    os.environ.update(STAGING_COMPANIES="5", STAGING_PEOPLE="10")
+    try:
+        staged = planner.plan_customer("acme", reads, date(2026, 12, 14))
+        os.environ["STAGING_COMPANIES"] = "2"
+        two = planner.plan_customer("acme", reads, date(2026, 12, 14))["add"][0]["target"]
+        expect("Staging: accounts never more than STAGING_COMPANIES (2)", two == "2 accounts")
+        expect("Staging: the run's plan is marked (targets.staging)",
+               targets.plan_with_targets(month_plan, "k", read=lambda k: None)["targets"]["staging"]
+               == "STAGING: real prospects, max 2 companies / 10 people")
+    finally:
+        os.environ.pop("STAGING_COMPANIES"), os.environ.pop("STAGING_PEOPLE")
+    sby = {wo["task_id"]: wo for wo in staged["add"]}
+    expect("Staging: W contacts / sends capped to 10 people (accounts 4 <= 5 companies), and the plan says so",
+           sby["W1-ACC"]["target"] == "4 accounts" and sby["W1-CON"]["target"] == "10 contacts"
+           and sby["W1-EMAIL-A"]["target"] == "5 emails"
+           and "STAGING: real prospects, max 5 companies / 10 people" in staged["notes"])
     expect("each version: its half of the batch (split [i,2], variant), after W1-CON",
            by["W1-EMAIL-B"]["split"] == [1, 2] and by["W1-EMAIL-B"]["variant"] == "B"
            and by["W1-CALL-A"]["depends_on"] == ["W1-CON"] and by["W1-ACC"]["week_start"] == "2026-12-14")

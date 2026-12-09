@@ -17,7 +17,7 @@ from datetime import date
 
 from state_store import target_number
 from weekly import caps, rates, weekly_mode
-from weekly.planner import mondays, week_start
+from weekly.planner import mondays, staging, staging_label, week_start
 
 SELFTEST_PREFIX = "selftest-"
 OBJECTIVE_MARK = "Weekly mode:"
@@ -87,7 +87,8 @@ def month_plan_targets(customer: str, plan: dict, read_facts=None, read_rates=No
         write("WARNING", f"weekly targets: no suggestion for {customer}", error=error)
         return {}
     return {"suggested_target": found["suggested_target"], "lead_budget": found["lead_budget"],
-            "objectives": objectives_with(plan.get("objectives"), found["suggested_target"], found["lead_budget"])}
+            "objectives": objectives_with(plan.get("objectives"), found["suggested_target"], found["lead_budget"]),
+            **({"staging": staging_label(staging())} if staging() else {})}
 
 
 def approved(run_key: str, db=None) -> dict | None:
@@ -118,4 +119,6 @@ def plan_with_targets(plan: dict, run_key: str, read=None) -> dict:
         targets = {"target_interested": int(plan["suggested_target"]), "lead_budget": int(plan.get("lead_budget") or 0),
                    "source": "suggested"}
     objectives = objectives_with(plan.get("objectives"), targets["target_interested"], targets["lead_budget"])
+    if staging():
+        targets["staging"] = staging_label(staging())             # the run says it: real prospects, small
     return {**plan, "targets": targets, "objectives": objectives}

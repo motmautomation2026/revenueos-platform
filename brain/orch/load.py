@@ -137,7 +137,8 @@ def load_run(customer: str, month: str, work_orders: list[dict], plan: dict | No
         run = update_run(run["id"], status="running")
 
     print(f"Run {run_key}: {'created' if not existing else 'already loaded, nothing changed'} | "
-          f"{count} tasks | status {run['status']} | test_mode {run['test_mode']}")
+          f"{count} tasks | status {run['status']} | test_mode {run['test_mode']}"
+          + (f" | {mark}" if (mark := ((run.get("plan") or {}).get("targets") or {}).get("staging")) else ""))
     return run, existing is None
 
 

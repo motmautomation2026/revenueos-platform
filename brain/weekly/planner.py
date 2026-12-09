@@ -29,7 +29,9 @@ from types import SimpleNamespace
 from weekly import caps, rates
 
 REPLACE_REASON = "replaced by weekly batches"
-PEOPLE_PER_COMPANY = 2        # shortcut: a guess used only until this project has done accounts + contacts tasks
+PEOPLE_PER_COMPANY = 2        # shortcut: a guess used until this project has >= RATIO_MIN_ACCOUNTS done accounts
+RATIO_MIN_ACCOUNTS = 100      # fewer done accounts = too small a sample for a real ratio
+MAX_ACCOUNTS_PER_PERSON = 1.5 # accounts never more than contacts x 1.5, whatever the ratio says
 ACTIVE = ("running", "waiting_human")
 OUTREACH = {("Email Agent", "emails"): "email", ("Quickhowl", "calls"): "call", ("WhatsApp Agent", "messages"): "whatsapp"}
 QUICKICP = {("QuickICP", "accounts"): "acc", ("QuickICP", "contacts"): "con"}
@@ -135,9 +137,33 @@ def people_per_company(runs_tasks: list[list[dict]]) -> tuple[float, str]:
                 done[kind] += t.get("achieved_number") or 0
         if done["acc"] and done["con"]:
             accounts, contacts = accounts + done["acc"], contacts + done["con"]
-    if accounts:
+    if accounts >= RATIO_MIN_ACCOUNTS:
         return contacts / accounts, f"{contacts / accounts:.1f} people a company (real: {contacts} of {accounts})"
-    return PEOPLE_PER_COMPANY, f"{PEOPLE_PER_COMPANY} people a company (a guess: no done accounts + contacts yet)"
+    return PEOPLE_PER_COMPANY, (f"{PEOPLE_PER_COMPANY} people a company (a guess: {accounts} done accounts, real "
+                                f"from {RATIO_MIN_ACCOUNTS})")
+
+
+def accounts_for(leads: int, ratio: float) -> int:
+    """Accounts to buy for this many people: by the ratio, never more than people x 1.5."""
+    return min(math.ceil(leads / ratio), math.ceil(leads * MAX_ACCOUNTS_PER_PERSON))
+
+
+def staging() -> dict | None:
+    """The platform's Staging limits for this customer (run_for.py sets them; runner_kit.target_for applies them)."""
+    import os
+    found = {}
+    for key, setting in (("companies", "STAGING_COMPANIES"), ("people", "STAGING_PEOPLE")):
+        value = (os.getenv(setting) or "").strip()
+        if value.isdigit() and int(value) > 0:
+            found[key] = int(value)
+    return found or None
+
+
+def staging_label(limits: dict | None) -> str:
+    if not limits:
+        return ""
+    return (f"STAGING: real prospects, max {limits.get('companies', 'any')} companies / "
+            f"{limits.get('people', 'any')} people")
 
 
 def template(tasks_by_run: list[list[dict]], agent: str, output: str) -> dict | None:
@@ -336,9 +362,17 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
         return out
 
     ratio, ratio_note = people_per_company([tasks] + older)
+    limits = staging()
+    if limits and limits.get("people"):                  # Staging: the tools never fetch more; the plan says so too
+        for c in channels.values():
+            c["size"] = min(c["size"], limits["people"])
     leads = max(c["size"] for c in channels.values())
+    accounts = accounts_for(leads, ratio)
+    if limits:
+        accounts = min(accounts, limits.get("companies", accounts))
+        out["notes"].append(staging_label(limits))
     ids = {"acc": [f"W{n}-ACC"], "con": [f"W{n}-CON"]}
-    out["add"] = [work_order(acc, ids["acc"][0], f"{math.ceil(leads / ratio)} accounts", [], week, monday),
+    out["add"] = [work_order(acc, ids["acc"][0], f"{accounts} accounts", [], week, monday),
                   work_order(con, ids["con"][0], f"{leads} contacts", ids["acc"], week, monday)]
     for channel, c in channels.items():
         halves = {"A": math.ceil(c["size"] / 2), "B": c["size"] // 2}

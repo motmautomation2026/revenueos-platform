@@ -174,6 +174,7 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
       <div className="grid gap-2">
         <ExecutionHeader
           title="Dashboard"
+          staging={staging?.mode === "staging"}
           view={view}
           runs={runs}
           basePath={base}
@@ -291,7 +292,7 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
             <SectionTitle
               aside={
                 funnel.some((stage) => stage.planTarget != null && stage.target != null && stage.planTarget !== stage.target)
-                  ? "Targets capped for testing (Staging): plan targets in brackets"
+                  ? "Targets capped (Staging (real prospects, small), or test mode): plan targets in brackets"
                   : undefined
               }
             >

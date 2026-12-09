@@ -71,7 +71,7 @@ export default async function ResearchPage(props: ExecutionPageProps) {
 
   return (
     <div className="grid gap-8">
-      <ExecutionHeader title="Data research" view={view} runs={runs} basePath={`${base}/research`} />
+      <ExecutionHeader title="Data research" staging={isStaging} view={view} runs={runs} basePath={`${base}/research`} />
 
       {!used && <EmptyTool>This month plan has no data research task.</EmptyTool>}
 

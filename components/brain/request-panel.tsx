@@ -257,7 +257,7 @@ function Progress({ request }: { request: RequestView }) {
         {request.testMode && (
           <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/50 px-2 py-0.5 text-xs font-medium text-amber-900">
             <FlaskConical className="size-3" aria-hidden />
-            Staging
+            Staging (real prospects, small)
           </span>
         )}
         {request.requestedBy && <span className="text-sm text-muted-foreground">asked by {request.requestedBy}</span>}

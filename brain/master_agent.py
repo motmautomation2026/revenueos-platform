@@ -1083,7 +1083,8 @@ def main(document_path: str = "data/extracted.txt") -> None:
         targets = month_plan_targets((os.getenv("CUSTOMER_KEY") or "").strip(), state["month_plan"].model_dump(mode="json"))
         if targets:
             print(f"\nSuggested for the month: lead budget {targets['lead_budget']} people (the plan's contacts), "
-                  f"{targets['suggested_target']} interested leads at real rates (change them in the platform).")
+                  f"{targets['suggested_target']} interested leads at real rates (change them in the platform)."
+                  + (f"\n{targets['staging']}" if targets.get("staging") else ""))
         errors = state.get("plan_errors") or []
         if errors:
             print("\n⚠ The plan still breaks these rules after 3 attempts. Tell the agent how to fix them:")
