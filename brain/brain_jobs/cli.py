@@ -1,7 +1,7 @@
 """
 brain_jobs/cli.py  -  the commands (CUSTOMER_KEY from .env; run in the customer's brain folder):
 
-    python -m brain_jobs tick                                       run every due job of this customer (catch-up)
+    python -m brain_jobs tick [--only campaign_check]               run every due job (or only that kind) of this customer
     python -m brain_jobs enqueue run_step --run <month> [--at <time>]       one orchestrator step, now or at a time
     python -m brain_jobs enqueue campaign_check --run <month>       a check job for every tracked campaign of a run
     python -m brain_jobs status                                     jobs by state, next due, dead ones, worker offline?
@@ -20,6 +20,7 @@ import sys
 import time
 
 from brain_jobs import config
+from brain_jobs.kinds import KINDS
 
 USAGE = __doc__.split("\n\n", 1)[1].split("\n\nExit", 1)[0].rstrip()
 SELFTEST_PREFIX = "selftest-"
@@ -81,7 +82,7 @@ def status_lines(key: str, store, now: datetime.datetime | None = None) -> list[
     for b in beats:
         lines.append(f"  worker {b['worker']}: last tick {b['last_tick']} - {b.get('last_summary')}")
     lines.append(("JOBS: WORKER OFFLINE (no tick for " + (f"{int((now - last).total_seconds() // 60)} min" if last else "ever")
-                  + f"; expected every 5 min, stale after {config.STALE_MINUTES})") if stale else
+                  + f"; expected every {config.TICK_EVERY_MINUTES} min, stale after {config.STALE_MINUTES})") if stale else
                  f"JOBS: worker online, {counts['queued']} queued, {counts['dead']} dead")
     return lines
 
@@ -140,10 +141,10 @@ def main() -> None:
             sys.exit(0 if realtest() else 1)
         elif command == "_claim" and len(args) == 3:
             claim_for_realtest(args[1], args[2])
-        elif command == "tick" and len(args) == 1:
+        elif command == "tick" and (len(args) == 1 or (len(args) == 3 and args[1] == "--only" and args[2] in KINDS)):
             from brain_jobs.store import SupabaseJobs
             from brain_jobs.tick import tick
-            result = tick(customer(), SupabaseJobs())
+            result = tick(customer(), SupabaseJobs(), only={args[2]} if len(args) == 3 else None)
             print(result["summary"])
             sys.exit(2 if result["counts"]["dead"] else 0)
         elif (command == "enqueue" and len(args) in (4, 6) and args[1] in ("run_step", "campaign_check")

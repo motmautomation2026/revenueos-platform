@@ -7,6 +7,7 @@ import {
   isToolAgent,
   maskPhone,
   monthOfRunKey,
+  resultsOf,
   type BrainDecisionRow,
   type BrainRunRow,
   type BrainTaskRow,
@@ -179,4 +180,17 @@ test("run months are described in plain words", () => {
   assert.deepEqual(describeMonth("2026-10-r4"), { month: "October 2026", plan: 4 });
   assert.deepEqual(describeMonth("2026-10"), { month: "October 2026", plan: 1 });
   assert.deepEqual(describeMonth("something-else"), { month: "something-else", plan: null });
+});
+
+test("real results of a launched campaign are listed in a fixed order; nothing until counted", () => {
+  assert.deepEqual(resultsOf({ results: { deals: 1, sent: 225, replied: 3, bounced: 77, junk: 9 } }), [
+    { label: "Sent", value: "225" },
+    { label: "Replied", value: "3" },
+    { label: "Deals", value: "1" },
+    { label: "Bounced", value: "77" },
+  ]);
+  assert.deepEqual(resultsOf({ tracking: true }), []);
+  assert.deepEqual(resultsOf({ results: "not a dict" }), []);
+  const card = view.columns.flatMap((c) => c.cards)[0];
+  assert.deepEqual([card.results, card.tracking], [[], false]);
 });

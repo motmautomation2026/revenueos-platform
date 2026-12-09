@@ -69,6 +69,20 @@ function Progress({ card, className }: { card: TaskCard; className?: string }) {
   );
 }
 
+const CARD_RESULTS = new Set(["Replied", "Calls answered", "Interested", "Meetings", "Deals"]);
+
+/** One short line of real results on the card; the dialog lists them all. */
+function ResultsLine({ card }: { card: TaskCard }) {
+  const shown = card.results.filter((r) => CARD_RESULTS.has(r.label));
+  if (!shown.length) return card.tracking ? <p className="text-xs text-muted-foreground">Counting results…</p> : null;
+  return (
+    <p className="text-xs text-muted-foreground">
+      {shown.map((r) => `${r.value} ${r.label.toLowerCase()}`).join(" · ")}
+      {card.tracking && " · still counting"}
+    </p>
+  );
+}
+
 function ActorTag({ card }: { card: TaskCard }) {
   const Icon = card.actor === "tool" ? Bot : UserRound;
   return (
@@ -100,6 +114,7 @@ function Card({ card, showStatus, onOpen }: { card: TaskCard; showStatus: boolea
       </div>
       <p className="line-clamp-3 text-sm leading-snug font-medium">{card.title}</p>
       <Progress card={card} />
+      <ResultsLine card={card} />
       {card.column === "next" && card.blockedBy.length > 0 && (
         <p className="flex items-center gap-1 text-xs text-muted-foreground">
           <Link2 className="size-3" aria-hidden />
@@ -235,6 +250,23 @@ export function ExecutionBoard({
                   <Progress card={open} />
                   {open.note && <p className="text-muted-foreground">{open.note}</p>}
                 </div>
+              )}
+
+              {(open.results.length > 0 || open.tracking) && (
+                <Section title={open.tracking ? "Real results (still counting)" : "Real results"}>
+                  {open.results.length ? (
+                    <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                      {open.results.map((stat) => (
+                        <div key={stat.label} className="rounded-lg border p-2">
+                          <dt className="text-xs text-muted-foreground">{stat.label}</dt>
+                          <dd className="font-semibold break-words">{stat.value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  ) : (
+                    <p className="text-muted-foreground">Launched. The Brain adds replies, interest and deals as they come in.</p>
+                  )}
+                </Section>
               )}
 
               {open.stats.length > 0 && (

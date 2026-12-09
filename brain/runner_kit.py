@@ -227,6 +227,57 @@ def contacts_split(ctx: RunnerContext) -> tuple[list[int], list[int]]:
     return kept, skipped
 
 
+class CrmWait(ToolError):
+    """The CRM's do-not-contact list could not be read: nothing is launched, the task stays 'running' (waits)."""
+
+
+# Which brain_dnc scopes block a channel: a phone do-not-contact covers calls and WhatsApp (same number).
+DNC_SCOPES = {"email": {"all", "email"}, "call": {"all", "phone"}, "whatsapp": {"all", "phone", "whatsapp"}}
+
+
+def last10(phone) -> str:
+    digits = "".join(ch for ch in str(phone or "") if ch.isdigit())
+    return digits[-10:] if len(digits) >= 10 else ""
+
+
+def dnc_block(customer: str, channel: str, read=None) -> dict:
+    """{'ids', 'emails', 'phones'} the CRM says must not get this channel. Unreadable -> CrmWait (never launch blind)."""
+    if read is None:
+        from supabase_store import crm_dnc as read
+    try:
+        rows = read(customer)
+    except Exception as error:                                   # noqa: BLE001 -- any read problem = wait
+        raise CrmWait(f"waiting: the CRM's do-not-contact list cannot be read now ({type(error).__name__}); "
+                      "nothing is launched until it can.") from error
+    rows = [r for r in rows if r.get("scope") in DNC_SCOPES[channel]]
+    return {"ids": {int(r["quickicp_person_id"]) for r in rows if str(r.get("quickicp_person_id") or "").isdigit()},
+            "emails": {r["email"].strip().lower() for r in rows if r.get("email")},
+            "phones": {last10(r.get("phone_e164")) for r in rows if last10(r.get("phone_e164"))}}
+
+
+def is_blocked(block: dict, person_id=None, email=None, phone=None) -> bool:
+    return (person_id in block["ids"] or (email or "").strip().lower() in block["emails"]
+            or (bool(last10(phone)) and last10(phone) in block["phones"]))
+
+
+def dnc_filter(ctx, channel: str, people: list[dict], read=None) -> tuple[list[dict], list[int]]:
+    """QuickICP people rows -> (allowed, ids left out because the CRM blocks this channel for them)."""
+    block = dnc_block(ctx.run["customer"], channel, read)
+    blocked = [p["id"] for p in people
+               if is_blocked(block, p["id"], p.get("email"), p.get("phone_number") or p.get("phone"))]
+    return [p for p in people if p["id"] not in blocked], blocked
+
+
+def dnc_gate(ctx, channel: str, person_ids: list[int], emails=(), phones=(), read=None) -> None:
+    """Right before the step that sends: re-read the list. Unreadable -> CrmWait; anyone blocked now -> STOPPED."""
+    block = dnc_block(ctx.run["customer"], channel, read)
+    hits = ([f"person {pid}" for pid in person_ids if pid in block["ids"]]
+            + [e for e in emails if is_blocked(block, email=e)] + [p for p in phones if is_blocked(block, phone=p)])
+    if hits:
+        raise ToolError(f"STOPPED: {len(hits)} recipient(s) became do-not-contact in the CRM since the campaign "
+                        f"was prepared ({', '.join(hits[:5])}); nothing was sent. Stop this task and re-plan.")
+
+
 def run_understanding(run: dict) -> dict:
     """
     The brain's understanding saved IN the run (brain_customer_runs.understanding, from 'load').

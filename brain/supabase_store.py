@@ -468,6 +468,33 @@ def crm_handled_quickicp_ids(customer: str) -> set[int]:
     return handled
 
 
+def crm_dnc(customer: str) -> list[dict]:
+    """
+    The CRM's do-not-contact list for THIS customer (view brain_dnc, CRM migration 027): one row per block,
+    {quickicp_person_id, email, phone_e164, scope: all | email | phone | whatsapp, reason}.
+    FAIL-CLOSED, unlike crm_handled_quickicp_ids: any read error RAISES, so the caller waits instead of launching
+    blind. Selftest customers have no CRM side: an empty list.
+    """
+    if not customer or customer.startswith(SELFTEST_PREFIX):
+        return []
+    return (db.table("brain_dnc").select("quickicp_person_id, email, phone_e164, scope, reason")
+              .eq("customer", customer).execute().data) or []
+
+
+def crm_results(customer: str, channel: str, campaign_ref: str) -> tuple[dict | None, list[dict]]:
+    """
+    One campaign's real results from the CRM (views brain_results_campaign / brain_results_lead, migration 027):
+    (counts or None when the CRM has no row yet, the leads). Any read error RAISES (the monitor then waits).
+    """
+    counts = (db.table("brain_results_campaign").select("*").eq("customer", customer).eq("channel", channel)
+                .eq("campaign_ref", campaign_ref).execute().data) or []
+    leads = (db.table("brain_results_lead")
+               .select("contact_id, quickicp_person_id, delivered, opened, replied, bounced, opted_out, answered, "
+                       "interested, meeting, deal, won, replied_at, reply_text, call_outcome")
+               .eq("customer", customer).eq("channel", channel).eq("campaign_ref", campaign_ref).execute().data) or []
+    return (counts[0] if counts else None), leads
+
+
 def auto_approve_seconds(customer: str):
     """
     This project's "auto-approve gates after N seconds" (revenueos_projects.auto_approve_seconds,

@@ -1,23 +1,35 @@
 """
 campaign_monitor/check.py  -  one check of every tracked campaign of a customer.
 
-Per campaign: free reads (tools.py) -> expected vs actual per day (expect.py) -> ONE free ledger step on the
-campaign's own task (step 'monitor', key 'monitor:<reference>:<n>') with the result -> one log line -> for each
+Per campaign: free reads (tools.py) -> expected vs actual per day (expect.py) -> the REAL results from the CRM, labels,
+guards and a person's stop (results.py: the task's result gets the numbers, never its status) -> ONE free ledger step
+on the campaign's own task (step 'monitor', key 'monitor:<reference>:<n>') with the result -> one log line -> for each
 stalled day not raised before, ONE campaign_stalled decision (answered by the brain, answer 'raised'; see config).
-Task states, runs and the orchestrator are never touched.
+'finished' (tracking stops) = results.track's 'ended'. Task states, runs and the orchestrator are never touched.
 """
 
 import datetime
 
-from campaign_monitor import config, expect
+from campaign_monitor import config, expect, results
 from campaign_monitor.find import campaigns
 
 
 def default_writes():
     from types import SimpleNamespace
-    from state_store import finish_step, get_decisions, open_decision, record_decision, start_step
+    from state_store import (finish_step, get_decisions, get_tasks, open_decision, record_decision, start_step,
+                             update_task)
+    from quickicp import ToolError
+    from state_store import release_run_lock, take_run_lock
+
+    def lock(run_id, holder):
+        try:
+            take_run_lock(run_id, holder, config.LOCK_MINUTES)
+            return True
+        except ToolError:                                # busy: the worker (or a person) is running a step
+            return False
     return SimpleNamespace(start_step=start_step, finish_step=finish_step, get_decisions=get_decisions,
-                           record_decision=record_decision, open_decision=open_decision)
+                           record_decision=record_decision, open_decision=open_decision, get_tasks=get_tasks,
+                           update_task=update_task, lock=lock, unlock=release_run_lock)
 
 
 def log_line(level: str, message: str, run: str, task: str) -> None:
@@ -26,10 +38,15 @@ def log_line(level: str, message: str, run: str, task: str) -> None:
 
 
 def judge(campaign: dict, tools, now) -> dict:
-    """Reads + code: {'days', 'finished', 'callbacks', 'summary'(, 'steps', 'note')}."""
+    """Reads + code: {'days', 'finished', 'callbacks', 'summary', 'status'(, 'steps', 'note')}."""
     if campaign["kind"] == "calls":
         status = tools.calls_status(campaign)
-        return expect.calls_days(campaign["launched_at"], now, status, tools.calls(campaign))
+        return {**expect.calls_days(campaign["launched_at"], now, status, tools.calls(campaign)), "status": status}
+    if campaign["kind"] == "whatsapp":
+        status = tools.whatsapp_status(campaign)
+        return {"days": [], "finished": False, "callbacks": [], "status": status,
+                "summary": f"{status.get('status') or 'status n/a'}"
+                           + (f" (paused: {status['pause_reason']})" if status.get("pause_reason") else "")}
     status, results = tools.email_status(campaign), tools.email_results(campaign)
     if results is None:
         return {"days": [], "finished": False, "callbacks": [], "summary": f"{status or 'status n/a'}",
@@ -59,7 +76,7 @@ def raise_alert(writes, campaign: dict, day: dict) -> dict:
 def check_campaign(campaign: dict, tools, writes, now) -> dict:
     task, run = campaign["task"], campaign["run"]
     key = f"monitor:{campaign['reference']}:{len(campaign['monitors']) + 1}"
-    tool = "quickhowl" if campaign["kind"] == "calls" else "email_tool"
+    tool = {"calls": "quickhowl", "email": "email_tool", "whatsapp": "whatsapp"}[campaign["kind"]]
     row, new = writes.start_step(task["id"], "monitor", key, tool, False,
                                  {"reference": campaign["reference"], "checked_at": now.isoformat()})
     if not new:
@@ -70,6 +87,17 @@ def check_campaign(campaign: dict, tools, writes, now) -> dict:
         writes.finish_step(row["id"], "failed", error=f"{type(error).__name__}: {error}"[:500])
         log_line("WARNING", f"monitor {campaign['reference']}: read failed ({type(error).__name__})", run["run_key"], task["task_id"])
         return {"reference": campaign["reference"], "failed": f"{type(error).__name__}: {error}"}
+    try:
+        tracked = results.track(campaign, verdict, tools, writes, now)
+    except Exception as error:
+        writes.finish_step(row["id"], "failed", error=f"results: {type(error).__name__}: {error}"[:500])
+        log_line("WARNING", f"monitor {campaign['reference']}: results failed ({type(error).__name__})", run["run_key"], task["task_id"])
+        return {"reference": campaign["reference"], "failed": f"results: {type(error).__name__}: {error}"}
+    verdict = {**{k: v for k, v in verdict.items() if k != "status"}, "finished": tracked.pop("ended"), **tracked}
+    if tracked["results"]:
+        n = tracked["results"]
+        verdict["summary"] += (f"; results: {n['sent']} sent, {n['replied']} replied, {n['answered']} answered, "
+                               f"{n['interested']} interested, {n['deals']} deal(s), {n['bounced']} bounced")
     stalls = [d for d in verdict["days"] if d["stall"]]
     known = raised_days(writes, run["id"], campaign["reference"]) if stalls else set()
     alerts = [raise_alert(writes, campaign, d)["id"] for d in stalls if d["day"] not in known]
@@ -80,8 +108,11 @@ def check_campaign(campaign: dict, tools, writes, now) -> dict:
             + ("FINISHED: tracking stops" if verdict["finished"] else
                f"stalled on {', '.join(output['stalled_days'])}" if stalls else verdict.get("note") or "on track")
             + (f"; {len(alerts)} alert(s) raised" if alerts else "")
+            + (f"; campaign_health #{', #'.join(map(str, verdict['health']))} opened" if verdict.get("health") else "")
+            + (f"; {verdict['results_note']}" if verdict.get("results_note") else "")
+            + (f"; stop: {verdict['stopped']}" if verdict.get("stopped") else "")
             + (f"; {len(verdict['callbacks'])} callback(s) for the lead inbox" if verdict["callbacks"] else ""))
-    log_line("WARNING" if stalls else "INFO", line, run["run_key"], task["task_id"])
+    log_line("WARNING" if stalls or verdict.get("health") else "INFO", line, run["run_key"], task["task_id"])
     return {**output, "line": line, "key": key}
 
 

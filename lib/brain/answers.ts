@@ -23,6 +23,9 @@ export const ALLOWED_ANSWERS: Record<string, readonly string[]> = {
   memory: ["approved"],
   campaign_stalled: ["raised"],
   job_dead: ["raised"],
+  // A running campaign tripped a guard (bounces, opt-outs, failing calls, WhatsApp paused, no results):
+  // keep = let it run; stop = the Brain stops it once (email: pause it in the email tool).
+  campaign_health: ["keep", "stop"],
 };
 
 const NOTE_REQUIRED = new Set(["human_task", "human_gate_task", "review_action_1", "review_action_2", "review_action_3"]);
@@ -72,6 +75,14 @@ const OPTIONS: Record<string, Omit<AnswerOption, "answer">> = {
   feedback: { label: "Ask for changes", tone: "neutral" },
   approved: { label: "Approved", tone: "neutral" },
   raised: { label: "Acknowledge", tone: "neutral" },
+  keep: { label: "Keep it running", tone: "primary" },
+};
+
+// Answers whose effect differs for one kind of decision.
+const KIND_CONFIRM: Record<string, Partial<Record<string, string>>> = {
+  campaign_health: {
+    stop: "The Brain stops this campaign at its next check: calls are paused, WhatsApp is cancelled. An email campaign must be paused in the email tool.",
+  },
 };
 
 const APPROVAL_CONFIRM: Record<string, string> = {
@@ -102,6 +113,9 @@ export function decisionIntro(kind: string): string {
     return "The Brain was interrupted during a paid call and cannot tell whether it went through.";
   }
   if (kind.startsWith("review_action")) return "A suggestion from the Brain's review of this month. Accepting only records your choice.";
+  if (kind === "campaign_health") {
+    return "A running campaign crossed a safety limit. It keeps running until you choose.";
+  }
   return "";
 }
 
@@ -116,7 +130,11 @@ export function answerHelp(kind: string, answer: string): string {
         ? "Not doing this one this month. Tasks waiting on it still go ahead."
         : "Leave this task without a result and move on.";
     case "stop":
-      return "Stop this task. Tasks that depend on it will not start.";
+      return kind === "campaign_health"
+        ? "Stop the campaign. Results already in keep counting."
+        : "Stop this task. Tasks that depend on it will not start.";
+    case "keep":
+      return "Let the campaign run. The Brain will not ask again about this limit.";
     case "retry":
       return "Run the task again.";
     case "rerun":
@@ -152,7 +170,7 @@ export function answerOptions(kind: string, offered: string[]): AnswerOption[] {
   return order
     .map((answer) => {
       const base = OPTIONS[answer] ?? { label: answer, tone: "neutral" as const };
-      const confirm = answer === "yes" ? APPROVAL_CONFIRM[kind] : base.confirm;
+      const confirm = KIND_CONFIRM[kind]?.[answer] ?? (answer === "yes" ? APPROVAL_CONFIRM[kind] : base.confirm);
       return { answer, ...base, confirm };
     })
     .sort((a, b) => Number(b.tone === "primary") - Number(a.tone === "primary"));

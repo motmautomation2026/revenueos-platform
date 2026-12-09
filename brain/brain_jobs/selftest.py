@@ -297,12 +297,50 @@ def selftest() -> bool:
             store.enqueue({**job_row(KEY, None, "boom", {}, "dead-one", clock()), "status": "dead", "last_error": "x"})
             fresh = cli.status_lines(KEY, store, clock())
             run_tick(store, clock, done_kind)
-            online = cli.status_lines(KEY, store, clock.now + datetime.timedelta(minutes=14))
-            offline = cli.status_lines(KEY, store, clock.now + datetime.timedelta(minutes=16))
-            expect("status: no tick ever / none for 15 min -> 'WORKER OFFLINE'; a recent tick -> online; dead jobs listed",
+            online = cli.status_lines(KEY, store, clock.now + datetime.timedelta(minutes=34))
+            offline = cli.status_lines(KEY, store, clock.now + datetime.timedelta(minutes=36))
+            expect("status: no tick ever / none for 35 min (cron every 15) -> 'WORKER OFFLINE'; a recent tick -> online; "
+                   "dead jobs listed",
                    fresh[-1].startswith("JOBS: WORKER OFFLINE (no tick for ever") and online[-1].startswith("JOBS: worker online")
-                   and offline[-1].startswith("JOBS: WORKER OFFLINE (no tick for 16 min")
+                   and offline[-1].startswith("JOBS: WORKER OFFLINE (no tick for 36 min")
+                   and "expected every 15 min" in offline[-1]
                    and any(line.startswith("  DEAD #1 boom dead-one") for line in online))
+
+            # ---- the host cron: campaign_check only; every customer through run_for's per-customer environment ----
+            clock = Clock()
+            store = FakeJobs(clock)
+            store.enqueue(job_row(KEY, "r", "run_step", {"month": "2026-12"}, "run-1", clock()))
+            store.enqueue(job_row(KEY, "r", "campaign_check", {"reference": "x"}, "cc-1", clock()))
+            ran = []
+            cron_kinds = {k: (lambda job, key, now: ran.append(job["kind"]) or Outcome("done", "ok"))
+                     for k in ("run_step", "campaign_check")}
+            result = tick(KEY, store, cron_kinds, no_campaigns, alert, clock, lambda: 0.0, "cron", "PC-1",
+                          only={"campaign_check"})
+            expect("tick only={'campaign_check'}: the campaign check runs; the run_step job is given back untouched "
+                   "(queued, attempts 0, no lease) for run_for / a person",
+                   ran == ["campaign_check"] and store.row("cc-1")["status"] == "done"
+                   and store.row("run-1")["status"] == "queued" and store.row("run-1")["attempts"] == 0
+                   and store.row("run-1")["lease_owner"] is None and result["counts"]["given back"] == 1)
+            import jobs_tick
+            import run_for
+            from types import SimpleNamespace
+            calls = []
+            fake = SimpleNamespace(customers_with_runs=lambda c: {"a-1", "b-2"}, connect=lambda: None,
+                                   read_projects=lambda c: [{"id": "1", "brain_customer_key": "a-1", "customer_name": "A"},
+                                                            {"id": "2", "brain_customer_key": "b-2", "customer_name": "B"},
+                                                            {"id": "3", "brain_customer_key": "c-3", "customer_name": "C"}],
+                                   selection_of=run_for.selection_of)
+            real = {k: getattr(run_for, k) for k in ("customers_with_runs", "read_projects")}
+            try:
+                run_for.customers_with_runs, run_for.read_projects = fake.customers_with_runs, fake.read_projects
+                code = jobs_tick.every_customer(run=lambda script, args, sel, client=None: calls.append(
+                    (script, args, sel["customer_key"])) or (2 if sel["customer_key"] == "b-2" else 0), client="db")
+            finally:
+                for k, v in real.items():
+                    setattr(run_for, k, v)
+            expect("jobs_tick: 'one' runs in each customer with a run (not the others) through run_for.run_script; "
+                   "a dead job anywhere -> exit 2",
+                   calls == [("jobs_tick.py", ["one"], "a-1"), ("jobs_tick.py", ["one"], "b-2")] and code == 2)
 
             log = open(os.path.join(folder, f"brain-{datetime.date.today().isoformat()}.log"), encoding="utf-8").read()
             expect("one log line per job (WARNING for retry / dead)",

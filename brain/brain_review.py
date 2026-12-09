@@ -19,9 +19,13 @@ FLOW
     1. numbers     from the run's DONE tool tasks (their saved results) and the task statuses:
                    T3 accounts  achieved / effective target / plan target, reused, bought
                    T4 contacts  + with email / with phone / mobile / landline
-                   T11 email    recipients, rejected, campaign status; opens / replies: NOT AVAILABLE YET
-                   T7 calls     completed, outcome counts, per-call outcome + summary (max 10), skipped landlines,
-                                contacts Quickhowl rejected (total + do-not-call; no threshold flag)
+                   T11 email    recipients launched, rejected, campaign status + the REAL results campaign_monitor keeps
+                                on the task (result.results: sent, delivered, opened, replied, bounced, opted out,
+                                interested, meetings, deals, won; tracking = still being counted)
+                   T7 calls     launched + real results (answered = calls completed, interested, deals), outcome counts
+                                and per-call outcome + summary (max 10) from result.leads (older tasks: their own
+                                outcomes), skipped landlines, contacts Quickhowl rejected (total + do-not-call)
+                   WhatsApp     launched + real results (delivered, read = opened, replied, opted out, deals)
                    TEST_MODE: the effective target is the test cap, the plan target the real one.
     2. data        code, from the ledger: % landline (T4 phones), % without email (T4 people),
        quality     % failed the judge (companies T3, people T4: reuse + bought rounds).
@@ -75,9 +79,11 @@ from state_store import (get_steps, get_tasks, list_open_decisions, now_iso, ope
 REVIEW_ACTION_KINDS = ("review_action_1", "review_action_2", "review_action_3")
 MAX_ACTIONS = 3
 MAX_CALL_SUMMARIES = 10
-NOT_AVAILABLE = "not available yet (developer results endpoint pending)"
+NOT_AVAILABLE = "not available yet (no results on the task yet)"
 FREE_NUMBERS = {"0", "1", "2", "3"}          # small counts / ordinals the text may always use
-TOOL_TASKS = {("QuickICP", "accounts"), ("QuickICP", "contacts"), ("Email Agent", "emails"), ("Quickhowl", "calls")}
+TOOL_TASKS = {("QuickICP", "accounts"), ("QuickICP", "contacts"), ("Email Agent", "emails"), ("Quickhowl", "calls"),
+              ("WhatsApp Agent", "messages")}
+OUTREACH = ("emails", "calls", "messages")
 TEST_CAP_LINE = "Volume shortfalls are test caps (TEST_MODE), not a problem to fix."
 
 # Data-quality signals: flagged (the LLM must suggest a fix) at or above these percentages.
@@ -143,16 +149,27 @@ def task_numbers(task: dict) -> dict:
              "effective_target": effective, "achieved": achieved,
              "pct_of_effective_target": pct(achieved, effective), "pct_of_plan_target": pct(achieved, plan)}
     kind = task["output_type"]
+    real = r.get("results") or {}
+    if kind in OUTREACH:
+        entry.update(results=real or NOT_AVAILABLE, tracking=bool(r.get("tracking")))
     if kind == "accounts":
         entry.update(reused=r.get("reused"), bought=r.get("bought"))
     elif kind == "contacts":
         entry.update({k: r.get(k) for k in ("reused", "bought", "with_email", "with_phone", "mobile", "landline")})
     elif kind == "emails":
-        entry.update(recipients=r.get("recipients"), rejected=r.get("rejected"),
-                     campaign_status=r.get("campaign_status"), email_opens=NOT_AVAILABLE, email_replies=NOT_AVAILABLE)
+        entry.update(recipients=r.get("recipients"), rejected=r.get("rejected"), campaign_status=r.get("campaign_status"),
+                     email_opens=real.get("opened", NOT_AVAILABLE), email_replies=real.get("replied", NOT_AVAILABLE))
     elif kind == "calls":
-        calls = sorted(r.get("outcomes") or [], key=lambda c: str(c.get("name")))[:MAX_CALL_SUMMARIES]
-        entry.update(calls_completed=achieved, outcome_counts=r.get("outcome_counts"),
+        leads = [x for x in r.get("leads") or [] if x.get("channel") == "call"]
+        counts = {}
+        for x in leads:
+            counts[x.get("outcome")] = counts.get(x.get("outcome"), 0) + 1
+        calls = sorted(r.get("outcomes") or [{"name": x.get("person_id"), "outcome": x.get("outcome"),
+                                              "summary": x.get("text")} for x in leads],
+                       key=lambda c: str(c.get("name")))[:MAX_CALL_SUMMARIES]
+        # launched-and-tracked tasks count launches as achieved: their completed calls are results.answered
+        entry.update(calls_completed=real.get("answered") if real else (None if "tracking" in r else achieved),
+                     outcome_counts=r.get("outcome_counts") or counts or None,
                      skipped_landlines=len(r.get("skipped_landlines") or []),
                      rejected_by_quickhowl=r.get("rejected_by_quickhowl", 0),
                      rejected_do_not_call=r.get("rejected_do_not_call", 0),
@@ -222,7 +239,6 @@ def review_numbers(run: dict) -> dict:
         "tool_tasks": [task_numbers(t) for t in tasks
                        if (t["agent"], t["output_type"]) in TOOL_TASKS and t["status"] == "done"],
         "data_quality": data_quality(tasks),
-        "email_results": NOT_AVAILABLE,
     }
 
 
@@ -239,6 +255,10 @@ def call_records(run: dict) -> list[dict]:
         if not calls:                                     # no poll rows: the outcomes in the result
             calls = [{"contact": {"name": o.get("name"), "company": o.get("company")}, "summary": o.get("summary"),
                       "outcome": o.get("outcome"), "transcript": []} for o in (task["result"] or {}).get("outcomes", [])]
+        if not calls:                                     # launched-and-tracked tasks: the answered calls monitored
+            calls = [{"contact": {"name": x.get("person_id")}, "summary": x.get("text"), "outcome": x.get("outcome"),
+                      "transcript": []} for x in (task["result"] or {}).get("leads", [])
+                     if x.get("channel") == "call" and (x.get("text") or x.get("outcome"))]
         for call in calls:
             records.append({"task_id": task["task_id"], "name": (call.get("contact") or {}).get("name"),
                             "outcome": call.get("outcome"), "text": call_text(call)})
@@ -350,6 +370,11 @@ def outcome_evidence(results: dict) -> str:
             parts.append(f"campaign {task['campaign_status']}")
         if isinstance(task.get("email_replies"), (int, float)) and task["email_replies"]:
             parts.append(f"email replies {task['email_replies']}")
+        real = task.get("results") if isinstance(task.get("results"), dict) else {}
+        for key, words in (("replied", "replied"), ("interested", "interested"), ("meetings", "meetings booked"),
+                           ("deals", "deals qualified"), ("won", "deals won"), ("answered", "calls completed")):
+            if real.get(key):
+                parts.append(f"{words} {real[key]}")
     objections = results.get("objections") or {}
     parts += [f"{label} {count}" for label, count in (objections.get("counts") or {}).items()]
     parts += [f"{q.get('label')} {q.get('quote') or ''}" for q in objections.get("quotes", [])]

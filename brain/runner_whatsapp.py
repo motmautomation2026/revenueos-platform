@@ -18,8 +18,11 @@ FLOW (each step recorded in brain_tool_calls)
     6. decision  whatsapp_send: who gets the message + 3 samples. yes -> approve + start | no -> stopped.
     7. approve   PAID  approve the DRAFT (resent on crash).
     8. start     PAID  start sending (the tool refuses if the phone is not connected). Resent on crash.
-    9. status    FREE  the campaign status. completed/cancelled -> done; otherwise 'running' (slow pacing:
-                       ~50/day, so the next 'run' checks again — it never blocks).
+    9. done      right after the start: achieved = recipients launched; result.tracking = true. campaign_monitor
+                       then keeps the REAL numbers on the task (delivered, read, replied, opted out, deals) and
+                       watches pause_reason (slow pacing: ~50/day; later tasks never wait for it).
+    A4: the CRM's do-not-contact list (runner_kit.dnc_filter / dnc_gate) when picking and again right before
+        approve + start. Unreadable -> the task waits (CrmWait), never sends.
 
 PLAN DATA
 ---------
@@ -37,11 +40,10 @@ import os
 import re
 
 from quickicp import TEST_MODE, ToolError
-from runner_kit import RunnerContext, RunnerResult, contacts_split
+from runner_kit import RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate
 from state_store import owned_rows_output
 
 SAMPLES_IN_DECISION = 3
-DONE_STATUSES = {"completed", "cancelled"}
 
 # The platform appends " · via RevenueOS app: <who>" to every answered decision's reason (write.ts). Strip it
 # from a feedback note so that attribution never reaches the LLM as part of the requested change.
@@ -217,11 +219,12 @@ def _pick(ctx: RunnerContext, tools, customer: str) -> dict:
         raise ToolError(f"STOPPED: all {len(crm_skipped)} contact(s) are already being worked in the CRM; "
                         "nothing to message on WhatsApp.")
     people = tools.people(customer, kept)
-    with_phone = [p for p in people if (p.get("phone_number") or "").strip()]
+    with_phone, dnc_skipped = dnc_filter(ctx, "whatsapp", [p for p in people if (p.get("phone_number") or "").strip()])
     skipped = [{"person_id": p["id"], "name": p.get("full_name")} for p in people
                if not (p.get("phone_number") or "").strip()]
     if not with_phone:
-        raise ToolError(f"STOPPED: no phone number among the {len(people)} contact(s) for WhatsApp.")
+        raise ToolError(f"STOPPED: no phone number among the {len(people)} contact(s) for WhatsApp"
+                        + (f" that is not do-not-contact in the CRM ({len(dnc_skipped)} blocked)." if dnc_skipped else "."))
     recipients = [whatsapp_tool.to_recipient(p) for p in with_phone]
     person_ids = [p["id"] for p in with_phone]
     if TEST_MODE:
@@ -231,7 +234,8 @@ def _pick(ctx: RunnerContext, tools, customer: str) -> dict:
                             "numbers in a test. Add WHATSAPP_TEST_NUMBERS to the Brain env.")
         recipients = [{**r, "phone": numbers[i % len(numbers)]} for i, r in enumerate(recipients[:len(numbers)])]
         person_ids = person_ids[:len(recipients)]
-    return {"recipients": recipients, "person_ids": person_ids, "skipped": skipped, "crm_skipped": crm_skipped}
+    return {"recipients": recipients, "person_ids": person_ids, "skipped": skipped, "crm_skipped": crm_skipped,
+            "dnc_skipped": dnc_skipped}
 
 
 def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
@@ -313,27 +317,21 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
                 "samples": [{"name": s.get("contact_name"), "phone": s.get("phone"),
                              "for": s.get("contact_name") or s.get("phone"), "text": s.get("text")}
                             for s in samples]})
+        # A4: the CRM's do-not-contact list again, right before anything is sent (test numbers: ids only)
+        dnc_gate(ctx, "whatsapp", picked["person_ids"], phones=[] if TEST_MODE else
+                 [r.get("phone") for r in request["recipients"]])
         # 7. approve + 8. start (PAID; resent on crash)
         ctx.resendable_call("approve", f"{reference}:approve", lambda: tools.approve(reference, customer),
                             {"reference": reference}, tool="whatsapp")
         ctx.resendable_call("start", f"{reference}:start", lambda: tools.start(reference, customer),
                             {"reference": reference}, tool="whatsapp")
 
-    # 9. status (FREE). Slow pacing: finished -> done, otherwise 'running' (the next 'run' checks again).
-    status = ctx.free_call("status", lambda: tools.status(reference, customer),
-                           seq=ctx.next_seq("status"), tool="whatsapp")
-    state = (status.get("status") or "").lower()
-    sent = (status.get("messages") or {}).get("sent", 0) or 0
+    # 9. done at launch (later tasks never wait); campaign_monitor keeps the real numbers on the task.
     target = len(request["recipients"])
-    if state not in DONE_STATUSES:
-        return RunnerResult.running(f"WhatsApp campaign {reference}: {sent}/{target} sent so far ({state or 'sending'}); "
-                                    "run again later.")
-
-    output = owned_rows_output(ctx.run, people_ids=picked["person_ids"], achieved=sent, target=target,
+    output = owned_rows_output(ctx.run, people_ids=picked["person_ids"], achieved=target, target=target,
                                reference=reference, sample_message=(messages[0] if messages else None),
-                               replied=status.get("replied", 0),
                                skipped_no_phone=picked["skipped"], skipped_crm_handled=picked["crm_skipped"],
-                               test_mode=TEST_MODE)
-    note = (f"WhatsApp campaign {reference} {state}: {sent} of {target} message(s) sent"
+                               dnc_skipped=picked.get("dnc_skipped") or [], test_mode=TEST_MODE, tracking=not TEST_MODE)
+    note = (f"WhatsApp campaign {reference} started for {target} recipient(s); results are tracked"
             + (" (TEST MODE: WHATSAPP_TEST_NUMBERS)" if TEST_MODE else ""))
-    return RunnerResult.done(sent, target, output, note)
+    return RunnerResult.done(target, target, output, note)

@@ -34,8 +34,10 @@ FLOW (each step recorded in brain_tool_calls)
                        to (never a newer read). Failed checks -> refused, asked again. 409 batch_not_latest /
                        approval_stale -> never retried: fresh samples, asked again. STANDARD: POST start.
                        Crash -> sent again automatically (a second one answers 200 'already_started').
-    6. done      when the campaign is RUNNING. achieved = recipients launched.
-                 (Opens / replies need the developer's results endpoint: a later step.)
+    6. done      when the campaign is RUNNING. achieved = recipients launched; result.tracking = true:
+                 campaign_monitor then keeps the REAL numbers (sent, opened, replied, bounced, deals...) on the task.
+    A4: the CRM's do-not-contact list (runner_kit.dnc_filter / dnc_gate) is read when the request is built and
+        again right before the approve / start that sends. Unreadable -> the task waits (CrmWait), never launches.
 
 REQUIRED IN .env
 ----------------
@@ -60,7 +62,7 @@ import uuid
 
 import email_tool
 from quickicp import TEST_MODE, ToolError
-from runner_kit import RunnerContext, RunnerResult, contacts_split
+from runner_kit import RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate
 from state_store import owned_rows_output
 
 FEEDBACK_ROUNDS = 3              # feedback rounds on the samples; after that only yes or no
@@ -333,7 +335,11 @@ def run_email(ctx: RunnerContext, tools) -> RunnerResult:
         rows = tools.people(customer, kept)
         if not rows:
             raise ToolError(f"STOPPED: none of T4's people belong to customer '{customer}'.")
-        return tools.build_request(rows)
+        rows, dnc_skipped = dnc_filter(ctx, "email", rows)     # CRM do-not-contact (unreadable -> CrmWait)
+        if not rows:
+            raise ToolError(f"STOPPED: all {len(dnc_skipped)} remaining contact(s) are do-not-contact for email "
+                            "in the CRM; nothing to email.")
+        return {**tools.build_request(rows), "dnc_skipped": dnc_skipped}
     request = ctx.free_call("request", build, tool="email_tool")
     body, person_ids = request["body"], request["person_ids"]
     reference = body["reference"]
@@ -481,6 +487,8 @@ def run_email(ctx: RunnerContext, tools) -> RunnerResult:
         if q.get("checks") or q.get("samples_status") in NOT_APPROVABLE:
             return ask_again("These samples failed checks or are out of date and cannot be approved; "
                              "give feedback or answer no.")
+        # A4: the CRM's do-not-contact list again, right before anything is sent (test '+' inboxes: ids only)
+        dnc_gate(ctx, "email", person_ids, [] if TEST_MODE else [r.get("email") for r in body["recipients"]])
         if standard:
             # 5. STANDARD: start the draft (PAID; a second start answers 'already_started')
             reply_approve = ctx.resendable_call("approve", f"{reference}:approve", lambda: tools.start(state),
@@ -514,7 +522,8 @@ def run_email(ctx: RunnerContext, tools) -> RunnerResult:
                                reference=reference, campaign_id=state["campaign_id"],
                                workspace_id=state["workspace_id"], campaign_status=status,
                                recipients=len(body["recipients"]), rejected=rejected, test_mode=TEST_MODE,
-                               campaign_type=kind["type"], type_note=kind["note"])
+                               campaign_type=kind["type"], type_note=kind["note"],
+                               dnc_skipped=request.get("dnc_skipped") or [], tracking=not TEST_MODE)
     note = (f"campaign {reference} RUNNING for {achieved} recipient(s)"
             + (" (TEST MODE: team inboxes)" if TEST_MODE else ""))
     return RunnerResult.done(achieved, len(body["recipients"]), output, note)

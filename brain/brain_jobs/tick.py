@@ -5,6 +5,7 @@ brain_jobs/tick.py  -  one tick for ONE customer (CUSTOMER_KEY of this folder):
     2. discover: every tracked campaign in the ledger gets a campaign_check job (same key = no-op).
        run_step jobs are NEVER added here: only by hand (enqueue) or for a set time.
     3. claim the due jobs (lease LEASE_SECONDS): also those that came due while no worker ran (catch-up), oldest first
+       only={'campaign_check'} (the host cron): a claimed job of another kind is given back at once, untouched.
     4. run each: done | again (same row, new due_at, attempts reset) | busy (again soon, not an attempt) | failed;
        an error -> retry after BACKOFF_MINUTES; the MAX_ATTEMPTS-th error -> dead + ONE answered job_dead decision.
        After TICK_BUDGET_SECONDS no new job is started: the rest are given back (not counted as an attempt).
@@ -104,7 +105,7 @@ def settle(job: dict, owner: str, outcome: Outcome | None, error: str | None, st
 
 
 def tick(key: str, store, kinds=None, campaigns=None, alert=None, now_fn=utc_now, clock=time.monotonic,
-         owner: str | None = None, worker: str | None = None) -> dict:
+         owner: str | None = None, worker: str | None = None, only: set[str] | None = None) -> dict:
     kinds, owner, worker = kinds or KINDS, owner or lease_owner(), worker or worker_name()
     alert = alert or dead_alert
     started = clock()
@@ -113,7 +114,7 @@ def tick(key: str, store, kinds=None, campaigns=None, alert=None, now_fn=utc_now
     claimed = store.claim(key, owner, config.LEASE_SECONDS, config.CLAIM_LIMIT)
     counts = {"done": 0, "again": 0, "busy": 0, "retry": 0, "dead": 0, "failed": 0, "lease lost": 0, "given back": 0}
     for job in claimed:
-        if clock() - started > config.TICK_BUDGET_SECONDS:
+        if (only and job["kind"] not in only) or clock() - started > config.TICK_BUDGET_SECONDS:
             store.finish(job, owner, {"status": "queued", "attempts": job["attempts"] - 1, "lease_owner": None,
                                       "lease_until": None})
             counts["given back"] += 1

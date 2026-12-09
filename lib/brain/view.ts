@@ -110,6 +110,10 @@ export type TaskCard = {
   tier: string;
   geography: string;
   stats: Stat[];
+  /** Real results after a launch (sent, replied, interested, deals...); empty until counted. */
+  results: Stat[];
+  /** The Brain is still counting results for this launched campaign. */
+  tracking: boolean;
   calls: ToolCallView[];
 };
 
@@ -247,6 +251,7 @@ const DECISION_TITLES: Record<string, string> = {
   human_task: "Task for your team",
   human_gate_task: "Task for your team",
   brain_review: "Brain check of a task",
+  campaign_health: "A campaign crossed a safety limit",
   run_review: "Review of the run",
 };
 
@@ -271,6 +276,30 @@ const STAT_LABELS: [string, string][] = [
   ["campaign_status", "Campaign status"],
   ["reference", "Campaign reference"],
 ];
+
+// What really happened after a launch (brain/campaign_monitor keeps result.results up to date), in this order.
+const RESULT_LABELS: [string, string][] = [
+  ["sent", "Sent"],
+  ["delivered", "Delivered"],
+  ["opened", "Opened / read"],
+  ["replied", "Replied"],
+  ["answered", "Calls answered"],
+  ["interested", "Interested"],
+  ["meetings", "Meetings"],
+  ["deals", "Deals"],
+  ["won", "Won"],
+  ["bounced", "Bounced"],
+  ["opted_out", "Opted out"],
+];
+
+/** The real results of a launched campaign task; empty until the Brain has counted any. */
+export function resultsOf(result: Json): Stat[] {
+  const results = obj(result.results);
+  return RESULT_LABELS.filter(([key]) => typeof results[key] === "number").map(([key, label]) => ({
+    label,
+    value: inr.format(results[key] as number),
+  }));
+}
 
 function statsOf(result: Json): Stat[] {
   const stats: Stat[] = [];
@@ -416,6 +445,8 @@ export function buildExecutionView(input: {
       tier: str(order.tier),
       geography: str(order.geography),
       stats: statsOf(result),
+      results: resultsOf(result),
+      tracking: result.tracking === true,
       calls: callsOf.get(task.id) ?? [],
     };
   });

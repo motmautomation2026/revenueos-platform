@@ -144,6 +144,8 @@ ALLOWED_ANSWERS = {
     "memory": {"approved"},                            # approved lessons of a month (brain_memory; recorded, never open)
     "campaign_stalled": {"raised"},                    # a campaign day with expected activity but none (campaign_monitor; recorded, never open)
     "job_dead": {"raised"},                            # a brain_jobs job failed max_attempts times (recorded, never open)
+    "campaign_health": {"keep", "stop"},               # a running campaign tripped a guard (campaign_monitor; OPEN for a
+                                                       #  person; stop = the monitor stops it once; email: in the tool)
     "review_action_1": {"accept", "reject"},           # a suggested action from a review (human decides;
     "review_action_2": {"accept", "reject"},           #  accepting only records the choice)
     "review_action_3": {"accept", "reject"},

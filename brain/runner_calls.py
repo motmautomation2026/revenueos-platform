@@ -19,13 +19,12 @@ FLOW (each step recorded in brain_tool_calls)
     4. decision  call_start: who will be called, which numbers. yes -> start | no -> task stopped
                        (the campaign stays stored, nobody is called)
     5. start     PAID  the IDENTICAL request with auto_start = true. Crash -> resent ('already_started').
-    6. poll      FREE  status + results about every 60 s, at most 10 minutes per 'run'
-                       - still a DRAFT after start -> stops at once (known issue 3) -> task_failed
-                       - outside the calling window, or paused -> 'running' at once (run again later)
-                       - not finished after 10 minutes -> 'running' (the next 'run' continues)
-    7. done      finished (status finished, 0 still to call, every call finished).
-                 achieved = calls completed; outcomes per contact in the task output;
-                 full transcripts in data/runs/<run_key>/<task>_call_results.json (backup)
+    6. done      right after the start: achieved = contacts launched; result.tracking = true. The start reply
+                       still a DRAFT -> STOPPED at once (known issue 3) -> task_failed. campaign_monitor then keeps
+                       the REAL numbers on the task (answered, interested, deals) and the call outcomes; later
+                       tasks never wait for the calls to finish.
+    A4: the CRM's do-not-contact list (runner_kit.dnc_filter / dnc_gate) when picking and again right before the
+        start. Unreadable -> the task waits (CrmWait), nobody is called.
 
 PLAN DATA
 ---------
@@ -45,27 +44,21 @@ DEBUGGING
 
 import json
 import os
-import time
 import uuid
 
-from quickicp import TEST_MODE, ToolError, save_json
-from runner_kit import RunnerContext, RunnerResult, contacts_split
-from state_store import owned_rows_output, renew_run_lock
-
-POLL_LIMIT_SECONDS = 600          # at most 10 minutes of polling per 'run'
-POLL_EVERY_SECONDS = 60
-FINISHED_STATUSES = {"completed", "failed", "paused"}
+from quickicp import TEST_MODE, ToolError
+from runner_kit import RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate
+from state_store import owned_rows_output
 
 
 # ================= REAL TOOLS =================
 
 class RealCallTools:
-    """The real calls: Supabase people, quickhowl profile + launch + status + results."""
+    """The real calls: Supabase people, quickhowl profile + launch."""
 
     def __init__(self, run_key: str, task_id: str, understanding: dict, work_order: dict):
         """understanding: the run's (runner_kit.run_understanding); work_order: THIS task's. Never data/ files."""
         self.understanding, self.work_order = understanding, work_order
-        self.results_file = os.path.join("data", "runs", run_key, f"{task_id}_call_results.json")
 
     def people(self, customer: str, ids: list[int]) -> list[dict]:
         """T4's people for THIS customer, each with its company joined (quickhowl's row format)."""
@@ -115,55 +108,22 @@ class RealCallTools:
             raise ToolError(f"Quickhowl {'start' if auto_start else 'store'} blocked: {reply.get('start_reason')}")
         return reply
 
-    def status(self, request: dict) -> dict:
-        import quickhowl
-        return quickhowl.call_api("GET", f"/campaigns/{request['reference']}",
-                                  params={"client_reference": request["client_reference"]}, timeout=60)
-
-    def results(self, request: dict, since: str | None) -> tuple[list[dict], str | None]:
-        """New / changed calls since 'since' (all pages). Returns (calls, next since)."""
-        import quickhowl
-        calls = []
-        while True:
-            params = {"client_reference": request["client_reference"], "limit": quickhowl.PAGE_LIMIT}
-            if since:
-                params["since"] = since
-            reply = quickhowl.call_api("GET", f"/campaigns/{request['reference']}/calls", params=params, timeout=60)
-            for item in reply.get("items", []):
-                item["transcript"] = quickhowl.clean_transcript(item.get("transcript"))
-                calls.append(item)
-            since = reply.get("next_since") or since
-            if not reply.get("has_more"):
-                return calls, since
-
-    def save_results(self, calls: dict) -> None:
-        save_json(self.results_file, calls)
-
-    def clock(self) -> float:
-        return time.time()
-
-    def sleep(self, seconds: float) -> None:
-        time.sleep(seconds)
-
-
 # ================= FAKE TOOLS (selftest only: no network, no LLM) =================
 
 class FakeCallTools:
     """
-    Canned Quickhowl for the orchestrator selftest. Counts every call; time is simulated.
-        statuses     the campaign status for each status poll (the last one repeats)
+    Canned Quickhowl for the orchestrator selftest. Counts every call.
+        start_status  the campaign status the start reply carries ('draft' = known issue 3)
         crash_store / crash_start   crash INSIDE that launch call
     """
 
-    def __init__(self, rows, statuses=("running", "completed"), test_numbers=("+919000000001", "+919000000002"),
-                 crash_store=None, crash_start=None, in_window=True, dnd_handled=True, rejected=None):
+    def __init__(self, rows, start_status="running", test_numbers=("+919000000001", "+919000000002"),
+                 crash_store=None, crash_start=None, dnd_handled=True, rejected=None):
         self.dnd_handled, self.rejected = dnd_handled, rejected or []
-        self.rows, self.statuses = rows, list(statuses)
-        self.numbers, self.in_window = list(test_numbers), in_window
+        self.rows, self.start_status = rows, start_status
+        self.numbers = list(test_numbers)
         self.crash_store, self.crash_start = crash_store, crash_start
-        self.calls = {"build": 0, "store": 0, "start": 0, "status": 0, "results": 0}
-        self.now = 0.0
-        self.saved = None
+        self.calls = {"build": 0, "store": 0, "start": 0}
 
     def people(self, customer, ids):
         return [dict(r) for r in self.rows if r["customer"] == customer and r["id"] in ids]
@@ -193,45 +153,14 @@ class FakeCallTools:
         return {"reference": request["reference"], "duplicate": self.calls[kind] > 1,
                 "start_status": ("already_started" if self.calls[kind] > 1 else "started") if auto_start else "pending",
                 "contacts_rejected": list(self.rejected),
-                "campaign": {"status": "running" if auto_start else "draft"}}
-
-    def status(self, request):
-        self.calls["status"] += 1
-        status = self.statuses[min(self.calls["status"] - 1, len(self.statuses) - 1)]
-        return {"status": status, "in_calling_window_now": self.in_window,
-                "contacts_still_to_call": 0 if status == "completed" else len(request["contacts"])}
-
-    def results(self, request, since):
-        self.calls["results"] += 1
-        done = self.statuses[min(self.calls["status"] - 1, len(self.statuses) - 1)] == "completed"
-        calls = [{"call_id": f"call-{i}", "contact": {"name": c["name"], "company": c.get("company"), "phone": c["phone"]},
-                  "status": "completed" if done else "in_progress", "finished": done,
-                  "outcome": ("interested" if i == 0 else "no_answer") if done else None,
-                  "duration_seconds": 95 if done else None, "summary": "fake call", "transcript": [{"speaker": "agent"}]}
-                 for i, c in enumerate(request["contacts"])]
-        return calls, f"since-{self.calls['results']}"
-
-    def save_results(self, calls):
-        self.saved = calls
+                "campaign": {"id": "01a2-selftest", "status": self.start_status if auto_start else "draft"}}
 
     def dnd(self):
         return self.dnd_handled, ("DND: handled by the Quickhowl platform (QUICKHOWL_DND_HANDLED=true)"
                                   if self.dnd_handled else "DND: not confirmed (test mode: our own numbers only)")
 
-    def clock(self):
-        return self.now
-
-    def sleep(self, seconds):
-        self.now += seconds
-
 
 # ================= THE RUNNER =================
-
-def finished(status: dict, calls: dict) -> bool:
-    """Code decides: finished status, nobody still to call, every call finished."""
-    return (status.get("status") in FINISHED_STATUSES and status.get("contacts_still_to_call") == 0
-            and bool(calls) and all(c.get("finished") for c in calls.values()))
-
 
 DO_NOT_CALL_WORDS = ("dnd", "do_not_call", "do-not-call", "do not call", "ndnc")
 
@@ -268,15 +197,16 @@ def run_calls(ctx: RunnerContext, tools) -> RunnerResult:
             raise ToolError(f"STOPPED: all {len(crm_skipped)} of T4's contacts are already being worked in "
                             "the CRM; nothing to call.")
         people = tools.people(customer, kept)
-        callable_people = [p for p in people if (p.get("phone_number") or "").strip()]
+        callable_people, dnc_skipped = dnc_filter(ctx, "call", [p for p in people if (p.get("phone_number") or "").strip()])
         skipped = [{"person_id": p["id"], "name": p.get("full_name"), "phone_type": "no_number"}
                    for p in people if not (p.get("phone_number") or "").strip()]
         if not callable_people:
-            raise ToolError(f"STOPPED: no phone number among T4's {len(people)} people.")
+            raise ToolError(f"STOPPED: no phone number among T4's {len(people)} people"
+                            + (f" that is not do-not-contact in the CRM ({len(dnc_skipped)} blocked)." if dnc_skipped else "."))
         if TEST_MODE:
             callable_people = callable_people[:tools.test_cap()]   # each one gets one of OUR test numbers
         return {"contacts": tools.contacts(callable_people), "person_ids": [p["id"] for p in callable_people],
-                "skipped": skipped, "crm_skipped": crm_skipped}
+                "skipped": skipped, "crm_skipped": crm_skipped, "dnc_skipped": dnc_skipped}
     picked = ctx.free_call("contacts", pick, tool="supabase")
 
     # 2. the request (profile by the LLM), made ONCE. The project's chosen voice (platform) shapes the
@@ -334,64 +264,31 @@ def run_calls(ctx: RunnerContext, tools) -> RunnerResult:
                 "reference": reference,
                 "contacts": [{"name": c.get("name"), "company": c.get("company"), "phone": c.get("phone")}
                              for c in request["contacts"]]})
+        # A4: the CRM's do-not-contact list again, right before anyone is called (test numbers: ids only)
+        dnc_gate(ctx, "call", picked["person_ids"], phones=[] if TEST_MODE else [c.get("phone") for c in request["contacts"]])
         # 5. start (PAID; the identical request with auto_start true)
         handled, note = tools.dnd()
         ctx.resendable_call("start", f"{reference}:start", lambda: tools.launch(request, auto_start=True),
                             {"reference": reference, "auto_start": True, "dnd_handled": handled, "dnd_note": note},
                             tool="quickhowl")
 
-    # 6. poll (FREE reads), at most POLL_LIMIT_SECONDS in this run
-    polls = [r for r in ctx.steps("poll") if r["status"] == "done"]
-    seen = polls[-1]["output"] if polls else {"since": None, "calls": {}}
-    calls, since = dict(seen["calls"]), seen["since"]
-    deadline = tools.clock() + POLL_LIMIT_SECONDS
-    while True:
-        status = tools.status(request)
-        new_calls, since = tools.results(request, since)
-        for call in new_calls:
-            calls[call["call_id"]] = call
-        snapshot = {"since": since, "calls": calls, "status": status.get("status")}
-        ctx.free_call("poll", lambda s=snapshot: s, seq=ctx.next_seq("poll"), tool="quickhowl")
-        tools.save_results(calls)
-        if status.get("status") == "draft":
-            # Known issue 3: a draft never starts by itself; stop polling at once.
-            raise ToolError(f"STOPPED: campaign {reference} is still a DRAFT after start; nobody is being called. "
-                            "Check it in Quickhowl, then answer retry.")
-        if finished(status, calls):
-            break
-        if not status.get("in_calling_window_now", True):
-            return RunnerResult.running(f"campaign {reference}: outside the calling window "
-                                        f"({status.get('calling_window') or '09:00-19:00 Mon-Sat'}); run again later.")
-        if status.get("status") == "paused":
-            return RunnerResult.running(f"campaign {reference} is PAUSED with {status.get('contacts_still_to_call')} "
-                                        "still to call.")
-        if tools.clock() + POLL_EVERY_SECONDS > deadline:
-            return RunnerResult.running(f"campaign {reference}: calls still going "
-                                        f"({len(calls)} so far). Run again later.")
-        if ctx.lock_holder:
-            renew_run_lock(ctx.run["id"], ctx.lock_holder)
-        tools.sleep(POLL_EVERY_SECONDS)
-
-    # 7. done: outcomes per contact (code counts)
-    by_phone = {c.get("phone"): pid for c, pid in zip(request["contacts"], picked["person_ids"])}
-    outcomes = [{"person_id": by_phone.get((c.get("contact") or {}).get("phone")),
-                 "name": (c.get("contact") or {}).get("name"), "company": (c.get("contact") or {}).get("company"),
-                 "status": c.get("status"), "outcome": c.get("outcome"), "duration_seconds": c.get("duration_seconds"),
-                 "summary": c.get("summary")} for c in calls.values()]
-    completed = sum(1 for c in calls.values() if c.get("status") == "completed")
-    counts = {}
-    for c in calls.values():
-        counts[c.get("outcome")] = counts.get(c.get("outcome"), 0) + 1
-    rejected = rejected_contacts(ctx)
     start_rows = [r for r in ctx.steps("start") if r["status"] == "done"]
-    dnd_confirmation = (start_rows[-1]["request"] or {}).get("dnd_note") if start_rows else None
-    output = owned_rows_output(ctx.run, people_ids=picked["person_ids"], achieved=completed,
+    reply = start_rows[-1]["response"] or {}
+    if ((reply.get("campaign") or {}).get("status") or "").lower() == "draft":
+        # Known issue 3: a draft never starts by itself.
+        raise ToolError(f"STOPPED: campaign {reference} is still a DRAFT after start; nobody is being called. "
+                        "Check it in Quickhowl, then answer retry.")
+
+    # 6. done at launch (later tasks never wait); campaign_monitor keeps the real numbers on the task.
+    rejected = rejected_contacts(ctx)
+    launched = len(request["contacts"]) - len(rejected)          # the contacts Quickhowl took
+    output = owned_rows_output(ctx.run, people_ids=picked["person_ids"], achieved=launched,
                                contacts_rejected=rejected, rejected_by_quickhowl=len(rejected),
                                rejected_do_not_call=sum(1 for r in rejected if is_do_not_call(r)),
-                               dnd_confirmation=dnd_confirmation,
-                               target=len(request["contacts"]), reference=reference, outcomes=outcomes,
-                               outcome_counts=counts, skipped_landlines=picked["skipped"],
-                               skipped_crm_handled=picked["crm_skipped"], test_mode=TEST_MODE)
-    note = (f"campaign {reference} finished: {completed} of {len(request['contacts'])} call(s) completed, "
-            f"outcomes {counts}" + (" (TEST MODE: our test numbers)" if TEST_MODE else ""))
-    return RunnerResult.done(completed, len(request["contacts"]), output, note)
+                               dnd_confirmation=(start_rows[-1]["request"] or {}).get("dnd_note"),
+                               target=len(request["contacts"]), reference=reference, campaign_id=(reply.get("campaign") or {}).get("id"),
+                               skipped_landlines=picked["skipped"], skipped_crm_handled=picked["crm_skipped"],
+                               dnc_skipped=picked.get("dnc_skipped") or [], test_mode=TEST_MODE, tracking=not TEST_MODE)
+    note = (f"campaign {reference} started for {launched} contact(s); results are tracked"
+            + (" (TEST MODE: our test numbers)" if TEST_MODE else ""))
+    return RunnerResult.done(launched, len(request["contacts"]), output, note)

@@ -11,12 +11,20 @@ from orchestrator import *
 from orch_tests.common import expect, outreach_fixture, raises, sweep_selftest_runs
 
 
+def capture_error(function):
+    try:
+        function()
+    except Exception as error:                     # noqa: BLE001
+        return error
+    return None
+
+
 def selftest_calls() -> bool:
     """Calls runner (T7) with FakeCallTools, + Quickhowl safety checks (no network, no LLM, no calls)."""
     import contextlib
     import io
     import quickhowl
-    from runner_calls import POLL_LIMIT_SECONDS, POLL_EVERY_SECONDS, FakeCallTools
+    from runner_calls import FakeCallTools
     from runner_quickicp_accounts import SimulatedCrash
     customer = "selftest-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     print(f"\nOrchestrator CALLS selftest (fake Quickhowl): customer '{customer}'")
@@ -47,7 +55,7 @@ def selftest_calls() -> bool:
 
     saved_flags = (quickhowl.TEST_MODE, quickhowl.REAL_CALLS_ENABLED)
     try:
-        # Q1-Q3. all line types called; test numbers only; stored -> call_start -> start -> poll -> done
+        # Q1-Q3. all line types called; test numbers only; stored -> call_start -> start -> done at launch
         fake = FakeCallTools(rows)
         run = setup("2029-07", fake)
         cmd_run(customer, "2029-07")
@@ -58,12 +66,12 @@ def selftest_calls() -> bool:
         cmd_answer(customer, decision(run)["id"], "yes", "call our test phones")
         cmd_run(customer, "2029-07")
         task = t2(run)
-        expect("Q3 yes -> start -> polled until finished -> done: 2 completed, outcomes per person; the "
-               "no-phone person is the only one skipped (line type is not a filter)",
+        expect("Q3 yes -> start -> done at launch: 2 launched, campaign id kept; the no-phone person is the only "
+               "one skipped (line type is not a filter); test mode -> not tracked; nobody DNC-blocked",
                fake.calls["start"] == 1 and task["status"] == "done" and task["achieved_number"] == 2
-               and [o["person_id"] for o in task["result"]["outcomes"]] == [911, 912]
+               and task["result"]["campaign_id"] == "01a2-selftest" and task["result"]["tracking"] is False
                and [s["phone_type"] for s in task["result"]["skipped_landlines"]] == ["no_number"]
-               and task["result"]["outcome_counts"] == {"interested": 1, "no_answer": 1})
+               and task["result"]["dnc_skipped"] == [] and "outcomes" not in task["result"])
 
         # Q2. Quickhowl's own safety checks (module flags switched for this check only)
         quickhowl.TEST_MODE, quickhowl.REAL_CALLS_ENABLED = False, False
@@ -96,31 +104,12 @@ def selftest_calls() -> bool:
         expect("Q5 crash during start -> next run resends the SAME request (no human) -> done",
                crashed and fake.calls["start"] == 2 and fake.calls["build"] == 1 and t2(run)["status"] == "done")
 
-        # Q6. still a DRAFT after start -> polling stops at once (known issue 3) -> task_failed
-        fake = FakeCallTools(rows, statuses=("draft",))
+        # Q6. still a DRAFT after start (known issue 3) -> task_failed, never 'done'
+        fake = FakeCallTools(rows, start_status="draft")
         run = started("2029-10", fake)
         cmd_run(customer, "2029-10")
-        expect("Q6 draft after start -> stops after ONE poll, task_failed decision (retry / skip / stop)",
-               fake.calls["status"] == 1 and t2(run)["waiting_for"] == "task_failed" and "DRAFT" in t2(run)["last_error"])
-
-        # Q7. calls still going after 10 minutes -> 'running'; the next run continues polling
-        fake = FakeCallTools(rows, statuses=("running",))
-        run = started("2029-11", fake)
-        cmd_run(customer, "2029-11")
-        first = fake.calls["status"]
-        expect(f"Q7 still running after {POLL_LIMIT_SECONDS // 60} min -> task stays 'running' "
-               f"({first} polls, {POLL_EVERY_SECONDS}s apart)",
-               t2(run)["status"] == "running" and first == POLL_LIMIT_SECONDS // POLL_EVERY_SECONDS + 1)
-        cmd_run(customer, "2029-11")
-        expect("Q7 the next run continues polling (not started again)", fake.calls["status"] > first
-               and fake.calls["start"] == 1)
-
-        # Q8. outside the calling window -> 'running' at once
-        fake = FakeCallTools(rows, statuses=("running",), in_window=False)
-        run = started("2029-12", fake)
-        cmd_run(customer, "2029-12")
-        expect("Q8 outside the calling window -> 'running' after one poll", fake.calls["status"] == 1
-               and t2(run)["status"] == "running")
+        expect("Q6 draft after start -> task_failed decision (retry / skip / stop), not done",
+               t2(run)["waiting_for"] == "task_failed" and "DRAFT" in t2(run)["last_error"])
 
         # Q9. --dry
         fake = FakeCallTools(rows)
@@ -212,6 +201,63 @@ def selftest_calls() -> bool:
                 os.environ.pop("QUICKHOWL_DND_HANDLED", None)
             else:
                 os.environ["QUICKHOWL_DND_HANDLED"] = saved_dnd
+
+        # Q15. CRM do-not-contact (A4): pick leaves blocked people out, the gate re-checks, unreadable -> wait
+        import supabase_store
+        from runner_kit import CrmWait, dnc_filter, dnc_gate
+        dnc = [{"scope": "email", "quickicp_person_id": None, "email": "P@X.test", "phone_e164": None},
+               {"scope": "phone", "quickicp_person_id": "912", "email": None, "phone_e164": "+91 98113 00501"}]
+        ctx_ = type("Ctx", (), {"run": {"customer": customer}})()
+        people = [{"id": 911, "email": "p@x.test", "phone_number": "+919811300501"}, {"id": 912}, {"id": 913}]
+        mail_ok, mail_out = dnc_filter(ctx_, "email", people, read=lambda c: dnc)
+        call_ok, call_out = dnc_filter(ctx_, "call", people, read=lambda c: dnc)
+        expect("Q15 DNC: an email block (any case) only stops email; a phone block stops calls by id and by number",
+               mail_out == [911] and call_out == [911, 912] and [p["id"] for p in call_ok] == [913])
+        expect("Q15 DNC gate: someone blocked since the pick -> STOPPED; unreadable list -> CrmWait",
+               raises(lambda: dnc_gate(ctx_, "whatsapp", [912], read=lambda c: dnc))
+               and isinstance(capture_error(lambda: dnc_gate(ctx_, "email", [], read=lambda c: (_ for _ in ()).throw(OSError()))), CrmWait))
+        saved_dnc = supabase_store.crm_dnc
+        try:
+            supabase_store.crm_dnc = lambda c: (_ for _ in ()).throw(OSError("CRM down"))
+            fake = FakeCallTools(rows)
+            run = setup("2030-03", fake)
+            cmd_run(customer, "2030-03")
+            expect("Q15 CRM down -> the task stays 'running' (waits), nothing stored, no decision",
+                   t2(run)["status"] == "running" and fake.calls["store"] == 0 and decision(run) is None)
+        finally:
+            supabase_store.crm_dnc = saved_dnc
+
+        # Q16. run locked by the campaign monitor: wait for it; still held -> the worker's 'look again' line, exit 0
+        import io as io_
+        import orch.run as orch_run
+        import run_for
+        from campaign_monitor import config as monitor_config
+        from state_store import release_run_lock, take_run_lock
+        fake = FakeCallTools(rows)
+        run = setup("2030-04", fake)
+        take_run_lock(run["id"], monitor_config.LOCK_HOLDER)
+        saved_wait = orch_run.MONITOR_WAIT_SECONDS
+        try:
+            orch_run.MONITOR_WAIT_SECONDS = 1
+            out = io_.StringIO()
+            with contextlib.redirect_stdout(out):
+                said = cmd_run_until_wait(customer, "2030-04")
+            text = out.getvalue()
+            freed = orch_run.take_lock_after_monitor(run["id"], "selftest-worker", sleep=lambda s: release_run_lock(
+                run["id"], monitor_config.LOCK_HOLDER))
+            release_run_lock(run["id"], "selftest-worker")
+        finally:
+            orch_run.MONITOR_WAIT_SECONDS = saved_wait
+            release_run_lock(run["id"], monitor_config.LOCK_HOLDER)
+        expect("Q16 monitor holds the run -> run --until-wait returns (no raise), the worker's TOOL_STILL_RUNNING "
+               "matches its STOPPED line (look again in a minute, no failed step), nothing ran, no task_failed; "
+               "once the monitor frees it the lock is taken",
+               said["steps"] == 0 and run_for.TOOL_STILL_RUNNING.search(run_for.last_stopped_line(text))
+               and fake.calls["store"] == 0 and decision(run, "task_failed") is None and freed is True)
+        expect("Q16 any other holder -> still the usual 'run is busy' STOPPED",
+               (take_run_lock(run["id"], "someone-else") or True)
+               and raises(lambda: orch_run.take_lock_after_monitor(run["id"], "selftest-worker", sleep=lambda s: None))
+               and release_run_lock(run["id"], "someone-else"))
 
         # Q14. ONE login per client: QUICKHOWL_USER_* when set, else the email tool's; never saved, never in an error
         names = ("QUICKHOWL_USER_EMAIL", "QUICKHOWL_USER_PASSWORD", "EMAIL_TOOL_USER_EMAIL", "EMAIL_TOOL_USER_PASSWORD")

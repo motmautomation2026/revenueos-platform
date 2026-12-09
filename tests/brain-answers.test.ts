@@ -88,3 +88,14 @@ test("email samples can be sent back with a note, as the Brain's feedback rounds
   const withRounds = answerOptions("email_approve", ["feedback", "no", "yes"]);
   assert.equal(withRounds.find((o) => o.answer === "feedback")?.label, "Ask for changes");
 });
+
+test("campaign health: keep first, stop asks for confirmation and says what it does per channel", () => {
+  const options = answerOptions("campaign_health", ["keep", "stop"]);
+  assert.deepEqual(options.map((o) => [o.answer, o.label, o.tone]), [
+    ["keep", "Keep it running", "primary"],
+    ["stop", "Stop", "danger"],
+  ]);
+  assert.match(options[1].confirm!, /email tool/);
+  assert.equal(answerProblem("campaign_health", "keep", ""), null);
+  assert.match(answerProblem("campaign_health", "yes", "")!, /Choose one of: keep, stop/);
+});

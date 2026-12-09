@@ -6,12 +6,13 @@ Mon 19 Oct 2026 = day 1, Tue 20 Oct = day 2 (the developers' report).
 
 import contextlib
 import datetime
+import json
 import io
 import os
 import tempfile
 from types import SimpleNamespace
 
-from campaign_monitor import check, cli, config, expect, find
+from campaign_monitor import check, cli, config, expect, find, results
 
 KEY = "selftest-monitor"
 
@@ -262,6 +263,7 @@ def selftest() -> bool:
             expect_("parse_window: '10:00-18:00 Mon-Fri' -> 10:00-18:00 on Mon..Fri; unreadable -> 09:00-19:00 Mon-Sat",
                     expect.parse_window("10:00-18:00 Mon-Fri") == (datetime.time(10), datetime.time(18), {0, 1, 2, 3, 4})
                     and expect.parse_window(None) == (datetime.time(9), datetime.time(19), {0, 1, 2, 3, 4, 5}))
+            results_selftest(expect_)
         finally:
             for k, v in saved.items():
                 if v is None:
@@ -271,3 +273,184 @@ def selftest() -> bool:
     ok = all(checks)
     print(f"CAMPAIGN MONITOR SELFTEST {'OK' if ok else 'FAILED'} ({sum(checks)} of {len(checks)})")
     return ok
+
+
+# ================= REAL RESULTS, LABELS, GUARDS, STOP (results.py) =================
+
+class ResultsWorld:
+    """One run, one email task with two campaigns (a relaunch), CRM counts per campaign, decisions, a fake LLM."""
+
+    def __init__(self):
+        self.tasks = [{"id": 21, "run_id": 1, "task_id": "T11", "result": {"achieved": 225, "tracking": True}}]
+        self.decisions, self.steps, self.stopped, self.prompts = [], [], [], []
+        self.crm = {}                       # crm_ref -> (counts, leads) or an Exception
+        self.status = {"status": "running", "pause_reason": None}
+        self.writes = SimpleNamespace(
+            get_decisions=lambda run_id: list(self.decisions), get_tasks=lambda run_id: self.tasks,
+            update_task=self.update_task, open_decision=self.open_decision, start_step=self.start_step,
+            finish_step=lambda step_id, status, response=None, output=None, error=None: None,
+            lock=self.lock, unlock=lambda run_id, holder: self.locks.remove(run_id))
+        self.locks, self.busy = [], False
+
+    def lock(self, run_id, holder):
+        if self.busy or run_id in self.locks:
+            return False
+        self.locks.append(run_id)
+        return True
+
+    def update_task(self, row, **fields):
+        task = next(t for t in self.tasks if t["id"] == row)
+        task.update(fields)
+        return task
+
+    def open_decision(self, run_id, kind, question, task_row_id=None):
+        self.decisions.append({"id": 700 + len(self.decisions), "run_id": run_id, "kind": kind, "status": "open",
+                               "question": question, "task_row_id": task_row_id})
+        return self.decisions[-1]
+
+    def start_step(self, task_row_id, step, key, tool, paid, request=None):
+        if any(s["idempotency_key"] == key for s in self.steps):
+            return {"id": 0}, False
+        self.steps.append({"id": len(self.steps) + 1, "idempotency_key": key})
+        return self.steps[-1], True
+
+    # the tools
+    def crm_results(self, campaign):
+        got = self.crm[campaign["crm_ref"]]
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    def label(self, prompt):
+        self.prompts.append(prompt)
+        return results.ReplyLabels(labels=[results.ReplyLabel(index=0, label="interested", objection="none"),
+                                           results.ReplyLabel(index=1, label="made_up", objection="budget_price")])
+
+    def stop(self, campaign):
+        self.stopped.append(campaign["reference"])
+        return {"paused": True}
+
+    def campaign(self, reference, crm_ref, kind="email", launched=utc(19, 10), test_mode=False):
+        return {"reference": reference, "crm_ref": crm_ref, "crm_channel": {"calls": "call"}.get(kind, kind),
+                "kind": kind, "launched_at": launched, "task": self.tasks[0],
+                "run": {"id": 1, "run_key": f"{KEY}-2026-10", "customer": KEY, "test_mode": test_mode}}
+
+
+def lead(cid, **flags):
+    return {"contact_id": cid, "quickicp_person_id": str(cid), "replied_at": flags.pop("at", None), **flags}
+
+
+def counts(**n):
+    return {k: n.get(k, 0) for k in results.COUNTS}
+
+
+def results_selftest(expect_) -> None:
+    w = ResultsWorld()
+    first = w.campaign("REF-A", "c-a")
+    second = w.campaign("REF-B", "c-b")
+    w.crm["c-a"] = (counts(sent=225, bounced=77, replied=2, opened=40),
+                    [lead(1, replied=True, reply_text="Yes, send details", at="2026-10-20T10:00:00+00:00"),
+                     lead(2, replied=True, reply_text="Maybe next quarter", at="2026-10-21T10:00:00+00:00"),
+                     lead(3, opted_out=True, replied=True, reply_text="remove me"), lead(4, bounced=True)])
+    w.crm["c-b"] = (counts(sent=10, replied=1, deals=1, interested=1),
+                    [lead(9, replied=True, interested=True, deal=True, reply_text="Let's talk", at="x")])
+    out_a = results.track(first, {"days": [], "finished": False}, w, w.writes, ist(21, 20))
+    task = w.tasks[0]["result"]
+    expect_("results: the CRM's numbers go on the task (results_by_campaign + results), tracking stays on; the task's "
+            "other fields are kept; a lead labelled 'interested' by the LLM counts as interested",
+            task["results_by_campaign"]["REF-A"]["sent"] == 225 and task["results"]["interested"] == 1
+            and task["tracking"] is True and task["achieved"] == 225 and out_a["results"]["bounced"] == 77)
+    expect_("labels: an opt-out is 'unsubscribe' by code (no LLM); 2 replies in ONE LLM call; an unknown label -> "
+            "not_now, its objection kept",
+            out_a["llm_calls"] == 1 and len(w.prompts) == 1 and "remove me" not in w.prompts[0]
+            and sorted(v["label"] for v in task["labels"].values()) == ["interested", "not_now", "unsubscribe"]
+            and any(v["objection"] == "budget_price" for v in task["labels"].values()))
+    health = [d for d in w.decisions if d["kind"] == config.HEALTH_KIND]
+    expect_("guard: 77 of 225 bounced (34% > 5%) -> ONE open campaign_health (keep | stop) with the numbers; "
+            "nothing is stopped by the guard itself",
+            len(health) == 1 and health[0]["question"]["guard"] == "bounce" and "77 of 225" in health[0]["question"]["text"]
+            and "stop = pause it in the email tool: Campaigns → " in health[0]["question"]["text"]
+            and "→ Review tab → Pause." in health[0]["question"]["text"]
+            and health[0]["task_row_id"] == 21 and w.stopped == [])
+
+    results.track(second, {"days": [], "finished": False}, w, w.writes, ist(21, 20))
+    task = w.tasks[0]["result"]
+    expect_("a relaunch adds up: two campaigns of one task -> results = their sum (sent 235, replied 3, deals 1)",
+            task["results"]["sent"] == 235 and task["results"]["replied"] == 3 and task["results"]["deals"] == 1
+            and {x["campaign"] for x in task["leads"]} == {"REF-A", "REF-B"})
+
+    again = results.track(first, {"days": [], "finished": False}, w, w.writes, ist(28, 20))
+    expect_("next check: replies already labelled are not sent to the LLM again (2 calls in all: one per campaign); no second decision while one is open "
+            "for the task (the 'no results' guard does not fire: there are replies)",
+            again["llm_calls"] == 0 and len(w.prompts) == 2
+            and len([d for d in w.decisions if d["kind"] == config.HEALTH_KIND]) == 1)
+
+    w.decisions[0].update(status="answered", answer="stop")
+    results.track(first, {"days": [], "finished": False}, w, w.writes, ist(28, 21))
+    results.track(first, {"days": [], "finished": False}, w, w.writes, ist(28, 22))
+    expect_("a person answered stop -> the campaign is stopped ONCE (ledger key guard_stop:<ref>), not on later checks",
+            w.stopped == ["REF-A"] and [s["idempotency_key"] for s in w.steps] == ["guard_stop:REF-A"])
+
+    w.crm["c-a"] = ConnectionError("CRM down")
+    before = dict(w.tasks[0]["result"])
+    down = results.track(first, {"days": [], "finished": False}, w, w.writes, ist(29, 20))
+    expect_("CRM down = wait: no numbers changed, not ended, the note says so",
+            down["results"] is None and down["ended"] is False and "waiting" in down["results_note"]
+            and w.tasks[0]["result"] == before)
+
+    test = results.track(w.campaign("REF-T", "c-t", test_mode=True), {"days": [], "finished": False}, w, w.writes,
+                         ist(29, 20))
+    expect_("a test run (the CRM never copies it): no numbers, no guard (zeros would raise 'no results')",
+            test["results"] is None and "test run" in test["results_note"]
+            and len([d for d in w.decisions if d["kind"] == config.HEALTH_KIND]) == 1)
+
+    n = counts(sent=30, answered=0)
+    wa = w.campaign("REF-W", "REF-W", kind="whatsapp")
+    calls = w.campaign("REF-C", "c-c", kind="calls")
+    expect_("guards by code: WhatsApp paused for failures/offline (not for daily_limit / hours); 30 calls none answered; "
+            "a calls campaign still 'draft'; no reply after 7 days; opt-outs over 2%",
+            [g for g, _ in results.guards(wa, counts(sent=5, replied=1), {"pause_reason": "failures"}, ist(20, 9))]
+            == ["whatsapp_paused"]
+            and results.guards(wa, counts(sent=5, replied=1), {"pause_reason": "daily_limit"}, ist(20, 9)) == []
+            and [g for g, _ in results.guards(calls, n, {"status": "running"}, ist(20, 9))] == ["calls_failing"]
+            and [g for g, _ in results.guards(calls, counts(), {"status": "draft"}, ist(20, 9))] == ["calls_failing"]
+            and [g for g, _ in results.guards(first, counts(sent=50), None, ist(27, 9))] == ["no_results"]
+            and results.guards(first, counts(sent=19), None, ist(27, 9)) == []
+            and [g for g, _ in results.guards(first, counts(sent=100, opted_out=3, replied=1), None, ist(20, 9))]
+            == ["opt_out"])
+
+    w.crm["c-a"] = (counts(sent=225, replied=2), [])
+    ended = results.track(first, {"days": [], "finished": False}, w, w.writes, ist(19, 10) + datetime.timedelta(days=31))
+    still = results.track(wa, {"days": [], "finished": False, "status": {"status": "running"}}, w, w.writes,
+                          ist(19, 10) + datetime.timedelta(days=31)) if w.crm.setdefault("REF-W", (counts(), [])) else None
+    expect_("ended: email after 30 days; WhatsApp only when the tool also says completed/cancelled; the task's "
+            "tracking stays on while any of its campaigns is tracked",
+            ended["ended"] is True and still["ended"] is False and w.tasks[0]["result"]["tracking"] is True)
+    starts = [{"step": "start", "idempotency_key": "MOTM-WA-1:start", "started_at": "t0", "finished_at": "t1"},
+              {"step": "launch", "idempotency_key": "MOTM-WA-1:launch", "started_at": "t0"}]
+    calls = find.calls_of([{"step": "store", "idempotency_key": "R:store", "request": {"reference": "R"},
+                            "response": {"campaign": {"id": "q-1"}}},
+                           {"step": "start", "idempotency_key": "R:start", "started_at": "t0", "response": {}}])
+    expect_("find: a WhatsApp task's started campaign is tracked under its reference (the CRM's campaign_ref); a calls "
+            "campaign carries the Quickhowl campaign id (from start, else store) as its CRM reference",
+            find.whatsapp_of(starts) == [{"reference": "MOTM-WA-1", "launched_at": "t1", "crm_channel": "whatsapp",
+                                          "crm_ref": "MOTM-WA-1"}]
+            and calls[0]["crm_ref"] == "q-1" and calls[0]["crm_channel"] == "call"
+            and find.KINDS[("WhatsApp Agent", "messages")] == "whatsapp")
+    w.busy, before = True, json.dumps(w.tasks[0]["result"], sort_keys=True, default=str)
+    busy = results.track(first, {"days": [], "finished": False}, w, w.writes, ist(19, 10))
+    w.busy = False
+    expect_("run lock: the worker holds the run -> nothing written, 'results saved on the next check'; every lock "
+            "taken was freed",
+            busy["results"] is None and "next check" in busy["results_note"] and not w.locks
+            and json.dumps(w.tasks[0]["result"], sort_keys=True, default=str) == before)
+    from types import SimpleNamespace
+    done_wo_results = {"id": 2, "step": "monitor", "idempotency_key": "monitor:MOTM-WA-1:1", "status": "done",
+                       "output": {"finished": True}}
+    old = SimpleNamespace(get_runs=lambda k: [{"id": 1, "run_key": f"{k}-2026-11"}],
+                          get_tasks=lambda r: [{"id": 5, "agent": "WhatsApp Agent", "output_type": "messages"}],
+                          get_steps=lambda t: [{**starts[0], "id": 1, "status": "done"}, done_wo_results])
+    expect_("go-live: a campaign the old monitor finished before results existed (no 'results' in its last check) "
+            "is checked once more (numbers + guards); one finished with results stays finished",
+            find.campaigns("k", None, old)[0]["tracked"] is True
+            and (done_wo_results["output"].update(results=None) or not find.campaigns("k", None, old)[0]["tracked"]))

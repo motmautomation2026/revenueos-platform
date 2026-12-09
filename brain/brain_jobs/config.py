@@ -8,7 +8,8 @@ TICK_BUDGET_SECONDS = 480        # stop starting new jobs after 8 minutes: a tic
 MAX_ATTEMPTS = 5                 # then the job is dead (+ one answered job_dead decision)
 BACKOFF_MINUTES = [1, 5, 30, 120]    # retry delays after attempt 1, 2, 3, 4+
 BUSY_RETRY_MINUTES = 2           # run_step while the run lock is held: try again, NOT counted as an attempt
-STALE_MINUTES = 15               # no tick for this long -> 'WORKER OFFLINE'
+TICK_EVERY_MINUTES = 15          # the host cron runs jobs_tick.py this often
+STALE_MINUTES = 35               # no tick for this long -> 'WORKER OFFLINE' (two missed cron ticks + slack)
 
 CAMPAIGN_EVERY_HOURS = 3         # campaign_check: at most this long between checks ...
 CAMPAIGN_AFTER_CLOSE = {"calls": "19:30", "email": "18:00"}   # ... and once after each day's window closed (IST)

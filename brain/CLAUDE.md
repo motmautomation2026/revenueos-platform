@@ -82,3 +82,24 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
 3. **Never:** copy whole files or folders over `brain/`, mirror, or `--delete`; apply a patch that
    touches their files or settings (see Scope): stop and ask. Any conflict: stop and report; it is
    never resolved by overwriting.
+
+## Phase A: the brain learns real results (decisions, 2026-12-09)
+
+- **Results come from the CRM**, read-only through migration 027 (`revenueos_crm`, applied 2026-12-09): views
+  `brain_results_campaign` / `brain_results_lead` / `brain_dnc` (service_role only). `supabase_store.crm_results` / `crm_dnc`.
+- **Outreach tasks are done at launch** (email, calls, WhatsApp; later tasks never wait), `result.tracking = true`
+  (false in test mode). Calls no longer poll; a draft after start = task_failed.
+- **campaign_monitor keeps the real numbers on the task** (`results_by_campaign`, `results`, reply `labels`, notable
+  `leads`; relaunches add up per campaign). It writes under the run lock, never waiting (busy = next check);
+  `run` / `run --until-wait` wait up to 30 s for the monitor, then say "a tool is still running" (run_for looks again).
+  A campaign the old monitor finished before results existed gets one more check (go-live backfill).
+- **Guards only ask, never stop**: one open `campaign_health` decision (keep | stop) per task at a time, once per
+  campaign and guard: bounce > 5%, opt-out > 2%, calls failing, WhatsApp `pause_reason`, no results after 7 days
+  (bounce, opt-out and no-results need 20 sent). `stop` acts once on the answer: Quickhowl pause, WhatsApp cancel;
+  email has no pause for the brain, the text says where (Campaigns → campaign → Review tab → Pause). No mailbox-hold
+  guard: the email tool does not expose it to integrations.
+- **Do-not-contact before every launch** (`runner_kit.dnc_filter` when picking, `dnc_gate` right before the send):
+  blocked people are left out; blocked since the pick = STOPPED; CRM unreadable = the task waits (`CrmWait`).
+- **Deals credited once**: the handover `call:<id>`, else the first positive channel (in 027).
+- **Cron** (host, every 15 min): `docker compose exec -T worker flock -n /tmp/jobs_tick.lock timeout 840 python
+  jobs_tick.py` = `brain_jobs tick --only campaign_check` per customer. Backfill preview: `tools/backfill_results.py` (dry run).

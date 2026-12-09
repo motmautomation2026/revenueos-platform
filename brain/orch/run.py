@@ -7,6 +7,7 @@ Moved unchanged from orchestrator.py (Stage C, 2026-10-15). Import it through or
 re-exports every name; this file never imports orchestrator.
 """
 
+import time
 from datetime import datetime, timezone
 
 from quickicp import ToolError
@@ -16,7 +17,7 @@ from state_store import (
     take_run_lock, update_run, update_task,
 )
 from auto_approve import auto_answer_for
-from runner_kit import RunnerContext, RunnerResult, run_understanding
+from runner_kit import CrmWait, RunnerContext, RunnerResult, run_understanding
 from runner_quickicp_accounts import RealAccountsTools, run_quickicp_accounts
 from runner_quickicp_contacts import RealContactsTools, run_quickicp_contacts
 from runner_email import RealEmailTools, run_email
@@ -239,6 +240,10 @@ def invoke_runner(run: dict, task: dict, holder: str | None, dry: bool = False) 
     ctx = RunnerContext(run=run, task=task, lock_holder=holder, dry=dry)
     try:
         return runner(ctx, make_tools(ctx))
+    except CrmWait as error:                 # CRM down = wait, not fail: the next 'run' tries again
+        if dry:
+            raise
+        return RunnerResult.running(str(error))
     except ToolError as error:
         if dry:
             raise
@@ -274,6 +279,25 @@ def apply_result(run: dict, task: dict, result: RunnerResult) -> str:
             f"python orchestrator.py answer {decision['id']} <retry | skip | stop> \"note\"")
 
 
+MONITOR_WAIT_SECONDS = 30        # the campaign monitor holds a run only for the seconds it takes to save results
+MONITOR_BUSY = "a tool is still running (the campaign monitor is saving results; run again later)"
+
+
+def take_lock_after_monitor(run_id: int, holder: str, sleep=time.sleep) -> bool:
+    """take_run_lock; held by the campaign monitor -> wait for it (up to MONITOR_WAIT_SECONDS), False if it still
+    holds it. Any other holder -> the usual 'run is busy' STOPPED."""
+    for waited in range(MONITOR_WAIT_SECONDS + 1):
+        try:
+            take_run_lock(run_id, holder)
+            return True
+        except ToolError as busy:
+            if "locked by campaign_monitor@" not in str(busy):
+                raise
+        if waited < MONITOR_WAIT_SECONDS:
+            sleep(1)
+    return False
+
+
 def cmd_run(customer: str, month: str) -> dict:
     """
     One step of the run, under the run lock: apply answers, finish half-done tasks, run at most ONE
@@ -285,7 +309,8 @@ def cmd_run(customer: str, month: str) -> dict:
         return {"run_status": run["status"], "applied": [], "resumed": [], "started": None, "not_wired": [],
                 "tool": None}
     holder = lock_holder()
-    take_run_lock(run["id"], holder)
+    if not take_lock_after_monitor(run["id"], holder):
+        take_run_lock(run["id"], holder)          # a person's one step: still busy -> the usual STOPPED (Try again)
     try:
         return run_step(run, holder)
     finally:
@@ -401,7 +426,10 @@ def cmd_run_until_wait(customer: str, month: str, max_steps: int = UNTIL_WAIT_MA
         print(f"Run {run['run_key']} is '{run['status']}', nothing to do.")
         return {"steps": 0, "stopped_because": f"run is {run['status']}"}
     holder = lock_holder()
-    take_run_lock(run["id"], holder)
+    if not take_lock_after_monitor(run["id"], holder):
+        # exit 0 + this line: the worker (run_for TOOL_STILL_RUNNING) looks again in a minute, no failed step
+        print(f"\nSTOPPED after 0 step(s): {MONITOR_BUSY}")
+        return {"steps": 0, "stopped_because": MONITOR_BUSY}
     try:
         for step in range(1, max_steps + 1):
             renew_run_lock(run["id"], holder)
