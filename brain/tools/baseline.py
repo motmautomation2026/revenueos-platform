@@ -246,7 +246,7 @@ def check_imports() -> bool:
                         "campaign_monitor": {"check_all", "campaigns"},
                         "orch": {"write", "mask", "check_month"}},                        # brain_log, common
                        {}, "run_cli, state_store runs + record_decision, the Supabase client, campaign_monitor and the log"),
-        "weekly": ({"quickicp": {"run_cli"}, "supabase_store": {"db"}},                 # FREE reads only
+        "weekly": ({"quickicp": {"run_cli", "ToolError"}, "supabase_store": {"db"}},    # FREE reads only
                    {}, "run_cli and the Supabase client (reads)"),
     }
     ours = {f[:-3] for f in os.listdir(ROOT) if f.endswith(".py")} | {"orch", "orch_tests", "tools", "archive"} | set(packages)

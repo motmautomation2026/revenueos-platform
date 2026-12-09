@@ -62,8 +62,9 @@ folder or `selftest-*` rows that are deleted at the end).
   `brain_jobs/README.md`.
 - **`weekly/`:** Phase B planning numbers (pure + FREE Supabase reads): `rates.py` (interested rates per channel from
   027 + reply labels, prior 300 x default), `caps.py` (every sending limit, weekly capacity, even spread, catch-up
-  <= +30%), the realism check. Nothing imports it; check-imports enforces this. `python -m weekly selftest | rates |
-  realism`. Batch per version (`split`) and the 90-day cooldown live in `runner_kit.contacts_split`.
+  <= +30%), `facts.py` (the sending facts, read-only), the realism check. Nothing imports it; check-imports enforces
+  this. `python -m weekly selftest | rates | realism`. Batch per version (`split`) and the 90-day cooldown live in
+  `runner_kit.contacts_split`.
 - **Theirs, read-only (platform developers):** `run_for.py` (project choice, per-customer folders,
   the worker), `platform_approval.py` (plan approval in the platform), `install_worker.ps1`. See Scope.
 
@@ -107,3 +108,26 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
 - **Deals credited once**: the handover `call:<id>`, else the first positive channel (in 027).
 - **Cron** (host, every 15 min): `docker compose exec -T worker flock -n /tmp/jobs_tick.lock timeout 840 python
   jobs_tick.py` = `brain_jobs tick --only campaign_check` per customer. Backfill preview: `tools/backfill_results.py` (dry run).
+
+## Phase B: weekly planning (decisions, 2026-12-09)
+
+- **Rates are for planning volume only**: interested = call outcome `interested` or a reply labelled `interested`
+  (never a deal); warm (callback, `not_now`) counted apart; rate = (interested + 300 x default) / (sent + 300),
+  defaults calls 0.5%, email 0.3%, WhatsApp 0.5%. No channel is ever stopped or suggested to stop: no results =
+  change approach (message -> audience -> timing -> offer -> shift volume); only temporary safety pauses.
+- **Warm-up ramp (the brain's own rule; neither tool has one)**: a mailbox or WhatsApp phone younger than 7 days
+  sends at most 10 a day, younger than 14 days 20, younger than 21 days 35, then its full policy (email 50 / 24 h,
+  WhatsApp 50 / 25 h). Age = mailbox `created_at` / phone linked date (`whatsapp_devices.created_at`).
+- **Limits** (`weekly/caps.py`, one place): email 50 / 24 h per mailbox, 60 s apart, in the window; a mailbox with an
+  ACTIVE safety hold, not CONNECTED / ENABLED, circuit OPEN, blocked, or in a restricted workspace sends 0. WhatsApp
+  50 / 25 h per phone, 30 / day per campaign; not connected = 0. Calls one at a time, 09:00-19:00 Mon-Sat:
+  window / (real average attempt + gap) from `voice.calls`, at most `CALLS_MAX_PER_DAY` (150). Lead budget caps
+  every channel (one batch gets every channel).
+- **Facts are read automatically, read-only** (`weekly/facts.py`): `brain_email_mailboxes` and `brain_call_pace`
+  (CRM migration 028, service_role SELECT only; the brain has no grant on `mailboxes`, `safety_holds`, `voice.calls`)
+  and `whatsapp_devices`. A source that cannot be read is never planned blind (realism stops); flags override it.
+- **90-day cooldown**: nobody reached on ANY channel in 90 days goes into a new campaign: 027 lead results + the
+  brain's own launches (non-test), matched by QuickICP id OR email (lowercase) OR phone (E.164, bare 10 digits =
+  +91). Other channels on the same batch of the same run are not blocked. Unreadable -> CrmWait.
+- **Batch per version**: an outreach task uses the contacts task it depends on (older plans: the latest done one);
+  work order `split` = [index, count] gives its share (every count-th id in id order); `variant` reaches the content.

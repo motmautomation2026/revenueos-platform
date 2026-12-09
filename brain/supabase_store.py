@@ -493,6 +493,21 @@ def crm_recent_contacts(customer: str, since: str) -> list[dict]:
               .eq("customer", customer).gte("first_at", since).execute().data) or []
 
 
+def people_contact_points(customer: str, ids: list[int]) -> dict[int, dict]:
+    """
+    {person id: {email, phone}} of THIS customer's QuickICP people (for the cooldown's email / phone match).
+    Any read error RAISES (the caller waits). Selftest customers: {} (offline).
+    """
+    if not customer or customer.startswith(SELFTEST_PREFIX) or not ids:
+        return {}
+    out = {}
+    for start in range(0, len(ids), 200):                         # keep each request URL short
+        rows = (db.table(PEOPLE_TABLE).select("id, email, phone_number").eq("customer", customer)
+                  .in_("id", ids[start:start + 200]).execute().data) or []
+        out.update({int(r["id"]): {"email": r.get("email"), "phone": r.get("phone_number")} for r in rows})
+    return out
+
+
 def crm_results(customer: str, channel: str, campaign_ref: str) -> tuple[dict | None, list[dict]]:
     """
     One campaign's real results from the CRM (views brain_results_campaign / brain_results_lead, migration 027):

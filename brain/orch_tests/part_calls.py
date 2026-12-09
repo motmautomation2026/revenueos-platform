@@ -272,6 +272,21 @@ def selftest_calls() -> bool:
         kept_, crm_skip_, cooled_ = contacts_split(ctx_for(run_a), read=lambda c, s: crm)
         expect("Q17 contacts_split: cooled people left out and returned; the rest kept",
                kept_ == [915] and crm_skip_ == [] and cooled_ == [911, 912, 913, 914])
+        from runner_kit import cooled_people, e164
+        expect("Q17 E.164: +91 kept, spaces dropped, bare 10 digits and 0-prefixed = +91, 0091 = +91, junk = ''",
+               [e164(x) for x in ("+91 98113 00501", "9811300501", "09811300501", "00919811300501", "12", None)]
+               == ["+919811300501"] * 4 + ["", ""])
+        crm_one = [{"run_key": "elsewhere-2030-01", "task_id": "T2", "quickicp_person_id": "911"}]
+        by_email = {911: {"email": "Same@Person.test", "phone": None}, 915: {"email": " same@person.TEST", "phone": None}}
+        by_phone = {911: {"email": None, "phone": "+91 98113 00501"}, 913: {"email": "other@x.test", "phone": "09811300501"}}
+        batch_ = [913, 915]
+        expect("Q17 cooldown matches the same email (any case) under a new QuickICP id",
+               cooled_people(ctx_for(run_a), batch_, read=lambda c, s: crm_one, points=lambda c, ids: by_email) == [915])
+        expect("Q17 cooldown matches the same phone in E.164 under a new QuickICP id",
+               cooled_people(ctx_for(run_a), batch_, read=lambda c, s: crm_one, points=lambda c, ids: by_phone) == [913])
+        expect("Q17 contact details unreadable -> CrmWait",
+               isinstance(capture_error(lambda: cooled_people(ctx_for(run_a), batch_, read=lambda c, s: crm_one,
+                                                              points=lambda c, ids: (_ for _ in ()).throw(OSError()))), CrmWait))
         expect("Q17 contacts_split: everyone cooled -> STOPPED (a new batch is needed)",
                raises(lambda: contacts_split(ctx_for(run_a), read=lambda c, s: [{"quickicp_person_id": r["id"]} for r in rows])))
         expect("Q17 the fixture task is untouched", t2(run_a)["status"] == task_a["status"])

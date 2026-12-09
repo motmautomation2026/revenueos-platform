@@ -243,13 +243,27 @@ def _when(value) -> datetime | None:
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
+def e164(phone, country: str = "91") -> str:
+    """A phone as E.164 ('+919811300501'); a bare 10-digit or 0-prefixed number is Indian (+91). Unusable -> ''."""
+    raw = str(phone or "").strip()
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if raw.startswith("00"):
+        raw, digits = "+", digits[2:]
+    if raw.startswith("+"):
+        return "+" + digits if 8 <= len(digits) <= 15 else ""
+    if len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if len(digits) == 10:
+        return "+" + country + digits
+    return "+" + digits if 11 <= len(digits) <= 15 else ""
+
+
 def recently_contacted(ctx, days: int = COOLDOWN_DAYS, read=None, now: datetime | None = None) -> set[int]:
     """
     QuickICP person ids this customer reached on ANY channel in the last `days`: the CRM's lead results (027) + the
     people of the brain's own launched outreach tasks (result.people_ids; test runs reached only our test numbers).
     Not counted: this task and the other outreach tasks of THIS run that use the SAME batch (one batch gets every
     channel). CRM unreadable -> CrmWait (fail-closed, like do-not-contact).
-    shortcut: matches by QuickICP person id only (no email/phone match); upgrade if one human gets several ids.
     """
     from state_store import get_runs, get_tasks
     if read is None:
@@ -281,7 +295,34 @@ def recently_contacted(ctx, days: int = COOLDOWN_DAYS, read=None, now: datetime 
     return ids
 
 
-def contacts_split(ctx: RunnerContext, read=None) -> tuple[list[int], list[int], list[int]]:
+def cooled_people(ctx, batch: list[int], read=None, points=None, now: datetime | None = None) -> list[int]:
+    """
+    The batch's people the 90-day cooldown leaves out: the same QuickICP id as someone reached lately, OR the same
+    email (lowercase) OR the same phone (E.164), so one human found again under a new id is still left out.
+    Emails / phones come from the people table (supabase_store.people_contact_points). Unreadable -> CrmWait.
+    """
+    if points is None:
+        from supabase_store import people_contact_points as points
+    reached = recently_contacted(ctx, read=read, now=now)
+    if not reached:
+        return []
+    try:
+        known = points(ctx.run["customer"], sorted(reached | set(batch)))
+    except Exception as error:                                   # noqa: BLE001 -- any read problem = wait
+        raise CrmWait(f"waiting: contact details cannot be read now ({type(error).__name__}); "
+                      "nothing is launched until they can (90-day cooldown).") from error
+    emails = {((known.get(p) or {}).get("email") or "").strip().lower() for p in reached} - {""}
+    phones = {e164((known.get(p) or {}).get("phone")) for p in reached} - {""}
+    out = []
+    for pid in batch:
+        mine = known.get(pid) or {}
+        if (pid in reached or (mine.get("email") or "").strip().lower() in emails
+                or e164(mine.get("phone")) in phones):
+            out.append(pid)
+    return out
+
+
+def contacts_split(ctx: RunnerContext, read=None, points=None) -> tuple[list[int], list[int], list[int]]:
     """
     This task's person ids split into (to contact, left out because the CRM is already working them, left out by
     the 90-day cooldown). Every outreach runner selects its people through this, so the brain never re-contacts
@@ -289,9 +330,8 @@ def contacts_split(ctx: RunnerContext, read=None) -> tuple[list[int], list[int],
     problem skips nobody); the cooldown is fail-closed (CrmWait). The runner records the skipped ids.
     """
     batch = contacts_people_ids(ctx)
-    cooled = recently_contacted(ctx, read=read)
-    people_ids = [pid for pid in batch if pid not in cooled]
-    cooled_out = [pid for pid in batch if pid in cooled]
+    cooled_out = cooled_people(ctx, batch, read=read, points=points)
+    people_ids = [pid for pid in batch if pid not in cooled_out]
     if batch and not people_ids:
         raise ToolError(f"STOPPED: all {len(batch)} of {ctx.task['task_id']}'s contacts were reached on some channel "
                         f"in the last {COOLDOWN_DAYS} days; nothing to send. A new batch of contacts is needed.")

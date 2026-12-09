@@ -57,12 +57,51 @@ def selftest() -> bool:
     expect("whatsapp: 3 phones are held to 30/day per campaign (2 versions = 60)",
            caps.whatsapp_per_day([{"age_days": 99}] * 3) == 60)
     expect("whatsapp warm-up: a 4-day-old phone 10/day", caps.whatsapp_per_day([{"age_days": 4}]) == 10)
-    expect("calls: 10 h window, one at a time, 30 s call + 30 s prep = 600/day", caps.calls_per_day() == 600)
+    expect("calls: one at a time in 10 h; measured 156 s attempt + 86 s gap = 148/day",
+           caps.calls_per_day(156, 86) == 148)
+    expect("calls: a fast pace is held to the config max (150/day; another max when set)",
+           caps.calls_per_day(30, 30) == 150 and caps.calls_per_day(30, 30, max_per_day=90) == 90)
+    expect("calls: no measured calls -> defaults 150 s + 30 s = 200, capped at 150", caps.calls_per_day() == 150)
+    expect("calls: measured facts are used, Mon-Sat = 6 days a week",
+           caps.weekly_capacity({"calls": {"call_attempt_seconds": 156, "call_gap_seconds": 86}})["call"] == 148 * 6)
     week = caps.weekly_capacity({"mailboxes": [{"age_days": 30}], "phones": [{"age_days": 30}], "leads_per_week": 200})
     expect("weekly = daily x 5 working days, capped by the lead budget",
            week == {"email": 200, "whatsapp": 200, "call": 200})
     expect("no mailbox / phone = 0 for that channel",
-           caps.weekly_capacity({}) == {"email": 0, "whatsapp": 0, "call": 3000})
+           caps.weekly_capacity({}) == {"email": 0, "whatsapp": 0, "call": 900})
+
+    # facts: read-only rows -> caps inputs (a hold or a pause = 0 for that mailbox / phone)
+    from datetime import datetime, timezone
+    from weekly import facts
+    now = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+    ok = {"mailbox_id": "m1", "workspace_status": "ACTIVE", "sending_restriction_reason": None,
+          "connection_state": "CONNECTED", "policy_state": "ENABLED", "circuit_state": "CLOSED", "blocked_until": None,
+          "created_at": "2026-11-25T09:15:49+00:00", "safety_hold": False}
+    rows = [ok, {**ok, "safety_hold": True}, {**ok, "circuit_state": "OPEN"}, {**ok, "connection_state": "DISCONNECTED"},
+            {**ok, "blocked_until": "2026-12-10T00:00:00+00:00"}, {**ok, "blocked_until": "2026-12-01T00:00:00+00:00"},
+            {**ok, "workspace_status": "RESTRICTED"}, {**ok, "mailbox_id": None}]
+    got = facts.mailbox_facts(rows, now)
+    expect("mailboxes: ACTIVE safety hold, circuit OPEN, disconnected, blocked now, workspace restricted = hold; "
+           "a past block is fine; a workspace without mailbox adds none",
+           [m["hold"] for m in got] == [False, True, True, True, True, False, True] and got[1]["why"] == "safety hold ACTIVE")
+    expect("mailbox age from created_at (14 days -> warm-up 35/day)",
+           got[0]["age_days"] == 14 and caps.email_per_day(got) == 35 + 35)
+    phones = facts.phone_facts([{"status": "connected", "created_at": "2026-12-05T08:08:11+00:00"},
+                                {"status": "disconnected", "created_at": "2026-01-01T00:00:00+00:00"}], now)
+    expect("phones: linked 4 days ago -> 10/day; not connected = paused",
+           phones[0] == {"age_days": 4, "paused": False, "why": None} and phones[1]["paused"]
+           and caps.whatsapp_per_day(phones) == 10)
+    expect("call pace: measured attempt + gap; none measured -> {} (defaults)",
+           facts.call_facts([{"attempts": 322, "avg_attempt_seconds": 156, "avg_gap_seconds": 86}])
+           == {"call_attempt_seconds": 156, "call_attempts": 322, "call_gap_seconds": 86} and facts.call_facts([]) == {})
+
+    class Broken:
+        def table(self, name):
+            raise OSError("view missing")
+    read, problems = facts.read_facts("x", now, db=Broken())
+    expect("unreadable sources -> None + named (the CLI refuses to plan them blind)",
+           read == {"mailboxes": None, "phones": None, "calls": None} and len(problems) == 3
+           and "028" in problems[0])
 
     # spread: even, catch-up at most +30%, never above the daily cap
     expect("spread 52 over 5 days = 11,11,10,10,10", caps.spread(52, 50) == [11, 11, 10, 10, 10])
