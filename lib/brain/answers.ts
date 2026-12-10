@@ -26,6 +26,9 @@ export const ALLOWED_ANSWERS: Record<string, readonly string[]> = {
   // A running campaign tripped a guard (bounces, opt-outs, failing calls, WhatsApp paused, no results):
   // keep = let it run; stop = the Brain stops it once (email: pause it in the email tool).
   campaign_health: ["keep", "stop"],
+  // A paid contacts buy would pass the month's lead budget: trim = buy only what the budget has left,
+  // allow = buy them all (over budget), stop = stop the task.
+  budget_over: ["trim", "allow", "stop"],
 };
 
 const NOTE_REQUIRED = new Set(["human_task", "human_gate_task", "review_action_1", "review_action_2", "review_action_3"]);
@@ -76,6 +79,12 @@ const OPTIONS: Record<string, Omit<AnswerOption, "answer">> = {
   approved: { label: "Approved", tone: "neutral" },
   raised: { label: "Acknowledge", tone: "neutral" },
   keep: { label: "Keep it running", tone: "primary" },
+  trim: { label: "Buy only what the budget allows", tone: "primary" },
+  allow: {
+    label: "Buy them all",
+    tone: "neutral",
+    confirm: "The Brain will buy more people than this month's lead budget. This uses more paid credits.",
+  },
 };
 
 // Answers whose effect differs for one kind of decision.
@@ -116,6 +125,9 @@ export function decisionIntro(kind: string): string {
   if (kind === "campaign_health") {
     return "A running campaign crossed a safety limit. It keeps running until you choose.";
   }
+  if (kind === "budget_over") {
+    return "Buying these contacts would go over this month's lead budget. Nothing is bought until you choose.";
+  }
   return "";
 }
 
@@ -135,6 +147,10 @@ export function answerHelp(kind: string, answer: string): string {
         : "Stop this task. Tasks that depend on it will not start.";
     case "keep":
       return "Let the campaign run. The Brain will not ask again about this limit.";
+    case "trim":
+      return "Buy only as many people as the lead budget has left.";
+    case "allow":
+      return "Buy the full number, over the lead budget.";
     case "retry":
       return "Run the task again.";
     case "rerun":

@@ -397,6 +397,33 @@ def selftest_contacts() -> bool:
                and result.output["would_emails"] == 6 and result.output["would_phones"] == 6
                and fake.calls["search"] == 0 and rows(run, "titles") == [] and t2(run)["status"] == "pending")
 
+        # K6b. the month's lead budget: a buy that would pass it waits for budget_over; trim buys only what is left
+        from state_store import update_run
+        fake = FakeContactsTools(companies(5))
+        run = new_run("2028-07", "10 contacts", fake, [11, 12, 13, 14, 15])
+        update_run(run["id"], plan={**(run.get("plan") or {}), "targets": {"lead_budget": 4, "target_interested": 1}})
+        cmd_run(customer, "2028-07")
+        over = kinds(run, "budget_over")
+        expect("K6b 10 people on a lead budget of 4: ONE open budget_over (trim | allow | stop), nothing bought",
+               len(over) == 1 and over[0]["status"] == "open" and fake.calls["search"] == 0
+               and over[0]["question"]["allowed_answers"] == ["allow", "stop", "trim"]
+               and over[0]["question"]["left"] == 4 and over[0]["question"]["total"] == 10)
+        cmd_run(customer, "2028-07")
+        expect("K6b run again without an answer: still one decision, nothing bought",
+               len(kinds(run, "budget_over")) == 1 and fake.calls["search"] == 0)
+        cmd_answer(customer, over[0]["id"], "trim", "stay inside the budget")
+        cmd_run(customer, "2028-07")
+        asked = fake.payloads[0]["count_per_company"] * len(fake.payloads[0]["domains"]) if fake.payloads else 0
+        expect("K6b trim -> bought for the 4 left only (fewer than 10 asked), task done",
+               fake.calls["search"] >= 1 and 4 <= asked < 10 and t2(run)["status"] == "done")
+        fake = FakeContactsTools(companies(5))
+        run = new_run("2028-08", "10 contacts", fake, [11, 12, 13, 14, 15])
+        update_run(run["id"], plan={**(run.get("plan") or {}), "targets": {"lead_budget": 4, "target_interested": 1}})
+        cmd_run(customer, "2028-08")
+        cmd_answer(customer, kinds(run, "budget_over")[0]["id"], "stop", "no more this month")
+        cmd_run(customer, "2028-08")
+        expect("K6c stop -> task stopped, nothing bought", t2(run)["status"] == "stopped" and fake.calls["search"] == 0)
+
         # K7. save_people fills an EMPTY email / phone, never overwrites (real QuickICP tables, selftest customer)
         save_companies([{"COMPANY": "Fill Test", "WEBSITE": "filltest.test"}], customer)
         lookups = __import__("supabase_store").company_lookups(customer)

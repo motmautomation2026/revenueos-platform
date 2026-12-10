@@ -28,6 +28,15 @@ def r7_reads(test_mode=True, calls_task=True):
              task(2857, "T10", "Human Tele Calling", "qualified_leads", 12, None),
              task(2860, "T13", "CAM", "review", 4, None),
              task(2861, "T1", "CAM", "coordination", None, None)]
+    def outreach(row, task_id, variant, sent, replied, interested, people, keen):
+        labels = {f"k{i}": {"label": "interested" if i < interested else "not_now", "objection": "budget_price"}
+                  for i in range(replied)}
+        return {**task(row, task_id, "Email Agent", "emails", None, None, {
+            "results": {"sent": sent, "replied": replied, "interested": interested}, "labels": labels,
+            "people_ids": people, "leads": [{"person_id": p, "interested": True} for p in keen]}),
+            "work_order": {"variant": variant}}
+    tasks += [outreach(2870, "W1-EMAIL-A", "A", 40, 3, 1, [1, 2, 3], [1]),
+              outreach(2871, "W1-EMAIL-B", "B", 40, 1, 0, [4, 5], [])]
     if not calls_task:
         tasks = [t for t in tasks if t["task_id"] != "T8"]
     decisions = [{"id": 3546, "kind": "human_gate_task", "status": "answered", "task_row_id": 2849, "answer": "done",
@@ -41,10 +50,10 @@ def r7_reads(test_mode=True, calls_task=True):
                  {"id": 3562, "kind": "review_action_2", "status": "answered", "answer": "reject",
                   "reason": "Only 1 test call", "question": {"action": "adjust the call script"}},
                  {"id": 3570, "kind": "human_task", "status": "open", "task_row_id": 2860, "answer": None, "question": {}}]
-    poll = {"step": "poll", "status": "done", "output": json.dumps({"calls": {"a": {"call_id": "call-r7"}}})}
     return SimpleNamespace(get_runs=lambda key: [{"id": 1, "run_key": f"{key}-2026-10", "test_mode": test_mode}],
                            get_tasks=lambda run_id: tasks, get_decisions=lambda run_id: decisions,
-                           get_steps=lambda row: [{"step": "launch", "status": "done", "output": {}}, poll] if row == 2855 else [])
+                           get_steps=lambda row: [],
+                           industry_of=lambda ids: {p: ("pharma" if p <= 3 else "logistics") for p in ids})
 
 
 def fake_lessons(*items, sent=None):
@@ -76,11 +85,6 @@ def selftest() -> bool:
             os.chdir(folder)
             os.environ.pop("PLAN_APPROVER", None)
             os.makedirs("data")
-            with open(os.path.join("data", "leads_inbox.json"), "w", encoding="utf-8") as file:
-                json.dump({"leads": [{"source": "call", "source_ref": "call-r7", "check": {"verdict": "needs_human"}},
-                                     {"source": "call", "source_ref": "call-other-run", "check": {"verdict": "verified"}},
-                                     {"source": "telecalling", "source_ref": "de6b", "check": {"verdict": "verified"}},
-                                     {"source": "call", "source_ref": "call-r7-2", "check": None}]}, file)
 
             run, facts = facts_module.collect(KEY, "2026-10", r7_reads())
             text = {f["source"]: f["text"] for f in facts if f["kind"] in ("target", "task")}
@@ -95,15 +99,33 @@ def selftest() -> bool:
                    and text["brain_plan_tasks 2860"] == "T13 CAM review: status done"
                    and "brain_plan_tasks 2861" not in text
                    and not any("none" in f["text"] or "target" in f["text"] for f in facts if f["kind"] == "task"))
-            leads = [f["text"] for f in facts if f["kind"] == "leads"]
-            expect("lead_qual facts: only leads from THIS run's calls (call ids in its calls task's ledger); another "
-                   "run's call and a tele-calling lead are left out",
-                   leads == ["lead checks: needs_human 1"])
-            _, no_calls = facts_module.collect(KEY, "2026-10", r7_reads(calls_task=False))
-            expect("a run with no calls task -> no lead facts at all (the inbox is not this run's)",
-                   not any(f["kind"] == "leads" for f in no_calls))
+            expect("TEST run: no results / worked / industry / labels facts (test sends reach our own inboxes)",
+                   not any(f["kind"] in ("results", "worked", "industry", "labels", "leads") for f in facts))
             _, real = facts_module.collect(KEY, "2026-10", r7_reads(test_mode=False))
             real_text = {f["source"]: f["text"] for f in real}
+            by_kind = {}
+            for f in real:
+                by_kind.setdefault(f["kind"], []).append(f["text"])
+            expect("REAL run: results per channel from task.result (campaign_monitor numbers + warm from labels)",
+                   by_kind.get("results") == ["email: sent 80, replied 4, answered 0, interested 1, warm 3, rate 1.25%"])
+            expect("REAL run: what worked = version A (fewer than 5 interested together -> by replies 3 vs 1)",
+                   by_kind.get("worked") == ["email versions: A sent 40, replied 3, answered 0, interested 1; B sent 40, "
+                                             "replied 1, answered 0, interested 0 -> version A worked (by replied)"])
+            expect("REAL run: per prospect industry: sent + interested by person id",
+                   by_kind.get("industry") == ["industry logistics: email sent 2, interested 0",
+                                               "industry pharma: email sent 3, interested 1"])
+            expect("REAL run: label + objection counts from task.result labels",
+                   by_kind.get("labels") == ["reply / call labels: interested 1, not_now 3; objections: budget_price 4"])
+            from brain_memory import rates
+            tie = rates.winner("call", {"A": {"interested": 1, "answered": 4}, "B": {"interested": 2, "answered": 4}})
+            many = rates.winner("call", {"A": {"interested": 2, "answered": 9}, "B": {"interested": 3, "answered": 1}})
+            expect("winner rule: >= 5 interested together -> by interested (B); fewer -> answered calls; a tie -> none",
+                   many == ("B", "by interested") and tie == (None, "tie on answered"))
+            expect("industry_rates sums customers' REAL runs only (a test run adds nothing)",
+                   rates.industry_rates(["a", "b"], SimpleNamespace(
+                       get_runs=lambda k: [{"id": k, "test_mode": k == "b"}],
+                       get_tasks=lambda rid: r7_reads(test_mode=False).get_tasks(1)),
+                       r7_reads().industry_of)["pharma"] == {"email": {"sent": 3, "interested": 1, "rate": 0.3333}})
             expect("REAL run: volume facts keep target vs achieved; human tasks still status + note only",
                    real_text["brain_plan_tasks 2851"] == "T4 QuickICP accounts: target 200, achieved 181 (90%), status done"
                    and real_text["brain_plan_tasks 2849"] == text["brain_plan_tasks 2849"])

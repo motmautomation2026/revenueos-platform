@@ -187,8 +187,30 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   always accounts -> contacts -> outreach, whatever the plan's order). A replaced task with no W task this week passes
   on its own prerequisites. The list approval = a CAM / human task that an accounts or contacts task feeds into and
   that outreach waits for; it is re-pointed to W1-CON. W2+: last week's prerequisites (approved content / training reused,
-  not asked again) + `W{n}-LIST`, a copy of the plan's list approval, only if the plan has one.
+  not asked again); the plan's list approval is W1 only (decision 2026-12-10: no weekly human list check, no `W{n}-LIST`).
 - **Objectives match the weekly numbers** (`targets.objectives_with`, code not LLM): lead counts -> the target,
   contacts counts -> the lead budget, plus one "Weekly mode:" line; again at load with the approved numbers.
 - **campaign_monitor tracks campaigns after their run is done**: it finds campaigns in the ledger of every run (any
   status), and the cron ticks every customer with any run.
+
+## Phase B round 3a (decisions, 2026-12-10)
+
+- **Automatic list clean before every outreach launch** (`list_clean.py` via `runner_kit.list_clean`, before the
+  do-not-contact filter; no human, no LLM): duplicates (id / email / phone) and people with no email AND no phone are
+  dropped; a job title sharing no key word with the contacts task's target titles (its `titles` step) is dropped (no
+  titles or a title with no key word = kept). Email only (the person stays for calls / WhatsApp): role inbox (info@,
+  sales@ ...), email domain not the company website's (subdomains match), no MX (DNS over HTTPS to Cloudflare; a
+  failed lookup blocks nobody). Counts per reason on the task: `result.list_clean`.
+- **Lead budget enforced before any paid contacts buy** (`runner_kit.budget_over`, contacts runner step 4): other
+  contacts tasks counted as the planner counts them + this task's target > the run's `targets.lead_budget` -> an open
+  `budget_over` (trim = buy only what is left | allow | stop) before anything is bought. A buy already started before
+  this check existed goes on as planned. Runs without `targets` (not weekly) are never checked.
+- **Approval reuse, email only** (`runner_email.reusable_approval`): a ready sample batch with no failed checks whose
+  `config_digest` a person (or the brain) already approved with 'yes' in a run of this customer with the SAME test
+  mode, and no task of that digest ever got a `campaign_health` decision -> the brain records the `email_approve`
+  'yes' itself (decided_by `brain`, reason names the earlier decision). STANDARD campaigns (no digest) always ask.
+- **brain_memory reads results from `task.result`** (campaign_monitor's numbers), not call `poll` steps (calls no
+  longer poll): per channel results + warm, versions A/B and the one that worked (the weekly winner rule), per prospect
+  company industry, reply / call labels + objections; real runs only. `python -m brain_memory rates [--all]`
+  (read-only; `--all` = per industry over every customer). The `data/leads_inbox.json` lead fact is gone (it matched
+  call ids from poll steps).

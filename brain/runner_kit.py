@@ -43,6 +43,7 @@ DEBUGGING
     See every call: Supabase table brain_tool_calls, filtered on idempotency_key like '<run_key>:T3:%'.
 """
 
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable
@@ -349,6 +350,46 @@ def contacts_split(ctx: RunnerContext, read=None, points=None) -> tuple[list[int
         brain_log.write("INFO", f"crm feedback: {ctx.task['task_id']} left out {len(skipped)} of "
                                 f"{len(people_ids)} contact(s) already being worked in the CRM.")
     return kept, skipped, cooled_out
+
+
+def budget_over(ctx, target: int) -> dict | None:
+    """
+    Would this contacts task (target people) take the run past the month's lead budget (plan 'targets', weekly mode)?
+    The other contacts tasks count as the planner counts them: done / stopped = the people they got, the rest = their
+    target (reserved). None = no budget on this run, or within it; else {'budget', 'others', 'total', 'left'}.
+    """
+    from state_store import get_tasks
+    budget = ((ctx.run.get("plan") or {}).get("targets") or {}).get("lead_budget")
+    if not budget:
+        return None
+    others = sum((t.get("achieved_number") or 0) if t["status"] in ("done", "stopped") else (t.get("target_number") or 0)
+                 for t in get_tasks(ctx.run["id"]) if t["output_type"] == "contacts" and t["id"] != ctx.task["id"])
+    total = others + target
+    return {"budget": budget, "others": others, "total": total, "left": max(0, budget - others)} if total > budget else None
+
+
+def target_titles(ctx) -> list[str]:
+    """The job titles the batch's contacts task searched for (its 'titles' step), [] if none were recorded."""
+    from state_store import get_tasks
+    source = contacts_source(ctx.task, get_tasks(ctx.run["id"]))
+    rows = [s for s in get_steps(source["id"]) if s["step"] == "titles" and s["status"] == "done"] if source else []
+    titles = rows[-1]["output"] if rows else []
+    titles = json.loads(titles) if isinstance(titles, str) else titles
+    return [str(t) for t in titles or []]
+
+
+def list_clean(ctx, channel: str, people: list[dict], mx=None) -> tuple[list[dict], dict]:
+    """The automatic list clean (list_clean.py) before the do-not-contact filter: (kept, counts per reason)."""
+    import list_clean as lc
+    kept, counts = lc.clean(people, channel, target_titles(ctx), mx or MX_LOOKUP)
+    if counts["dropped"]:
+        from orch import brain_log
+        brain_log.write("INFO", f"list clean: {ctx.task['task_id']} ({channel}) kept {counts['kept']} of "
+                                f"{counts['checked']}: " + ", ".join(f"{k} {v}" for k, v in counts["dropped"].items()))
+    return kept, counts
+
+
+MX_LOOKUP = None    # None = list_clean.mx_lookup (DNS over HTTPS); a selftest sets a fake
 
 
 class CrmWait(ToolError):

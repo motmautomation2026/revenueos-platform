@@ -4,20 +4,22 @@ brain_memory/facts.py  -  CODE collects the facts of one run (Supabase, read-onl
 Each fact: {id 'F1'.., kind, text, numbers (every number in the text), source}. Kinds:
     target        a task's target vs achieved          brain_plan_tasks (TEST run: no numbers, labelled a test cap)
     task          a task with no achieved number (human / gate task): its status + the person's note, never "unmet"
-    calls         call outcome counts                   the calls task's result (outcome_counts)
+    calls         call outcome counts (older runs)      the calls task's result (outcome_counts)
     objections    objection label counts                the run's latest run_review decision (numbers.objections)
     data_quality  data-quality signals + flags          the same run_review (numbers.data_quality)
     review        a suggested action, accepted / rejected + the note    review_action_1..3 decisions
-    leads         lead_qual verdict counts of the leads from THIS run's calls (call ids in its calls tasks' ledger)
-                                                         data/leads_inbox.json, if it exists (read as JSON only)
+    results       per channel: sent, replied, answered, interested, warm, rate     the outreach tasks' result
+                  (campaign_monitor's numbers from the CRM, brain_memory/rates.py); REAL runs only
+    worked        per channel, versions A vs B and the one that worked (the weekly winner rule)
+    industry      per prospect company industry: sent + interested per channel (QuickICP industry, read-only)
+    labels        reply / call label and objection counts                          the outreach tasks' result
 """
 
-import json
-import os
 import re
 
+from brain_memory import rates
+
 NUMBER = re.compile(r"(?<![A-Za-z0-9_\-])\d[\d,]*(?:\.\d+)?")
-INBOX = os.path.join("data", "leads_inbox.json")
 TEST_CAP = "test run: the volume is a test cap, not a result"
 HUMAN_KINDS = ("human_task", "human_gate_task")
 
@@ -27,8 +29,8 @@ def numbers_in(text: str) -> list[float]:
     return [float(n.replace(",", "")) for n in NUMBER.findall(text or "")]
 
 
-def collect(key: str, month: str, reads=None, inbox_path: str = INBOX) -> tuple[dict, list[dict]]:
-    """(the run, its facts)."""
+def collect(key: str, month: str, reads=None) -> tuple[dict, list[dict]]:
+    """(the run, its facts). reads.industry_of (optional): person ids -> industry; else QuickICP, read-only."""
     if reads is None:
         from types import SimpleNamespace
         from state_store import get_decisions, get_runs, get_steps, get_tasks          # reads only
@@ -47,8 +49,9 @@ def collect(key: str, month: str, reads=None, inbox_path: str = INBOX) -> tuple[
     decisions = reads.get_decisions(run["id"])
     notes = {d.get("task_row_id"): d for d in decisions                    # the latest answer per task wins
              if d.get("kind") in HUMAN_KINDS and d.get("status") == "answered"}
-    call_ids = set()
-    for task in reads.get_tasks(run["id"]):
+    tasks = reads.get_tasks(run["id"])
+    labels, label_objections = {}, {}
+    for task in tasks:
         name = f"{task['task_id']} {task['agent']} {task['output_type']}"
         achieved, note = task.get("achieved_number"), notes.get(task["id"])
         if achieved is None and (task.get("target_number") is not None or note):
@@ -64,11 +67,11 @@ def collect(key: str, month: str, reads=None, inbox_path: str = INBOX) -> tuple[
         if counts:
             add("calls", f"{task['task_id']} call outcomes: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items(), key=str)),
                 f"brain_plan_tasks {task['id']}")
-        if (task.get("agent"), task.get("output_type")) == ("Quickhowl", "calls"):
-            polls = [s for s in reads.get_steps(task["id"]) if s["step"] == "poll" and s["status"] == "done"]
-            output = polls[-1]["output"] if polls else {}
-            output = json.loads(output) if isinstance(output, str) else output or {}
-            call_ids |= {c.get("call_id") for c in (output.get("calls") or {}).values()} - {None}
+        for value in ((task.get("result") or {}).get("labels") or {}).values():   # campaign_monitor's labels
+            if isinstance(value, dict) and value.get("label"):
+                labels[value["label"]] = labels.get(value["label"], 0) + 1
+            if isinstance(value, dict) and value.get("objection") not in (None, "none"):
+                label_objections[value["objection"]] = label_objections.get(value["objection"], 0) + 1
 
     reviews = [d for d in decisions if d.get("kind") == "run_review"]
     if reviews:
@@ -90,18 +93,14 @@ def collect(key: str, month: str, reads=None, inbox_path: str = INBOX) -> tuple[
             add("review", f"suggested action '{q.get('action')}' was {d.get('answer')}ed by a person"
                           + (f": {d.get('reason')}" if d.get("reason") else ""), f"brain_decisions {d['id']}")
 
-    if call_ids and os.path.exists(inbox_path):
-        with open(inbox_path, encoding="utf-8") as file:
-            leads = json.load(file).get("leads") or []
-        checked = [lead["check"] for lead in leads if lead.get("check")             # only leads from THIS run's calls
-                   and lead.get("source") == "call" and lead.get("source_ref") in call_ids]
-        if checked:
-            verdicts, humans = {}, {}
-            for c in checked:
-                verdicts[c["verdict"]] = verdicts.get(c["verdict"], 0) + 1
-                if c.get("human_verdict"):
-                    humans[c["human_verdict"]] = humans.get(c["human_verdict"], 0) + 1
-            add("leads", "lead checks: " + ", ".join(f"{k} {v}" for k, v in sorted(verdicts.items()))
-                + (("; a person decided: " + ", ".join(f"{k} {v}" for k, v in sorted(humans.items()))) if humans else ""),
-                inbox_path)
+    if labels and not test:
+        add("labels", "reply / call labels: " + ", ".join(f"{k} {v}" for k, v in sorted(labels.items()))
+            + (("; objections: " + ", ".join(f"{k} {v}" for k, v in sorted(label_objections.items())))
+               if label_objections else ""),
+            "brain_plan_tasks result labels")
+    if not test:                                     # test sends reach our own inboxes / phones: no real numbers
+        summary = rates.summarize(tasks, getattr(reads, "industry_of", None) or rates.default_industry_of)
+        for line in rates.lines(summary):
+            kind = "worked" if " versions: " in line else "industry" if line.startswith("industry ") else "results"
+            add(kind, line, "brain_plan_tasks result results")
     return run, facts

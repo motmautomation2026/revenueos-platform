@@ -62,7 +62,7 @@ import uuid
 
 import email_tool
 from quickicp import TEST_MODE, ToolError
-from runner_kit import RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate
+from runner_kit import RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate, list_clean
 from state_store import owned_rows_output
 
 FEEDBACK_ROUNDS = 3              # feedback rounds on the samples; after that only yes or no
@@ -320,6 +320,35 @@ class FakeEmailTools:
         return {"status": "already_started" if self.calls["start"] > 1 else "started", "campaign_status": "RUNNING"}
 
 
+# ================= APPROVAL REUSE =================
+
+def reusable_approval(ctx: RunnerContext, digest: str | None, reads=None) -> dict | None:
+    """
+    An earlier 'yes' to the SAME email version (the tool's config_digest: objective + email steps + prompt version +
+    model, no campaign id) in any run of this customer with the same test mode, if NO task that version was approved
+    on ever got a campaign_health warning. None = a person must be asked (new version, a warning, or no digest).
+    """
+    if not digest:
+        return None
+    if reads is None:
+        from state_store import get_decisions, get_runs
+        reads = (get_runs, get_decisions)
+    get_runs, get_decisions = reads
+    yes, warned = [], set()
+    for run in get_runs(ctx.run["customer"]):
+        if bool(run.get("test_mode")) != bool(ctx.run.get("test_mode")):
+            continue
+        for d in get_decisions(run["id"]):
+            if (d["kind"] == "email_approve" and d["status"] == "answered" and d["answer"] == "yes"
+                    and (d.get("question") or {}).get("config_digest") == digest):
+                yes.append(d)
+            elif d["kind"] == "campaign_health":
+                warned.add(d.get("task_row_id"))
+    if not yes or any(d.get("task_row_id") in warned for d in yes):
+        return None
+    return yes[0]
+
+
 # ================= THE RUNNER =================
 
 def run_email(ctx: RunnerContext, tools) -> RunnerResult:
@@ -335,11 +364,15 @@ def run_email(ctx: RunnerContext, tools) -> RunnerResult:
         rows = tools.people(customer, kept)
         if not rows:
             raise ToolError(f"STOPPED: none of T4's people belong to customer '{customer}'.")
+        rows, cleaned = list_clean(ctx, "email", rows)          # automatic list clean (MX, role inbox, domain, title)
+        if not rows:
+            raise ToolError(f"STOPPED: the list clean left nobody to email ({cleaned['dropped']}).")
         rows, dnc_skipped = dnc_filter(ctx, "email", rows)     # CRM do-not-contact (unreadable -> CrmWait)
         if not rows:
             raise ToolError(f"STOPPED: all {len(dnc_skipped)} remaining contact(s) are do-not-contact for email "
                             "in the CRM; nothing to email.")
-        return {**tools.build_request(rows), "dnc_skipped": dnc_skipped, "cooldown_skipped": cooled}
+        return {**tools.build_request(rows), "dnc_skipped": dnc_skipped, "cooldown_skipped": cooled,
+                "list_clean": cleaned}
     request = ctx.free_call("request", build, tool="email_tool")
     body, person_ids = request["body"], request["person_ids"]
     reference = body["reference"]
@@ -408,8 +441,18 @@ def run_email(ctx: RunnerContext, tools) -> RunnerResult:
                        note=" ".join(filter(None, [note, NOT_APPROVABLE[status]])), status=status)
         if status != "ready":
             return None
-        return ask(email_tool.flat_samples(samples), email_tool.batch_of(samples),
-                   email_tool.sample_problems(samples, body), note)
+        batch, problems = email_tool.batch_of(samples), email_tool.sample_problems(samples, body)
+        asked = ask(email_tool.flat_samples(samples), batch, problems, note)
+        prior = None if problems else reusable_approval(ctx, batch.get("config_digest"))
+        if prior:                                 # the same version a person approved, never warned about
+            from state_store import record_decision
+            record_decision(ctx.run["id"], "email_approve", "yes", "brain",
+                            f"same email version (config_digest {batch['config_digest']}) as approved in decision "
+                            f"#{prior['id']}; no campaign_health warning on it", question=asked.question,
+                            task_row_id=task["id"])
+            return RunnerResult.running(f"campaign {reference}: the same email version was approved before "
+                                        f"(decision #{prior['id']}); approved by the brain, sending next.")
+        return asked
 
     def ask_again(note: str, feedback: bool = True):
         """The same version again (same batch, digest, checks, status), with why; no call: the answer cannot be used."""
@@ -524,7 +567,8 @@ def run_email(ctx: RunnerContext, tools) -> RunnerResult:
                                recipients=len(body["recipients"]), rejected=rejected, test_mode=TEST_MODE,
                                campaign_type=kind["type"], type_note=kind["note"],
                                dnc_skipped=request.get("dnc_skipped") or [],
-                               cooldown_skipped=request.get("cooldown_skipped") or [], tracking=not TEST_MODE)
+                               cooldown_skipped=request.get("cooldown_skipped") or [],
+                               list_clean=request.get("list_clean"), tracking=not TEST_MODE)
     note = (f"campaign {reference} RUNNING for {achieved} recipient(s)"
             + (" (TEST MODE: team inboxes)" if TEST_MODE else ""))
     return RunnerResult.done(achieved, len(body["recipients"]), output, note)

@@ -228,8 +228,10 @@ def check_imports() -> bool:
                       {}, "the LLM factory, run_cli, state_store reads and rupees_per_unit"),
         "brain_memory": ({"quickicp": {"ask_llm", "run_cli", "ToolError"},
                           "state_store": {"get_runs", "get_tasks", "get_decisions", "get_steps", "record_decision",
-                                          "ALLOWED_ANSWERS", "open_decision"}},  # the last 2: its selftest only
-                         {"master_agent.py": {"lessons_text"}}, "the LLM factory, run_cli and state_store reads + record_decision"),
+                                          "ALLOWED_ANSWERS", "open_decision"},   # the last 2: its selftest only
+                          "supabase_store": {"people_industries", "run_customers"}},     # read-only (rates.py, cli rates)
+                         {"master_agent.py": {"lessons_text"}},
+                         "the LLM factory, run_cli, state_store reads + record_decision and 2 supabase_store reads"),
         "campaign_monitor": ({"quickicp": {"run_cli", "ToolError", "report_event"},
                               "state_store": {"get_runs", "get_tasks", "get_steps", "get_decisions", "start_step",
                                               "finish_step", "record_decision", "open_decision", "current_customer",

@@ -65,7 +65,7 @@ from people_loop import (MAX_EXTRA_ROUNDS, MAX_USER_RETRIES, TEST_PEOPLE_TARGET,
                          something_left_to_try, starting_per_company)
 from quickicp import (DOMAIN_BATCH_SIZE, PEOPLE_BATCH_SIZE, TEST_MAX_EMAIL_PEOPLE, TEST_MODE, ToolError,
                       clean_domain, save_json)
-from runner_kit import RunnerContext, RunnerResult, target_for
+from runner_kit import RunnerContext, RunnerResult, budget_over, target_for
 from state_store import finish_step, get_tasks, mark_unknown, owned_rows_output
 from supabase_store import phone_type
 
@@ -370,6 +370,24 @@ def run_quickicp_contacts(ctx: RunnerContext, tools) -> RunnerResult:
     reuse = ctx.free_call("reuse", lambda: reuse_people(tools, customer, companies), tool="supabase")
     shortfall = max(0, target - len(reuse["passed"]))
 
+    # 4. the month's lead budget (weekly mode): a buy that would pass it waits for a person (budget_over)
+    over = budget_over(ctx, target) if shortfall else None
+    if over and not ctx.dry:
+        answered = [d for d in ctx.decisions("budget_over") if d["status"] != "open"]
+        started = any(r["step"] in PAID_STEPS for r in ctx.steps())
+        if not answered and not started:
+            return RunnerResult.waiting("budget_over", {
+                "text": f"{task['task_id']}: buying {shortfall} more people would bring this month to {over['total']} "
+                        f"of its lead budget of {over['budget']} (over by {over['total'] - over['budget']}). "
+                        f"trim = buy only what the budget has left ({over['left']} people for this task), "
+                        "allow = buy them all (over budget), stop = stop this task.", **over, "shortfall": shortfall})
+        answer = answered[-1]["answer"] if answered else "allow"     # started before this check existed: as planned
+        if answer == "stop":
+            return RunnerResult.stopped(f"stopped: over the month's lead budget (decision #{answered[-1]['id']})")
+        if answer == "trim":
+            target = min(target, over["left"])
+            shortfall = max(0, target - len(reuse["passed"]))
+
     if ctx.dry:
         per = starting_per_company(shortfall, len(queue)) if shortfall else 0
         n_companies = min(len(queue), companies_needed(shortfall, per)) if shortfall else 0
@@ -380,7 +398,9 @@ def run_quickicp_contacts(ctx: RunnerContext, tools) -> RunnerResult:
                  f"Companies from T3:      {len(companies)} for this customer"
                  + (f" ({found['dropped_other_customer']} ids of another customer ignored)" if found["dropped_other_customer"] else ""),
                  f"Already in Supabase:    {reuse['existing']} people in those companies, {len(reuse['passed'])} pass the judge",
-                 f"Shortfall:              {shortfall}",
+                 f"Shortfall:              {shortfall}"
+                 + (f" (OVER the lead budget: {over['total']} of {over['budget']}; would ask budget_over first)"
+                    if over else ""),
                  (f"Would buy:              ~{n_companies * per} people ({n_companies} companies x {per} each, "
                   f"{math.ceil(n_companies / DOMAIN_BATCH_SIZE)} batch(es))") if shortfall
                  else "Would buy:              NO people (reuse covers the target)",

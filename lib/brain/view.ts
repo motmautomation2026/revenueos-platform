@@ -252,6 +252,7 @@ const DECISION_TITLES: Record<string, string> = {
   human_gate_task: "Task for your team",
   brain_review: "Brain check of a task",
   campaign_health: "A campaign crossed a safety limit",
+  budget_over: "Over this month's lead budget",
   run_review: "Review of the run",
 };
 

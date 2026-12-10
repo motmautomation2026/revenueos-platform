@@ -57,7 +57,8 @@ WIRED_RUNNERS: dict = {
 # Every real toolset gets the run's understanding (brain_customer_runs) and THIS task's work order:
 # a run never reads data/understanding.json or data/work_orders.json (they belong to the latest plan).
 # Decisions a tool task can wait for; the runner itself reads and acts on the answer.
-TOOL_DECISION_KINDS = {"goal_check", "goal_check_final", "paid_call_unknown", "email_approve", "call_start", "whatsapp_send"}
+TOOL_DECISION_KINDS = {"goal_check", "goal_check_final", "paid_call_unknown", "email_approve", "call_start", "whatsapp_send",
+                       "budget_over"}
 
 
 def auto_resolve_overdue(run: dict, timeout_seconds) -> list[str]:

@@ -381,14 +381,11 @@ def selftest_weekly_gates() -> bool:
         done("W1-EMAIL-A", "W1-EMAIL-B", "W1-CALL-A", "W1-CALL-B")
         week.week_tick(key, "selftest", date(2026, 12, 14))
         tasks = by_id()
-        expect("W2: no content / training gates again (T7 done is reused); its own copy of the list approval",
-               tasks["W2-ACC"]["depends_on"] == ["T1"] and tasks["W2-LIST"]["depends_on"] == ["W2-CON"]
-               and tasks["W2-LIST"]["agent"] == "CAM" and tasks["W2-LIST"]["work_order"]["target"].startswith("Client approval")
-               and all(tasks[t]["depends_on"] == ["W2-CON", "T7", "T5", "W2-LIST"] for t in ("W2-EMAIL-A", "W2-CALL-B")))
+        expect("W2: no content / training gates again (T7 done is reused); no weekly list approval (W1 only)",
+               tasks["W2-ACC"]["depends_on"] == ["T1"] and not any(t.startswith("W2-LIST") for t in tasks)
+               and all(tasks[t]["depends_on"] == ["W2-CON", "T7", "T5"] for t in ("W2-EMAIL-A", "W2-CALL-B")))
         done("W2-ACC", "W2-CON")
-        expect("W2 outreach waits for this week's list approval only", ready() & {"W2-EMAIL-A"} == set() and "W2-LIST" in ready())
-        done("W2-LIST")
-        expect("W2 list approved: W2 outreach can start", "W2-EMAIL-A" in ready())
+        expect("W2 contacts done: W2 outreach can start (no human list check)", "W2-EMAIL-A" in ready())
         ok = True
     finally:
         week.week_reads, week.week_today = saved[0], saved[1]
@@ -457,9 +454,9 @@ def selftest_weekly_anvixa_dec() -> bool:
                                              "people, sent in weekly batches", "Generate 1 qualified lead/enquiry"])
         line = week.week_tick(key, "selftest", date(2026, 12, 14))
         tasks = {t["task_id"]: t for t in ss.get_tasks(run["id"])}
-        expect("test mode: next Monday the cron adds W2 too (same rules), with its own copy of the list approval (T7)",
+        expect("test mode: next Monday the cron adds W2 too (same rules), and no copy of the list approval (T7)",
                run["test_mode"] and "added" in line and tasks["W2-CON"]["target_number"] == 65   # 50 + 30% catch-up: W1 was not sent
-               and tasks["W2-LIST"]["depends_on"] == ["W2-CON"] and "W2-LIST" in tasks["W2-CALL-A"]["depends_on"])
+               and not any(t.startswith("W2-LIST") for t in tasks) and "W2-CON" in tasks["W2-CALL-A"]["depends_on"])
         ok = True
     finally:
         week.week_reads, week.week_today = saved[0], saved[1]

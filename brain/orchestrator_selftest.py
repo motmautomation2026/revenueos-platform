@@ -91,15 +91,20 @@ def selftest() -> bool:
         temp_dir = tempfile.mkdtemp(prefix="brain_selftest_")
         state_store._backend = state_store.SqliteBackend(os.path.join(temp_dir, "selftest.db"))
         print(f"Selftest on a throwaway SQLite file in {temp_dir}")
+    import list_clean
+    import runner_kit
+    runner_kit.MX_LOOKUP = lambda domain: True               # the list clean's MX check never asks real DNS here
     try:
         with network_guard() as blocked:
-            results = [selftest_load(), selftest_replace_older(), selftest_weekly_live(), selftest_weekly_gates(), selftest_weekly_anvixa_dec(), selftest_run(), selftest_tools(), selftest_contacts(),
+            print("\nList clean selftest (list_clean.py)")
+            results = [list_clean.selftest(), selftest_load(), selftest_replace_older(), selftest_weekly_live(), selftest_weekly_gates(), selftest_weekly_anvixa_dec(), selftest_run(), selftest_tools(), selftest_contacts(),
                        selftest_email(), selftest_calls(), selftest_5a(), selftest_5b(), selftest_close(),
                        selftest_rerun(), selftest_run_data(), selftest_percent(), selftest_network(),
                        selftest_manual_tools(), selftest_imports()]
         print(f"\nNetwork guard: {len(blocked)} call(s) outside Supabase attempted (blocked): {blocked}")
         return all(results) and not blocked
     finally:
+        runner_kit.MX_LOOKUP = None
         WIRED_RUNNERS.update(real_entries)
         if temp_dir:
             state_store._backend.close()

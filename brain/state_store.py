@@ -144,6 +144,8 @@ ALLOWED_ANSWERS = {
     "memory": {"approved"},                            # approved lessons of a month (brain_memory; recorded, never open)
     "campaign_stalled": {"raised"},                    # a campaign day with expected activity but none (campaign_monitor; recorded, never open)
     "job_dead": {"raised"},                            # a brain_jobs job failed max_attempts times (recorded, never open)
+    "budget_over": {"trim", "allow", "stop"},          # a paid contacts buy would pass the month's lead budget (OPEN for a
+                                                       #  person; trim = buy only what is left, allow = buy it all)
     "campaign_health": {"keep", "stop"},               # a running campaign tripped a guard (campaign_monitor; OPEN for a
                                                        #  person; stop = the monitor stops it once; email: in the tool)
     "review_action_1": {"accept", "reject"},           # a suggested action from a review (human decides;

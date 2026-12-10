@@ -261,20 +261,14 @@ def inherit_gates(add: list[dict], tasks: list[dict], replaced: list[dict], ids:
     W1: W1-ACC / W1-CON wait for every prerequisite of the replaced accounts + contacts tasks, W1 outreach for every
     prerequisite of the replaced outreach tasks (content, training, readiness, approvals) AND directly for the plan's
     list approval; never for a replaced or W task (the W order is accounts -> contacts -> outreach, whatever the plan's
-    order). W2+: last week's prerequisites (approved content / training are not asked again) + this week's copy of the
-    plan's list approval, if the plan has one. Returns the list-approval copies to add.
+    order). W2+: last week's prerequisites (approved content / training are not asked again) and never the plan's
+    list approval (decision 2026-12-10: no weekly human list check; the automatic list clean, list_clean.py, runs
+    before every launch instead). Returns the tasks to add besides the batch: none.
     """
     resolve, prev = resolver(replaced, ids), f"W{n - 1}-"
     own_ids = {w for ws in ids.values() for w in ws}
     last = {t["task_id"]: t.get("depends_on") or [] for t in tasks if t["task_id"].startswith(prev) and is_weekly(t)}
-    gates, lists = list_gates(tasks), {t["task_id"] for t in tasks if kind_of(t) in ("acc", "con")}
-    copies = []
-    if n > 1:
-        for i, gate in enumerate(gates):
-            task_id = f"W{n}-LIST" + (str(i + 1) if len(gates) > 1 else "")
-            deps = list(dict.fromkeys(ids["con"][0] if d in lists else d for d in gate.get("depends_on") or []))
-            copies.append(work_order(gate["work_order"], task_id, gate["work_order"].get("target") or "", deps,
-                                     week, monday))
+    gates = list_gates(tasks)
     for wo in add:
         kind = kind_of(wo)
         if n > 1:
@@ -283,8 +277,6 @@ def inherit_gates(add: list[dict], tasks: list[dict], replaced: list[dict], ids:
                 old = [d for t, deps in last.items() if t.split("-")[1] in CODE.values()
                        for d in deps if not d.startswith(prev)]
             deps = [f"W{n}-" + d[len(prev):] if d.startswith(prev) else d for d in old]
-            if kind in CODE:
-                deps += [c["task_id"] for c in copies]
         else:
             group = ("acc", "con") if kind in ("acc", "con") else tuple(CODE)
             mine = [t for t in replaced if kind_of(t) in group]
@@ -292,7 +284,7 @@ def inherit_gates(add: list[dict], tasks: list[dict], replaced: list[dict], ids:
             if kind in CODE:
                 deps += [g["task_id"] for g in gates]
         wo["depends_on"] = list(dict.fromkeys(d for d in wo["depends_on"] + deps if d not in ids.get(kind, [])))
-    return copies
+    return []
 
 
 def plan_customer(customer: str, reads, today: date, live: bool = False, run: dict | None = None) -> dict | None:

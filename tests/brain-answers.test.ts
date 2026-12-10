@@ -99,3 +99,15 @@ test("campaign health: keep first, stop asks for confirmation and says what it d
   assert.equal(answerProblem("campaign_health", "keep", ""), null);
   assert.match(answerProblem("campaign_health", "yes", "")!, /Choose one of: keep, stop/);
 });
+
+test("budget over: trim first, allow asks for confirmation, stop stops the task", () => {
+  const options = answerOptions("budget_over", ["allow", "stop", "trim"]);
+  assert.deepEqual(options.map((o) => [o.answer, o.tone]), [
+    ["trim", "primary"],
+    ["allow", "neutral"],
+    ["stop", "danger"],
+  ]);
+  assert.match(options[1].confirm!, /lead budget/);
+  assert.equal(answerProblem("budget_over", "trim", ""), null);
+  assert.match(answerProblem("budget_over", "yes", "")!, /Choose one of: trim, allow, stop/);
+});

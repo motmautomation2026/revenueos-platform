@@ -47,7 +47,7 @@ import os
 import uuid
 
 from quickicp import TEST_MODE, ToolError
-from runner_kit import RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate
+from runner_kit import RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate, list_clean
 from state_store import owned_rows_output
 
 
@@ -196,7 +196,7 @@ def run_calls(ctx: RunnerContext, tools) -> RunnerResult:
         if not kept and crm_skipped:
             raise ToolError(f"STOPPED: all {len(crm_skipped)} of T4's contacts are already being worked in "
                             "the CRM; nothing to call.")
-        people = tools.people(customer, kept)
+        people, cleaned = list_clean(ctx, "call", tools.people(customer, kept))   # duplicates, no contact, title
         callable_people, dnc_skipped = dnc_filter(ctx, "call", [p for p in people if (p.get("phone_number") or "").strip()])
         skipped = [{"person_id": p["id"], "name": p.get("full_name"), "phone_type": "no_number"}
                    for p in people if not (p.get("phone_number") or "").strip()]
@@ -206,7 +206,8 @@ def run_calls(ctx: RunnerContext, tools) -> RunnerResult:
         if TEST_MODE:
             callable_people = callable_people[:tools.test_cap()]   # each one gets one of OUR test numbers
         return {"contacts": tools.contacts(callable_people), "person_ids": [p["id"] for p in callable_people],
-                "skipped": skipped, "crm_skipped": crm_skipped, "dnc_skipped": dnc_skipped, "cooldown_skipped": cooled}
+                "skipped": skipped, "crm_skipped": crm_skipped, "dnc_skipped": dnc_skipped, "cooldown_skipped": cooled,
+                "list_clean": cleaned}
     picked = ctx.free_call("contacts", pick, tool="supabase")
 
     # 2. the request (profile by the LLM), made ONCE. The project's chosen voice (platform) shapes the
@@ -289,7 +290,7 @@ def run_calls(ctx: RunnerContext, tools) -> RunnerResult:
                                target=len(request["contacts"]), reference=reference, campaign_id=(reply.get("campaign") or {}).get("id"),
                                skipped_landlines=picked["skipped"], skipped_crm_handled=picked["crm_skipped"],
                                dnc_skipped=picked.get("dnc_skipped") or [], cooldown_skipped=picked.get("cooldown_skipped") or [],
-                               test_mode=TEST_MODE, tracking=not TEST_MODE)
+                               list_clean=picked.get("list_clean"), test_mode=TEST_MODE, tracking=not TEST_MODE)
     note = (f"campaign {reference} started for {launched} contact(s); results are tracked"
             + (" (TEST MODE: our test numbers)" if TEST_MODE else ""))
     return RunnerResult.done(launched, len(request["contacts"]), output, note)

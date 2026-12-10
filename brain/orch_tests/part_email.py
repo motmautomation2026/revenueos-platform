@@ -48,6 +48,9 @@ def selftest_email() -> bool:
     saved_env = {name: os.environ.get(name) for name in ("CUSTOMER_DISPLAY_NAME", "CUSTOMER_LONG_NAMES")}
     real_call_tool = email_tool.call_tool
     real_load_json = getattr(email_tool, "load_json", None)    # none any more: email_tool reads no files
+    import runner_email
+    real_reuse = runner_email.reusable_approval                  # every test shares one customer: reuse only in F6b-d
+    runner_email.reusable_approval = lambda ctx, digest, reads=None: None
     try:
         # E1. request built ONCE; launch keyed by OUR reference; samples shown in the decision; yes -> RUNNING
         fake = FakeEmailTools(rows)
@@ -74,6 +77,8 @@ def selftest_email() -> bool:
         expect("E1 yes -> approve -> done when RUNNING; achieved 3; the 3 person ids recorded",
                fake.calls["approve"] == 1 and task["status"] == "done" and task["achieved_number"] == 3
                and task["result"]["people_ids"] == [901, 902, 903] and task["result"]["campaign_status"] == "RUNNING")
+        expect("E1b the automatic list clean's counts are on the task (5 checked, none dropped)",
+               task["result"]["list_clean"] == {"checked": 5, "kept": 5, "dropped": {}})
 
         # E2. crash DURING the launch -> the SAVED request is resent (same reference), never rebuilt
         fake = FakeEmailTools(rows, crash_launch=1)
@@ -512,6 +517,36 @@ def selftest_email() -> bool:
                first_ok and fake.calls["approve"] == 2 and fake.approve_bodies[-1] == {"batch_id": "b2", "config_digest": "d2"}
                and t2(run)["status"] == "done")
 
+        # F6b. approval reuse: version d1 was approved by a person (F6) and never warned about -> the brain answers
+        #      the same version itself; a campaign_health warning on a task of that version -> a person is asked again
+        from types import SimpleNamespace
+        from state_store import open_decision
+        reusable_approval = runner_email.reusable_approval = real_reuse
+        f6_task = t2(run)
+        fake = FakeEmailTools(rows_f, new_shape=True)
+        run_b = setup("2033-01", fake)
+        cmd_run(customer, "2033-01")
+        cmd_run(customer, "2033-01")
+        d = decision(run_b)
+        expect("F6b the same version (d1) a person approved, no warning -> answered 'yes' by the brain, approved b1/d1, "
+               "done; nobody asked",
+               d["decided_by"] == "brain" and d["answer"] == "yes" and "config_digest d1" in d["reason"]
+               and fake.approve_bodies == [{"batch_id": "b1", "config_digest": "d1"}] and t2(run_b)["status"] == "done")
+        open_decision(run["id"], "campaign_health", {"text": "bounce 9% > 5%"}, task_row_id=f6_task["id"])
+        fake = FakeEmailTools(rows_f, new_shape=True)
+        run_c = setup("2033-02", fake)
+        cmd_run(customer, "2033-02")
+        d = decision(run_c)
+        expect("F6c a campaign_health warning on a task of version d1 -> NOT reused: open email_approve for a person, "
+               "nothing approved",
+               d["status"] == "open" and fake.calls["approve"] == 0 and t2(run_c)["status"] == "waiting_human")
+        other_mode = {**run_c, "test_mode": not run_c.get("test_mode")}
+        expect("F6d reuse needs the same test mode, and a digest: none from a run of the other mode, none without one",
+               reusable_approval(SimpleNamespace(run=other_mode), "d3") is None
+               and reusable_approval(SimpleNamespace(run=run_c), None) is None
+               and reusable_approval(SimpleNamespace(run=run_c), "d3") is not None)     # F5's d3: never warned
+        runner_email.reusable_approval = lambda ctx, digest, reads=None: None
+
         # F7. a sample with 'guaranteed' -> listed in checks; 'yes' not offered, refused, and never approved
         fake = FakeEmailTools(rows_f, new_shape=True, bad_sample=True)
         run = setup("2031-07", fake)
@@ -795,6 +830,7 @@ def selftest_email() -> bool:
         print(f"  FAIL  {error}")
     finally:
         WIRED_RUNNERS["email"] = real_entry
+        runner_email.reusable_approval = real_reuse
         email_tool.call_tool = real_call_tool
         if real_load_json is None:
             email_tool.__dict__.pop("load_json", None)

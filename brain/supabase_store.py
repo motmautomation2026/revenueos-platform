@@ -437,6 +437,22 @@ def quickicp_ids_of(external_ids) -> list[int]:
     return ids
 
 
+def people_industries(person_ids: list[int]) -> dict[int, str]:
+    """QuickICP people -> their company's industry ('unknown' when empty). Read-only; brain_memory's rates."""
+    out = {}
+    for i in range(0, len(person_ids), 500):
+        rows = (db.table(PEOPLE_TABLE).select(f"id, {COMPANY_TABLE}(industry)")
+                .in_("id", person_ids[i:i + 500]).execute().data)
+        out.update({r["id"]: ((r.get(COMPANY_TABLE) or {}).get("industry") or "unknown") for r in rows})
+    return out
+
+
+def run_customers() -> list[str]:
+    """Every customer with a brain run, selftest customers left out. Read-only."""
+    rows = db.table("brain_customer_runs").select("customer").execute().data or []
+    return sorted({r["customer"] for r in rows if not r["customer"].startswith("selftest-")})
+
+
 def crm_handled_quickicp_ids(customer: str) -> set[int]:
     """
     The quickicp people ids a human / the CRM has already handled for THIS customer, read from the

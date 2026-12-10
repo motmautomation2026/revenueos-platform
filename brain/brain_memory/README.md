@@ -19,14 +19,16 @@ from then on `master_agent` adds the approved lessons to its revenue-analysis an
   - call outcomes;
   - the run review's objections and data quality;
   - review actions a person accepted or rejected, with the note;
-  - lead_qual verdicts from `data/leads_inbox.json`.
+  - REAL runs only: the outreach tasks' results (`task.result`, kept by campaign_monitor): per channel sent / replied /
+    answered / interested / warm + rate, versions A vs B and the one that worked, per prospect industry, reply / call
+    labels and objections (`rates.py`; `python -m brain_memory rates [--all]` prints them, read-only).
 - **Tasks with no achieved number** (human / gate tasks) get only their status and the person's note, never "unmet".
 - **TEST runs** (the run's `test_mode`):
   - Volume facts carry no numbers and say "test run: the volume is a test cap, not a result".
   - The LLM is told so.
   - The entry is marked `test: true`.
-- **Lead facts** only count leads from THIS run's calls (call ids in its calls tasks' ledger). Other runs' calls and
-  tele-calling / manual leads are left out.
+- **Result facts** come only from THIS run's outreach tasks (`task.result`); test runs get none (their sends reach our
+  own inboxes / phones). Industry = the prospect company's QuickICP industry, read-only.
 - **Lessons are checked by code.** A lesson is dropped if it cites no fact id, cites an unknown id, or uses a number
   that is not in the facts it cites. Only the first 8 are kept. Every dropped lesson is listed with its reason.
 - **Drafts** are saved in `data/memory/<customer>_memory.json`. Every build adds an entry, so the history is kept.

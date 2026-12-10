@@ -40,7 +40,7 @@ import os
 import re
 
 from quickicp import TEST_MODE, ToolError
-from runner_kit import RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate
+from runner_kit import RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate, list_clean
 from state_store import owned_rows_output
 
 SAMPLES_IN_DECISION = 3
@@ -218,7 +218,7 @@ def _pick(ctx: RunnerContext, tools, customer: str) -> dict:
     if not kept and crm_skipped:
         raise ToolError(f"STOPPED: all {len(crm_skipped)} contact(s) are already being worked in the CRM; "
                         "nothing to message on WhatsApp.")
-    people = tools.people(customer, kept)
+    people, cleaned = list_clean(ctx, "whatsapp", tools.people(customer, kept))   # duplicates, no contact, title
     with_phone, dnc_skipped = dnc_filter(ctx, "whatsapp", [p for p in people if (p.get("phone_number") or "").strip()])
     skipped = [{"person_id": p["id"], "name": p.get("full_name")} for p in people
                if not (p.get("phone_number") or "").strip()]
@@ -235,7 +235,7 @@ def _pick(ctx: RunnerContext, tools, customer: str) -> dict:
         recipients = [{**r, "phone": numbers[i % len(numbers)]} for i, r in enumerate(recipients[:len(numbers)])]
         person_ids = person_ids[:len(recipients)]
     return {"recipients": recipients, "person_ids": person_ids, "skipped": skipped, "crm_skipped": crm_skipped,
-            "dnc_skipped": dnc_skipped, "cooldown_skipped": cooled}
+            "dnc_skipped": dnc_skipped, "cooldown_skipped": cooled, "list_clean": cleaned}
 
 
 def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
@@ -332,7 +332,7 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
                                reference=reference, sample_message=(messages[0] if messages else None),
                                skipped_no_phone=picked["skipped"], skipped_crm_handled=picked["crm_skipped"],
                                dnc_skipped=picked.get("dnc_skipped") or [], cooldown_skipped=picked.get("cooldown_skipped") or [],
-                               test_mode=TEST_MODE, tracking=not TEST_MODE)
+                               list_clean=picked.get("list_clean"), test_mode=TEST_MODE, tracking=not TEST_MODE)
     note = (f"WhatsApp campaign {reference} started for {target} recipient(s); results are tracked"
             + (" (TEST MODE: WHATSAPP_TEST_NUMBERS)" if TEST_MODE else ""))
     return RunnerResult.done(target, target, output, note)

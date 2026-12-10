@@ -4,6 +4,8 @@ brain_memory/cli.py  -  the commands (run from the brain folder, or the customer
     python -m brain_memory build --run <month>       facts (code, read-only) + lessons (1 LLM call) -> a DRAFT entry
     python -m brain_memory approve --run <month>     a person approves the latest draft of that month (yes + name)
     python -m brain_memory show                      the drafts, and the lessons master_agent would get now
+    python -m brain_memory rates [--all]             real results per channel, version A/B and prospect industry for
+                                                     CUSTOMER_KEY (--all: per industry over every customer); read-only
     python -m brain_memory selftest                  fake LLM, fake reads, temp folder: no network, no LLM
 """
 
@@ -89,6 +91,17 @@ def main() -> None:
             entry = approve(store.customer(), args[2])
             print(f"Approved by {entry['approved_by']} (sha256 {entry['sha256'][:12]}...), saved as decision "
                   f"#{entry['decision_id']}.")
+        elif command == "rates" and args[1:] in ([], ["--all"]):
+            from brain_memory import rates
+            if args[1:] == ["--all"]:
+                from supabase_store import run_customers           # read-only: which customers have runs
+                keys = run_customers()
+                summary = {"channels": {}, "versions": {}, "winners": {}, "industries": rates.industry_rates(keys)}
+                print(f"Per prospect industry, real runs of {len(keys)} customer(s):")
+            else:
+                summary = rates.customer_rates(store.customer())
+                print(f"Real runs of {store.customer()}:")
+            print("\n".join("  " + line for line in rates.lines(summary)) or "  no results yet")
         elif command == "show" and len(args) == 1:
             from brain_memory.read import lessons_text
             key = store.customer()

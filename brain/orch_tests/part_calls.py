@@ -34,7 +34,7 @@ def selftest_calls() -> bool:
     # called. Only the last person, who has no phone number, is skipped.
     phones = ["+919811300501", "+911126142451", "+918126409111", "+919694757222", ""]
     rows = [{"id": 911 + i, "customer": customer, "full_name": f"Caller {i}", "phone_number": phone,
-             "company": {"company_name": f"C{i}"}} for i, phone in enumerate(phones)]
+             "email": f"caller{i}@prospect.test", "company": {"company_name": f"C{i}"}} for i, phone in enumerate(phones)]
 
     def setup(month, fake):
         WIRED_RUNNERS["calls"] = (real_entry[0], lambda ctx: fake)
@@ -72,6 +72,8 @@ def selftest_calls() -> bool:
                and task["result"]["campaign_id"] == "01a2-selftest" and task["result"]["tracking"] is False
                and [s["phone_type"] for s in task["result"]["skipped_landlines"]] == ["no_number"]
                and task["result"]["dnc_skipped"] == [] and "outcomes" not in task["result"])
+        expect("Q3b the automatic list clean ran before the pick and its counts are on the task (nobody dropped)",
+               task["result"]["list_clean"] == {"checked": 5, "kept": 5, "dropped": {}})
 
         # Q2. Quickhowl's own safety checks (module flags switched for this check only)
         quickhowl.TEST_MODE, quickhowl.REAL_CALLS_ENABLED = False, False
