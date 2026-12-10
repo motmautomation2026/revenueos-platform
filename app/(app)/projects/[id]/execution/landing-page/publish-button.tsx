@@ -13,7 +13,7 @@ const buttonClass =
 export function PublishButton({ projectId, generationId }: { projectId: string; generationId: string }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
-  const [phase, setPhase] = useState<"idle" | "publishing" | "error">("idle");
+  const [phase, setPhase] = useState<"idle" | "confirm" | "publishing" | "error">("idle");
   const [stage, setStage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -64,10 +64,30 @@ export function PublishButton({ projectId, generationId }: { projectId: string; 
     );
   }
 
+  if (phase === "confirm") {
+    return (
+      <span className="inline-flex flex-wrap items-center gap-2">
+        <span className="text-sm text-muted-foreground">Publish this page live?</span>
+        <button type="button" onClick={publish} disabled={pending} className={buttonClass}>
+          {pending ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Rocket className="size-3.5" aria-hidden />}
+          Yes, publish
+        </button>
+        <button
+          type="button"
+          onClick={() => setPhase("idle")}
+          disabled={pending}
+          className="inline-flex items-center rounded-lg border px-3 py-1.5 text-sm font-medium outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-60"
+        >
+          Cancel
+        </button>
+      </span>
+    );
+  }
+
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
-      <button type="button" onClick={publish} disabled={pending} className={buttonClass}>
-        {pending ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Rocket className="size-3.5" aria-hidden />}
+      <button type="button" onClick={() => { setError(null); setPhase("confirm"); }} className={buttonClass}>
+        <Rocket className="size-3.5" aria-hidden />
         Publish
       </button>
       {phase === "error" && error && (
