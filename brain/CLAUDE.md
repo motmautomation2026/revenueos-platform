@@ -20,6 +20,9 @@ for that command:
 Instead, give the exact PowerShell command and let the developer run it.
 Test guards and logic by calling functions directly in a selftest (no LLM, no paid tool, throwaway
 folder or `selftest-*` rows that are deleted at the end).
+**Never run the orchestrator selftest against the live DB** (an `.env` with `STATE_BACKEND=supabase`): selftests use
+SQLite (`STATE_BACKEND=sqlite`, the throwaway file the selftest makes), e.g.
+`$env:STATE_BACKEND='sqlite'; python orchestrator.py selftest`.
 
 ## Files
 
@@ -199,8 +202,8 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   do-not-contact filter; no human, no LLM): duplicates (id / email / phone) and people with no email AND no phone are
   dropped; a job title sharing no key word with the contacts task's target titles (its `titles` step) is dropped (no
   titles or a title with no key word = kept). Email only (the person stays for calls / WhatsApp): role inbox (info@,
-  sales@ ...), email domain not the company website's (subdomains match), no MX (DNS over HTTPS to Cloudflare; a
-  failed lookup blocks nobody). Counts per reason on the task: `result.list_clean`.
+  sales@ ...), email domain not the company website's (subdomains match), no MX (the system's DNS resolver via dnspython; a
+  lookup with no answer blocks nobody). Counts per reason on the task: `result.list_clean`.
 - **Lead budget enforced before any paid contacts buy** (`runner_kit.budget_over`, contacts runner step 4): other
   contacts tasks counted as the planner counts them + this task's target > the run's `targets.lead_budget` -> an open
   `budget_over` (trim = buy only what is left | allow | stop) before anything is bought. A buy already started before

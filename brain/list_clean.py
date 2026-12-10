@@ -10,8 +10,9 @@ Email only (the person stays in the batch for calls / WhatsApp, which are their 
     no_email         no email address
     role_address     a generic role inbox (info@, sales@, contact@ ...)                          -> risky, not emailed
     domain_mismatch  email domain is not the company's website domain (subdomains match)       -> risky, not emailed
-    no_mx            the email domain has no MX record (DNS answered NXDOMAIN or no MX)          -> not emailed
-                     A DNS lookup that fails (network, timeout) blocks nobody, like the CRM's MX check.
+    no_mx            the email domain has no MX record (DNS answered NXDOMAIN, no MX or a null MX) -> not emailed
+                     Asked through the system's DNS resolver (dnspython). A lookup with no answer (network,
+                     timeout, no resolver) blocks nobody, like the CRM's MX check.
 Counts per reason go on the task's result (list_clean) for the manager's note.
 """
 
@@ -69,19 +70,13 @@ def title_fits(title, targets: set[str]) -> bool:
 
 
 def mx_lookup(domain: str) -> bool | None:
-    """True = MX found, False = NXDOMAIN / no MX (or a null MX), None = could not ask (blocks nobody)."""
-    import requests
+    """True = MX found, False = NXDOMAIN / no MX (or a null MX), None = no answer (blocks nobody)."""
     try:
-        reply = requests.get("https://cloudflare-dns.com/dns-query", params={"name": domain, "type": "MX"},
-                             headers={"accept": "application/dns-json"}, timeout=5).json()
-    except Exception:                                            # noqa: BLE001 -- a DNS problem never drops anyone
-        return None
-    if reply.get("Status") == 3:
-        return False
-    if reply.get("Status") != 0:
-        return None
-    hosts = [str(a.get("data") or "").split()[-1:] for a in reply.get("Answer") or [] if a.get("type") == 15]
-    return any(h and h[0] not in (".", "") for h in hosts)
+        import dns.resolver
+        answer = dns.resolver.resolve(domain, "MX", lifetime=5)          # the system's resolver (resolv.conf)
+    except Exception as error:                                   # noqa: BLE001 -- a DNS problem never drops anyone
+        return False if {c.__name__ for c in type(error).__mro__} & {"NXDOMAIN", "NoAnswer"} else None
+    return any(str(r.exchange) not in (".", "") for r in answer)
 
 
 def clean(people: list[dict], channel: str, target_titles=(), mx=None) -> tuple[list[dict], dict]:
@@ -168,6 +163,25 @@ def selftest() -> bool:
     expect("domain_of", [domain_of(x) for x in ("https://www.Cipla.com/a?b", "x@Sub.Cipla.com", "cipla.com:443")],
            ["cipla.com", "sub.cipla.com", "cipla.com"])
     expect("CEO fits 'Chief Executive Officer'", title_fits("CEO", key_words("Chief Executive Officer")), True)
+
+    import dns.exception
+    import dns.resolver
+    real_resolve = dns.resolver.resolve
+    mx = lambda host: type("MX", (), {"exchange": host})()                          # noqa: E731
+
+    def fake(domain, kind, lifetime=None):
+        answers = {"ok.test": [mx("mail.ok.test.")], "null.test": [mx(".")]}
+        if domain in answers:
+            return answers[domain]
+        raise {"gone.test": dns.resolver.NXDOMAIN, "bare.test": dns.resolver.NoAnswer,
+               "slow.test": dns.exception.Timeout, "none.test": dns.resolver.NoNameservers}[domain]
+    try:
+        dns.resolver.resolve = fake                              # the system resolver is never asked here
+        got = [mx_lookup(d) for d in ("ok.test", "null.test", "gone.test", "bare.test", "slow.test", "none.test")]
+    finally:
+        dns.resolver.resolve = real_resolve
+    expect("mx_lookup (system resolver): MX -> True; null MX, NXDOMAIN, no MX -> False; timeout / no resolver -> None",
+           got, [True, False, False, False, None, None])
     return ok
 
 
