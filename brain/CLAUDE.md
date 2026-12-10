@@ -250,3 +250,11 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   customer with the same test mode, never a `campaign_health` on it -> the brain answers 'yes' itself. Only for the
   first question of a task (never after a feedback round).
 
+## Phase B round 3c (decisions, 2026-12-10)
+
+- **Hot leads go to the CRM by a view, never a write**: CRM migration 030 `brain_hot_leads` reads campaign_monitor's
+  `result.labels` (+ the reply text from `result.leads`); the CRM feed makes the deal / task / reminder. Label keys
+  (`<channel>:<campaign>:<contact id>:<replied_at>`) are a contract with that view: keep them.
+- **Manager's note**: the Monday `weekly_review` also saves `month` (target, so far, expected by now, on track = so far
+  >= 80% of expected) and `manager` (winner + why + next change per channel, ladder notes); the platform shows the
+  latest as a card at the top of the project's execution page.

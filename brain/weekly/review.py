@@ -7,7 +7,9 @@ weekly/review.py  -  the Monday review of last week's batch W{n} (orch/week.py r
               labels + objections, the list clean's counts, a few call summaries / reply texts.
     cause     ONE LLM call explains why that stage is behind, using only those numbers. Any number in its text that is
               not in the data -> the text is rejected (the code's numbers are saved alone, with why).
-    saved     an answered `weekly_review` decision (decided_by brain, never open): question = numbers + text.
+    saved     an answered `weekly_review` decision (decided_by brain, never open): question = numbers + text + the
+              manager's note for the platform (month: target, so far, on track; per channel the winner and next
+              week's change; the list clean's counts).
 """
 
 import json
@@ -20,6 +22,7 @@ KIND = {("QuickICP", "accounts"): "accounts", ("QuickICP", "contacts"): "contact
 OUTREACH = {"Email Agent": "email", "Quickhowl": "call", "WhatsApp Agent": "whatsapp"}
 COUNTS = ("sent", "delivered", "opened", "replied", "bounced", "opted_out", "answered", "interested")
 MAX_TEXTS = 8
+ON_TRACK = 0.8                    # on track = at least 80% of the interested expected by now (the early-warning share)
 TEXT_CHARS = 200
 
 
@@ -66,8 +69,28 @@ def numbers(tasks: list[dict], n: int, target_interested: int, mondays: int) -> 
                    "text": (lead.get("text") or "")[:TEXT_CHARS]} for lead in result.get("leads") or [] if lead.get("text")]
     stage["interested"]["target"] = round(target_interested / mondays, 1) if mondays else 0
     behind = next((s for s in STAGES if stage[s]["target"] and stage[s]["got"] < stage[s]["target"]), None)
+    so_far = sum(((t.get("result") or {}).get("results") or {}).get("interested") or 0
+                 for t in tasks if OUTREACH.get(t["agent"]))
+    expected = round(target_interested * min(n, mondays) / mondays, 1) if mondays else 0
+    month = {"target": target_interested, "so_far": so_far, "expected_by_now": expected,
+             "on_track": so_far >= ON_TRACK * expected}
     return {"week": n, "stages": stage, "first_behind": behind, "channels": channels, "labels": labels,
-            "objections": objections, "list_clean_dropped": cleaned, "texts": texts[:MAX_TEXTS]}
+            "objections": objections, "list_clean_dropped": cleaned, "texts": texts[:MAX_TEXTS], "month": month}
+
+
+def manager_summary(add: list[dict], notes: list[str]) -> dict:
+    """The new week's manager decisions (planner work orders): per channel the winner kept on A and B's change."""
+    channels = {}
+    for wo in add:
+        channel = OUTREACH.get(wo.get("agent"))
+        if not channel:
+            continue
+        mine = channels.setdefault(channel, {})
+        if wo.get("variant") == "A" and wo.get("manager"):
+            mine.update(winner=wo["manager"].get("winner"), why=wo["manager"].get("why"))
+        if wo.get("variant") == "B" and wo.get("challenge"):
+            mine["next_change"] = wo["challenge"]
+    return {"channels": channels, "ladder": [x for x in notes if "next approach" in x or "shifted" in x]}
 
 
 def numbers_in(text: str) -> set[str]:
@@ -142,3 +165,12 @@ def selftest(expect) -> None:
                    "result": {"results": {"sent": t.get("target_number"), "interested": 3}}} for t in tasks], 1, 8, 4)
     calls.clear()
     expect("review: every stage on target -> no LLM call", review(on, fake("x"))["cause"] is None and not calls)
+    expect("review: the month so far (every outreach task of the run) vs the interested expected by week 1 of 4",
+           data["month"] == {"target": 8, "so_far": 1, "expected_by_now": 2.0, "on_track": False}
+           and on["month"]["so_far"] == 9 and on["month"]["on_track"])
+    summary = manager_summary([{"agent": "Email Agent", "variant": "A", "manager": {"winner": "B", "why": "B won"}},
+                               {"agent": "Email Agent", "variant": "B", "challenge": "new angle"},
+                               {"agent": "QuickICP", "variant": None}], ["email: 320 sent ... next approach: timing", "x"])
+    expect("review: the manager's note = winner + next change per channel, the ladder notes",
+           summary == {"channels": {"email": {"winner": "B", "why": "B won", "next_change": "new angle"}},
+                       "ladder": ["email: 320 sent ... next approach: timing"]})

@@ -30,7 +30,7 @@ from state_store import (
 )
 from weekly import weekly_mode
 from weekly.planner import REPLACE_REASON, Reads, mondays, plan_customer, report, run_month
-from weekly.review import numbers as review_numbers, review
+from weekly.review import manager_summary, numbers as review_numbers, review
 
 
 def week_reads():
@@ -77,8 +77,9 @@ def apply_week(plan: dict) -> list[str]:
     return lines
 
 
-def week_review(run: dict, n: int) -> str:
-    """Last week's (W{n}) review, saved as an answered weekly_review decision. Once per week; never raises."""
+def week_review(run: dict, n: int, plan: dict | None = None) -> str:
+    """Last week's (W{n}) review, saved as an answered weekly_review decision. Once per week; never raises.
+    plan: the new week's plan (its winners and changes go into the manager's note)."""
     if n < 1 or any(d["kind"] == "weekly_review" and (d.get("question") or {}).get("week") == n
                     for d in get_decisions(run["id"])):
         return ""
@@ -87,6 +88,7 @@ def week_review(run: dict, n: int) -> str:
         data = review_numbers(get_tasks(run["id"]), n, targets.get("target_interested") or 0,
                               len(mondays(date.fromisoformat(run_month(run) + "-01"))))
         found = review(data, week_ask())
+        found["manager"] = manager_summary((plan or {}).get("add") or [], (plan or {}).get("notes") or [])
     except Exception as error:                                       # noqa: BLE001 - the tick goes on
         return f"{run['run_key']}: W{n} review not saved ({type(error).__name__}: {error})"
     record_decision(run["id"], "weekly_review", "saved", "brain", found["text"][:1000],
@@ -125,7 +127,7 @@ def week_tick(customer: str, holder: str, day: date | None = None) -> str:
     finally:
         release_run_lock(run["id"], holder)
     if plan.get("add") and (plan.get("n") or 1) > 1:                     # the new week is in: review the last one
-        lines = lines + list(filter(None, [week_review(plan["run"], plan["n"] - 1)]))
+        lines = lines + list(filter(None, [week_review(plan["run"], plan["n"] - 1, plan)]))
     return "weekly: " + ("; ".join(lines) or "; ".join(plan["notes"]) or "nothing to do") + "\n" + report(plan)
 
 

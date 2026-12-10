@@ -186,8 +186,74 @@ export type ExecutionView = {
   review: ReviewView | null;
   /** The Brain's Monday reviews of each week (read-only), newest first. */
   weeklyReviews: { week: number | null; at: string; text: string; behind: string | null }[];
+  /** The manager's note from the latest Monday review (null before the first one). */
+  managerNote: ManagerNote | null;
   plan: { objectives: string[]; blocked: string[]; kpisToTrack: string[]; revenue: Stat[] };
 };
+
+export type ManagerNote = {
+  week: number | null;
+  at: string;
+  /** The month's target (interested leads) and what the month has so far. */
+  target: number | null;
+  soFar: number;
+  expectedByNow: number | null;
+  /** null when the review has no month numbers (an older review). */
+  onTrack: boolean | null;
+  /** soFar / target, 0-100 (null without a target). */
+  percent: number | null;
+  behind: string | null;
+  cause: string;
+  nextStep: string;
+  channels: { channel: string; winner: string | null; why: string; nextChange: string }[];
+  ladder: string[];
+  listClean: { reason: string; count: number }[];
+};
+
+const CHANNEL_NAMES: Record<string, string> = { email: "Email", call: "Calls", whatsapp: "WhatsApp" };
+const CLEAN_REASONS: Record<string, string> = {
+  duplicate: "duplicates",
+  no_contact: "no email or phone",
+  title_mismatch: "job title off target",
+  no_email: "no email",
+  role_address: "role inbox (info@, sales@ ...)",
+  domain_mismatch: "email domain not the company's",
+  no_mx: "email domain takes no mail",
+};
+
+/** The latest weekly_review as the manager's note card (tolerant: older reviews lack some parts). */
+export function managerNoteOf(decisions: BrainDecisionRow[]): ManagerNote | null {
+  const row = [...decisions].reverse().find((d) => d.kind === "weekly_review");
+  if (!row) return null;
+  const q = obj(row.question);
+  const numbers = obj(q.numbers);
+  const month = obj(numbers.month);
+  const target = num(month.target);
+  const soFar = num(month.so_far) ?? 0;
+  const channels = obj(obj(q.manager).channels);
+  return {
+    week: num(q.week),
+    at: row.answered_at ?? row.created_at,
+    target,
+    soFar,
+    expectedByNow: num(month.expected_by_now),
+    onTrack: typeof month.on_track === "boolean" ? month.on_track : null,
+    percent: target ? Math.min(100, Math.round((soFar / target) * 100)) : null,
+    behind: str(numbers.first_behind) || null,
+    cause: str(q.cause),
+    nextStep: str(q.next_step),
+    channels: Object.entries(channels).map(([channel, v]) => ({
+      channel: CHANNEL_NAMES[channel] ?? words(channel),
+      winner: str(obj(v).winner) || null,
+      why: str(obj(v).why),
+      nextChange: str(obj(v).next_change),
+    })),
+    ladder: strings(obj(q.manager).ladder),
+    listClean: Object.entries(obj(numbers.list_clean_dropped))
+      .map(([reason, count]) => ({ reason: CLEAN_REASONS[reason] ?? words(reason), count: num(count) ?? 0 }))
+      .filter((r) => r.count > 0),
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Tolerant readers
@@ -524,6 +590,7 @@ export function buildExecutionView(input: {
           behind: str(obj(q.numbers).first_behind) || null,
         };
       }),
+    managerNote: managerNoteOf(decisions),
     plan: {
       objectives: strings(plan.objectives),
       blocked: strings(plan.blocked_items),

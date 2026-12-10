@@ -204,6 +204,8 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
         )}
       </div>
 
+      {view.managerNote && <ManagerNoteCard note={view.managerNote} />}
+
       {request.available && (request.view.active || latestOver) && (
         <RequestPanel
           projectId={project.id}
@@ -423,6 +425,88 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
         itself never sends an email, makes a call or buys data.
       </p>
     </div>
+  );
+}
+
+function ManagerNoteCard({ note }: { note: NonNullable<ExecutionView["managerNote"]> }) {
+  const status =
+    note.onTrack == null
+      ? null
+      : note.onTrack
+        ? { label: "On track", tone: "bg-emerald-600/10 text-emerald-800" }
+        : { label: "Behind", tone: "bg-amber-500/20 text-amber-900" };
+  return (
+    <section aria-label="Manager's note" className="grid gap-3 rounded-xl border p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-semibold">Manager&apos;s note{note.week ? ` · week ${note.week}` : ""}</h2>
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          {status && <Pill className={status.tone}>{status.label}</Pill>}
+          <span>{dateTime.format(new Date(note.at))}</span>
+        </div>
+      </div>
+
+      {note.target != null && (
+        <div className="grid gap-1.5">
+          <p className="text-sm tabular-nums">
+            <span className="text-lg font-semibold">{number.format(note.soFar)}</span>
+            <span className="text-muted-foreground">
+              {" "}of {number.format(note.target)} interested leads this month
+              {note.expectedByNow != null && ` · ${number.format(note.expectedByNow)} expected by now`}
+            </span>
+          </p>
+          <div
+            className="h-2 overflow-hidden rounded-full bg-muted"
+            role="progressbar"
+            aria-label="Interested leads against the month's target"
+            aria-valuemin={0}
+            aria-valuemax={note.target}
+            aria-valuenow={note.soFar}
+          >
+            <div
+              className={cn("h-full rounded-full", note.onTrack === false ? "bg-amber-500" : "bg-emerald-600")}
+              style={{ width: `${note.percent ?? 0}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {(note.behind || note.cause) && (
+        <p className="text-sm leading-relaxed">
+          {note.behind && <span className="font-medium">Behind at: {note.behind}. </span>}
+          {note.cause}
+          {note.nextStep && <span className="text-muted-foreground"> Next: {note.nextStep}</span>}
+        </p>
+      )}
+
+      {note.channels.length > 0 && (
+        <ul className="grid gap-1.5 text-sm">
+          {note.channels.map((c) => (
+            <li key={c.channel} className="grid gap-0.5">
+              <span>
+                <span className="font-medium">{c.channel}:</span>{" "}
+                {c.winner ? `version ${c.winner} kept` : "no winner yet"}
+                {c.why && <span className="text-muted-foreground"> ({c.why})</span>}
+              </span>
+              {c.nextChange && <span className="text-muted-foreground">This week&apos;s test: {c.nextChange}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {note.ladder.length > 0 && (
+        <ul className="grid gap-1 text-sm text-muted-foreground">
+          {note.ladder.map((line, i) => (
+            <li key={i}>{line}</li>
+          ))}
+        </ul>
+      )}
+
+      {note.listClean.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          List clean left out: {note.listClean.map((r) => `${number.format(r.count)} ${r.reason}`).join(", ")}.
+        </p>
+      )}
+    </section>
   );
 }
 

@@ -394,6 +394,11 @@ def selftest_weekly_gates() -> bool:
                "sent; the explanation from the (fake) LLM)",
                len(reviews) == 1 and reviews[0]["status"] == "answered" and reviews[0]["decided_by"] == "brain"
                and reviews[0]["question"]["numbers"]["first_behind"] == "sent" and "fake cause" in reviews[0]["reason"])
+        note = reviews[0]["question"]
+        expect("the review carries the manager's note: the month (target, so far, on track), per channel W2's winner "
+               "and B's change", note["numbers"]["month"]["target"] == 1 and note["numbers"]["month"]["so_far"] == 0
+               and set(note["manager"]["channels"]) == {"email", "call"}
+               and note["manager"]["channels"]["email"]["winner"] == "A" and note["manager"]["channels"]["call"]["next_change"])
         from orch.answer import cmd_answer
         asked = ss.open_decision(run["id"], "manager_change", {"text": "x", "reason": "forecast", "lead_budget": 350,
                                                                 "allowed_answers": ["budget", "keep", "lower_target"]})

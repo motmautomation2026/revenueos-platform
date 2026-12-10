@@ -5,6 +5,7 @@ import {
   decisionTitle,
   describeMonth,
   isToolAgent,
+  managerNoteOf,
   maskPhone,
   monthOfRunKey,
   resultsOf,
@@ -193,4 +194,42 @@ test("real results of a launched campaign are listed in a fixed order; nothing u
   assert.deepEqual(resultsOf({ results: "not a dict" }), []);
   const card = view.columns.flatMap((c) => c.cards)[0];
   assert.deepEqual([card.results, card.tracking], [[], false]);
+});
+
+test("manager's note: the latest Monday review, with the month's progress, winners, changes and list-clean counts", () => {
+  const review = (id: number, question: unknown) =>
+    decision({ id, kind: "weekly_review", answer: "saved", decided_by: "brain", question, answered_at: `2026-12-2${id - 300}T05:00:00Z` });
+  assert.equal(managerNoteOf([decision({})]), null);
+  const note = managerNoteOf([
+    review(301, { week: 1, numbers: { month: { target: 99 } } }),
+    review(302, {
+      week: 2,
+      cause: "Bounces on version A.",
+      next_step: "New opening line.",
+      numbers: {
+        first_behind: "sent",
+        month: { target: 8, so_far: 3, expected_by_now: 4, on_track: false },
+        list_clean_dropped: { no_mx: 2, duplicate: 1, title_mismatch: 0 },
+      },
+      manager: {
+        channels: { email: { winner: "B", why: "B won on replied (4 vs 1)", next_change: "Version B tests a NEW MESSAGE" }, call: {} },
+        ladder: ["email: 320 sent ... next approach: timing"],
+      },
+    }),
+  ])!;
+  assert.equal(note.week, 2);
+  assert.deepEqual([note.target, note.soFar, note.expectedByNow, note.onTrack, note.percent], [8, 3, 4, false, 38]);
+  assert.equal(note.behind, "sent");
+  assert.deepEqual(note.channels, [
+    { channel: "Email", winner: "B", why: "B won on replied (4 vs 1)", nextChange: "Version B tests a NEW MESSAGE" },
+    { channel: "Calls", winner: null, why: "", nextChange: "" },
+  ]);
+  assert.deepEqual(note.listClean, [
+    { reason: "email domain takes no mail", count: 2 },
+    { reason: "duplicates", count: 1 },
+  ]);
+  assert.deepEqual(note.ladder, ["email: 320 sent ... next approach: timing"]);
+  // An older review without month numbers: no target, no on-track pill.
+  const old = managerNoteOf([review(301, { week: 1, text: "x" })])!;
+  assert.deepEqual([old.target, old.onTrack, old.percent], [null, null, null]);
 });
