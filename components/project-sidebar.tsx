@@ -8,6 +8,7 @@ import {
   FileText,
   FileUp,
   LayoutDashboard,
+  LayoutTemplate,
   ListChecks,
   Lock,
   Mail,
@@ -171,6 +172,14 @@ export function ProjectSidebar({
           label: "WhatsApp",
           hint: "WhatsApp tool",
           icon: MessageCircle,
+          state: execution,
+        },
+        {
+          key: "landing-page",
+          href: `${base}/execution/landing-page${runQuery}`,
+          label: "Landing Page",
+          hint: "Landing page tool",
+          icon: LayoutTemplate,
           state: execution,
         },
         {

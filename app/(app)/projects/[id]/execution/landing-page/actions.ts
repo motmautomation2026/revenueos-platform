@@ -1,0 +1,84 @@
+"use server";
+
+import { requireProject } from "@/lib/auth";
+import { brainCustomerFor } from "@/lib/brain/read";
+import { loadLandingCredentials, loadLandingGeneration, type LpGenerationStatus } from "@/lib/brain/landingpage";
+import { lpEnsureAccount, lpGenerate, type LpAccount } from "@/lib/brain/landingpage-tool";
+
+export type LpAccountResult = { ok: true; account: LpAccount } | { ok: false; error: string };
+
+/** Owner-only: create/link the project's Landing Page account from its own email + password. */
+export async function ensureLandingAccount(input: unknown): Promise<LpAccountResult> {
+  const { projectId } = (input ?? {}) as { projectId?: string };
+  if (!projectId) return { ok: false, error: "Missing project." };
+  await requireProject(projectId); // notFound() if the user doesn't own/belong to it
+  const ref = await brainCustomerFor(projectId);
+  if (!ref) return { ok: false, error: "This project is not linked to a Brain account yet." };
+  const creds = await loadLandingCredentials(projectId);
+  if (!creds.email || !creds.password) {
+    return { ok: false, error: "This project has no email/password set yet — add them in Accounts first." };
+  }
+  const account = await lpEnsureAccount(ref, creds.email, creds.password);
+  if (!account.known) {
+    return { ok: false, error: "Couldn't reach the Landing Page tool. Check it's deployed and the key is set, then retry." };
+  }
+  if (!account.exists) return { ok: false, error: "The account couldn't be created — check the project's email/password." };
+  return { ok: true, account };
+}
+
+export type LpGenerateActionResult =
+  | { ok: true; generationId: string | null; projectId: string | null }
+  | { ok: false; error: string };
+
+/** Owner-only: start a landing-page build (new) or change an existing page (update). */
+export async function generateLandingPage(input: unknown): Promise<LpGenerateActionResult> {
+  const { projectId, prompt, companyName, websiteUrl, theme, mode, targetProjectId } = (input ?? {}) as {
+    projectId?: string;
+    prompt?: string;
+    companyName?: string;
+    websiteUrl?: string;
+    theme?: string;
+    mode?: string;
+    targetProjectId?: string;
+  };
+  if (!projectId) return { ok: false, error: "Missing project." };
+  const cleanPrompt = (prompt ?? "").trim();
+  if (cleanPrompt.length < 10) return { ok: false, error: "Describe the landing page in a bit more detail (at least a sentence)." };
+
+  await requireProject(projectId);
+  const ref = await brainCustomerFor(projectId);
+  if (!ref) return { ok: false, error: "This project is not linked to a Brain account yet." };
+  const creds = await loadLandingCredentials(projectId);
+  if (!creds.email || !creds.password) {
+    return { ok: false, error: "This project has no email/password set yet — add them in Accounts first." };
+  }
+
+  const isUpdate = mode === "update" && !!(targetProjectId ?? "").trim();
+  if (!isUpdate && !(companyName ?? "").trim()) return { ok: false, error: "Enter the company name for a new landing page." };
+
+  const r = await lpGenerate({
+    clientRef: ref,
+    email: creds.email,
+    password: creds.password,
+    prompt: cleanPrompt,
+    mode: isUpdate ? "update" : "new",
+    projectId: isUpdate ? (targetProjectId as string).trim() : undefined,
+    companyName: (companyName ?? "").trim() || undefined,
+    websiteUrl: (websiteUrl ?? "").trim() || undefined,
+    theme: (theme ?? "").trim() || undefined,
+    leadEmail: creds.email,
+  });
+  if (!r.ok) return { ok: false, error: r.error ?? "Couldn't start the build." };
+  return { ok: true, generationId: r.generationId, projectId: r.projectId };
+}
+
+export type LpStatusResult = { ok: true; status: LpGenerationStatus } | { ok: false; error: string };
+
+/** Owner-only: poll one build's live stage (for the progress display). */
+export async function pollLandingGeneration(input: unknown): Promise<LpStatusResult> {
+  const { projectId, generationId } = (input ?? {}) as { projectId?: string; generationId?: string };
+  if (!projectId || !generationId) return { ok: false, error: "Missing project or build." };
+  await requireProject(projectId);
+  const status = await loadLandingGeneration(projectId, generationId);
+  return { ok: true, status };
+}

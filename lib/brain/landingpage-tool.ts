@@ -1,0 +1,113 @@
+import "server-only";
+
+// Live, server-side calls to the Landing Page tool's RevenueOS integration API. The key never
+// reaches the browser: the page and the landing-page server actions call these; the client only
+// ever talks to our own actions. Base + key come from env so they can change without a code edit.
+// Reads (projects / leads / status) go straight to Supabase (lib/brain/landingpage.ts); these are
+// only the WRITES that must go through the tool — ensuring the account and starting a build.
+
+function base(): string {
+  return (process.env.LANDINGPAGE_TOOL_URL ?? "https://revenueoslandingpage.forgegrowth.agency").replace(/\/+$/, "");
+}
+
+function key(): string {
+  return process.env.LANDINGPAGE_TOOL_KEY ?? "";
+}
+
+type Result<T> = { ok: boolean; status: number; data: T };
+
+async function lpFetch<T = Record<string, unknown>>(path: string, init?: RequestInit): Promise<Result<T>> {
+  if (!key()) return { ok: false, status: 503, data: { error: "Landing Page tool key not configured" } as T };
+  try {
+    const res = await fetch(`${base()}/api/v1/integrations/revenueos${path}`, {
+      ...init,
+      headers: { "X-RevenueOS-Key": key(), "Content-Type": "application/json", ...(init?.headers ?? {}) },
+      cache: "no-store",
+    });
+    const data = (await res.json().catch(() => ({}))) as T;
+    return { ok: res.ok, status: res.status, data };
+  } catch {
+    return { ok: false, status: 0, data: { error: "Landing Page tool unreachable" } as T };
+  }
+}
+
+export type LpAccount = {
+  /** The tool has an account for this project (created from the project's own credentials). */
+  exists: boolean;
+  /** null when the tool is unreachable or not configured — i.e. we genuinely don't know. */
+  known: boolean;
+  email: string | null;
+};
+
+/**
+ * Ensure the project's account exists in the tool — created from the project's own email + password,
+ * the same way Email / Calls / WhatsApp auto-provision. Idempotent. Never throws.
+ */
+export async function lpEnsureAccount(clientRef: string, email: string | null, password: string | null): Promise<LpAccount> {
+  const r = await lpFetch<{ exists?: boolean; email?: string | null }>(`/account`, {
+    method: "POST",
+    body: JSON.stringify({ client_reference: clientRef, email, password }),
+  });
+  if (r.ok) return { exists: Boolean(r.data.exists), known: true, email: r.data.email ?? email ?? null };
+  // 0/503 = tool unreachable or not configured → we don't know. 4xx (e.g. missing creds) = known, not set up.
+  const unreachable = r.status === 0 || r.status === 503;
+  return { exists: false, known: !unreachable, email: null };
+}
+
+export type LpGenerateResult = {
+  ok: boolean;
+  generationId: string | null;
+  projectId: string | null;
+  error?: string;
+};
+
+/**
+ * Start a landing-page build (or update an existing page). Reuses the tool's full generate pipeline.
+ * email + password are required: the tool mints a user token from them to authorize the build.
+ */
+export async function lpGenerate(input: {
+  clientRef: string;
+  email: string;
+  password: string;
+  prompt: string;
+  mode: "new" | "update";
+  projectId?: string;
+  companyName?: string;
+  companyData?: string;
+  websiteUrl?: string;
+  theme?: string;
+  leadEmail?: string;
+}): Promise<LpGenerateResult> {
+  const r = await lpFetch<{ generationId?: string; project?: { id?: string }; status?: string; error?: string }>(`/generate`, {
+    method: "POST",
+    body: JSON.stringify({
+      client_reference: input.clientRef,
+      email: input.email,
+      password: input.password,
+      mode: input.mode,
+      prompt: input.prompt,
+      projectId: input.projectId,
+      companyName: input.companyName,
+      companyData: input.companyData,
+      websiteUrl: input.websiteUrl,
+      theme: input.theme,
+      leadEmail: input.leadEmail,
+    }),
+  });
+  if (!r.ok) {
+    return {
+      ok: false,
+      generationId: null,
+      projectId: null,
+      error: r.data?.error ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't start the build"),
+    };
+  }
+  // The tool returns status:"error" (HTTP 200) when the build couldn't be kicked off downstream.
+  const started = (r.data.status ?? "success") !== "error";
+  return {
+    ok: started,
+    generationId: r.data.generationId ?? null,
+    projectId: r.data.project?.id ?? null,
+    error: started ? undefined : r.data.error ?? "The build could not be started.",
+  };
+}

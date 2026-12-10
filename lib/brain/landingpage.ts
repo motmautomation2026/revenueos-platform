@@ -1,0 +1,213 @@
+import "server-only";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { brainCustomerFor } from "./read";
+
+// READ-ONLY. The landingpage_* tables are written by the Landing Page tool (a separate app) on
+// the shared Supabase. landingpage_accounts maps our client_reference -> the tool's Supabase auth
+// user_id; every other landingpage_* row is keyed by that user_id. RLS has no policies, so we read
+// with the service-role client, only after the caller has checked the signed-in user owns the
+// project. Every read fails open: a missing table or error shows an empty tab, never an error page.
+//
+// Unlike WhatsApp, there is no device / QR / campaign model here — a landing page is a server-side
+// BUILD. What matters is the 12-stage pipeline, the live URL, and the leads the page captures.
+
+/** The Landing Page tool's build pipeline, in order (server/lib/stages.js). */
+export const LP_STAGES = [
+  "scraping",
+  "prompt_compilation",
+  "site_building",
+  "image_manifest",
+  "image_generation",
+  "image_injection",
+  "preview_ready",
+  "github_sync",
+  "validation",
+  "image_verification",
+  "deployment",
+  "live",
+] as const;
+
+export type LpProject = {
+  id: string;
+  companyName: string | null;
+  liveUrl: string | null;
+  githubRepo: string | null;
+  /** Latest build's stage/status (null if no build yet). */
+  stage: string | null;
+  stageStatus: string | null;
+  error: string | null;
+  latestGenerationId: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+};
+
+export type LpLead = {
+  id: string;
+  name: string | null;
+  email: string | null;
+  phone: string | null;
+  company: string | null;
+  message: string | null;
+  createdAt: string | null;
+};
+
+export type LandingPageView = {
+  /** The project is linked to a Brain customer key (so landing-page data can exist for it). */
+  available: boolean;
+  clientReference: string | null;
+  /** The tool has an account linked to this project's client_reference. */
+  linked: boolean;
+  accountEmail: string | null;
+  projects: LpProject[];
+  leads: LpLead[];
+  totals: { pages: number; live: number; leads: number };
+};
+
+const EMPTY: LandingPageView = {
+  available: false,
+  clientReference: null,
+  linked: false,
+  accountEmail: null,
+  projects: [],
+  leads: [],
+  totals: { pages: 0, live: 0, leads: 0 },
+};
+
+export async function loadLandingPage(projectId: string): Promise<LandingPageView> {
+  const ref = await brainCustomerFor(projectId);
+  if (!ref) return { ...EMPTY };
+
+  const db = createAdminClient();
+  try {
+    const { data: acct } = await db
+      .from("landingpage_accounts")
+      .select("user_id, email")
+      .eq("client_reference", ref)
+      .maybeSingle<{ user_id: string; email: string | null }>();
+    if (!acct) return { ...EMPTY, available: true, clientReference: ref };
+
+    const { data: projRows } = await db
+      .from("landingpage_projects")
+      .select("id, company_name, live_url, github_repo, created_at")
+      .eq("user_id", acct.user_id)
+      .order("created_at", { ascending: false });
+
+    const projects: LpProject[] = [];
+    for (const p of projRows ?? []) {
+      const { data: gens } = await db
+        .from("landingpage_generations")
+        .select("id, stage, stage_status, error_message, created_at, updated_at")
+        .eq("project_id", p.id)
+        .order("created_at", { ascending: false })
+        .limit(1);
+      const g = gens?.[0] as
+        | { id: string; stage: string | null; stage_status: string | null; error_message: string | null; updated_at: string | null }
+        | undefined;
+      projects.push({
+        id: String(p.id),
+        companyName: (p.company_name as string) ?? null,
+        liveUrl: (p.live_url as string) ?? null,
+        githubRepo: (p.github_repo as string) ?? null,
+        stage: g?.stage ?? null,
+        stageStatus: g?.stage_status ?? null,
+        error: g?.error_message ?? null,
+        latestGenerationId: g?.id ?? null,
+        createdAt: (p.created_at as string) ?? null,
+        updatedAt: g?.updated_at ?? null,
+      });
+    }
+
+    // Leads only for this account's own pages (never other tenants' leads on the shared table).
+    const ids = (projRows ?? []).map((p) => p.id);
+    let leads: LpLead[] = [];
+    if (ids.length) {
+      const { data: leadRows } = await db
+        .from("landingpage_leads")
+        .select("id, name, email, phone, company, message, created_at")
+        .in("project_id", ids)
+        .order("created_at", { ascending: false })
+        .limit(100);
+      leads = (leadRows ?? []).map((l) => ({
+        id: String(l.id),
+        name: (l.name as string) ?? null,
+        email: (l.email as string) ?? null,
+        phone: (l.phone as string) ?? null,
+        company: (l.company as string) ?? null,
+        message: (l.message as string) ?? null,
+        createdAt: (l.created_at as string) ?? null,
+      }));
+    }
+
+    return {
+      available: true,
+      clientReference: ref,
+      linked: true,
+      accountEmail: acct.email ?? null,
+      projects,
+      leads,
+      totals: { pages: projects.length, live: projects.filter((p) => !!p.liveUrl).length, leads: leads.length },
+    };
+  } catch {
+    return { ...EMPTY, available: true, clientReference: ref };
+  }
+}
+
+export type LpGenerationStatus = {
+  found: boolean;
+  stage: string | null;
+  stageStatus: string | null;
+  error: string | null;
+  liveUrl: string | null;
+};
+
+/** One build's live stage snapshot (for the progress poll), scoped to the project's account. */
+export async function loadLandingGeneration(projectId: string, generationId: string): Promise<LpGenerationStatus> {
+  const none: LpGenerationStatus = { found: false, stage: null, stageStatus: null, error: null, liveUrl: null };
+  const ref = await brainCustomerFor(projectId);
+  if (!ref) return none;
+  const db = createAdminClient();
+  try {
+    const { data: acct } = await db
+      .from("landingpage_accounts")
+      .select("user_id")
+      .eq("client_reference", ref)
+      .maybeSingle<{ user_id: string }>();
+    if (!acct) return none;
+    const { data: g } = await db
+      .from("landingpage_generations")
+      .select("stage, stage_status, error_message, project_id, user_id")
+      .eq("id", generationId)
+      .maybeSingle<{ stage: string | null; stage_status: string | null; error_message: string | null; project_id: string | null; user_id: string }>();
+    if (!g || g.user_id !== acct.user_id) return none;
+    let liveUrl: string | null = null;
+    if (g.project_id) {
+      const { data: p } = await db
+        .from("landingpage_projects")
+        .select("live_url")
+        .eq("id", g.project_id)
+        .maybeSingle<{ live_url: string | null }>();
+      liveUrl = p?.live_url ?? null;
+    }
+    return { found: true, stage: g.stage, stageStatus: g.stage_status, error: g.error_message, liveUrl };
+  } catch {
+    return none;
+  }
+}
+
+/**
+ * The project's own credentials, used to provision the Landing Page account (same pair Email /
+ * Calls / WhatsApp use): customer_email on the project + workspace_password on the brain account.
+ * Read with the service-role client (the caller must already have checked ownership). Never throws.
+ */
+export async function loadLandingCredentials(projectId: string): Promise<{ email: string | null; password: string | null }> {
+  const db = createAdminClient();
+  try {
+    const [proj, acct] = await Promise.all([
+      db.from("revenueos_projects").select("customer_email").eq("id", projectId).maybeSingle<{ customer_email: string | null }>(),
+      db.from("revenueos_brain_accounts").select("workspace_password").eq("project_id", projectId).maybeSingle<{ workspace_password: string | null }>(),
+    ]);
+    return { email: proj.data?.customer_email ?? null, password: acct.data?.workspace_password ?? null };
+  } catch {
+    return { email: null, password: null };
+  }
+}
