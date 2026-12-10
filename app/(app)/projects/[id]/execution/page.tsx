@@ -26,14 +26,10 @@ import { loadSetupGaps } from "@/lib/brain/setup";
 import { readStaging } from "@/lib/brain/staging";
 import { readAutoApprove } from "@/lib/brain/auto-approve";
 import { loadPaidStep } from "@/lib/brain/paid-steps";
-import { loadCallRecords, loadEmailStats } from "@/lib/brain/read";
+import { loadCustomerTotals } from "@/lib/brain/read";
 import { loadRequest, planChangedSince } from "@/lib/brain/request-store";
-import {
-  buildCallsReport,
-  buildEmailReport,
-  buildFunnel,
-  toolsInRun,
-} from "@/lib/brain/tools";
+import { buildFunnel, toolsInRun } from "@/lib/brain/tools";
+import { applyTotals } from "@/lib/brain/totals";
 import type { ExecutionView } from "@/lib/brain/view";
 import { cn } from "@/lib/utils";
 import { loadExecutionPage, type ExecutionPageProps } from "./load";
@@ -120,50 +116,12 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
   const waiting = view.openDecisions.length + (startNeeded ? 1 : 0);
 
   const tools = toolsInRun(rows.tasks);
-  const calls = buildCallsReport(rows);
-  const funnel = buildFunnel(rows.tasks);
-
-  // "Interested" is not a Brain task: it comes from the calling tool's own count for these campaigns.
-  const callRecords = await loadCallRecords(
-    calls.campaigns.map((c) => c.reference),
-  );
+  // Results are the customer's numbers across ALL runs (lib/brain/totals.ts), the same the sidebar and the
+  // tool pages show; targets stay this month plan's. Not the Brain's achieved_number, which counts what
+  // it launched (e.g. 242 enrolled), not what the tools confirm.
+  const totals = await loadCustomerTotals(data.customer);
+  const funnel = applyTotals(buildFunnel(rows.tasks), totals);
   const callsStage = funnel.findIndex((stage) => stage.key === "calls");
-  // While calls are still being made the Brain has no total yet: use the calling tool's own count.
-  if (callsStage !== -1 && funnel[callsStage].achieved == null && callRecords.size > 0) {
-    funnel[callsStage].achieved = [...callRecords.values()].reduce((sum, record) => sum + record.calls.length, 0);
-  }
-  if (callRecords.size > 0 && callsStage !== -1) {
-    const interested = [...callRecords.values()].reduce(
-      (sum, record) => sum + (record.interested ?? 0),
-      0,
-    );
-    funnel.splice(callsStage + 1, 0, {
-      ...funnel[callsStage],
-      key: "interested",
-      label: "Interested after calls",
-      achieved: interested,
-      target: null,
-      planTarget: null,
-    });
-  }
-  // "Emails sent" must show emails actually delivered, not recipients enrolled: the Brain marks the task
-  // done the moment the campaign is RUNNING (achieved = recipients it launched for), but the email tool
-  // then sends them gradually (paced). Use the email tool's real sent count, measured against the enrolled
-  // total, so a running campaign reads "21 / 242" instead of a misleading "242 / 242".
-  const emailStage = funnel.findIndex((stage) => stage.key === "emails");
-  if (emailStage !== -1) {
-    const emailStats = await loadEmailStats(
-      buildEmailReport(rows).campaigns.map((c) => c.campaignId),
-    );
-    if (emailStats.size > 0) {
-      const sent = [...emailStats.values()].reduce((sum, s) => sum + s.sent, 0);
-      const enrolled =
-        funnel[emailStage].achieved ??
-        [...emailStats.values()].reduce((sum, s) => sum + s.recipients, 0);
-      funnel[emailStage].achieved = sent; // actually sent so far
-      funnel[emailStage].target = enrolled; // of the recipients the campaign is sending to
-    }
-  }
 
   const percentDone = view.counts.total
     ? Math.round((view.counts.done / view.counts.total) * 100)
@@ -298,7 +256,7 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
                   : undefined
               }
             >
-              Pipeline this month
+              Pipeline · results across all months, targets from this month plan
             </SectionTitle>
             <ol className="grid divide-y rounded-xl border px-4">
               {funnel.map((stage) => {

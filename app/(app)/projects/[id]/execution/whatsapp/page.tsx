@@ -3,6 +3,7 @@ import { CheckCheck } from "lucide-react";
 import { requireProject } from "@/lib/auth";
 import { loadWaCredentials, loadWhatsApp, loadWhatsAppApproval, type WhatsAppApproval, type WhatsAppView } from "@/lib/brain/whatsapp";
 import { waEnsureAccount } from "@/lib/brain/whatsapp-tool";
+import { loadCustomerTotals } from "@/lib/brain/read";
 import { EmptyTool, SectionTitle, StatTile, dateTime, number } from "@/components/brain/parts";
 import { cn } from "@/lib/utils";
 import { WhatsAppLinkCard } from "./link-card";
@@ -21,6 +22,8 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
     ? await waEnsureAccount(wa.clientReference, creds.email, creds.password)
     : { exists: false, known: false, email: null, connected: false, devices: [] };
   const approval = await loadWhatsAppApproval(project.id);
+  // The same numbers the sidebar and dashboard use (client_reference is the customer key).
+  const totals = wa.clientReference ? await loadCustomerTotals(wa.clientReference) : null;
 
   const intro = (
     <p className="max-w-3xl text-sm text-muted-foreground">
@@ -60,8 +63,11 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <StatTile
               label="Messages sent"
-              value={number.format(wa.totals.sent)}
-              note={wa.totals.queued ? `${number.format(wa.totals.queued)} still to send` : undefined}
+              value={number.format(totals?.whatsapp.sent ?? wa.totals.sent)}
+              note={[
+                totals && `to ${number.format(totals.whatsapp.people)} ${totals.whatsapp.people === 1 ? "person" : "people"}`,
+                wa.totals.queued && `${number.format(wa.totals.queued)} still to send`,
+              ].filter(Boolean).join(" · ") || undefined}
             />
             <StatTile
               label="Delivered"
@@ -75,9 +81,9 @@ export default async function WhatsAppPage({ params }: { params: Promise<{ id: s
               percent={rate(wa.totals.read, wa.totals.sent)}
             />
             <StatTile
-              label="Replies"
-              value={number.format(wa.totals.replied)}
-              note="From contacts we messaged (not other chats on this phone)"
+              label={totals ? "People who replied" : "Replies"}
+              value={number.format(totals?.whatsapp.replied ?? wa.totals.replied)}
+              note="Replies to our own messages (not other chats on this phone, not STOP)"
             />
           </div>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
