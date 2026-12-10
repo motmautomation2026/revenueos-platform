@@ -404,7 +404,7 @@ def make_profile(understanding: dict, work_order: dict, *, name: str = AGENT_NAM
         "business_summary": understanding.get("business_summary"),
         "priority_segments": understanding.get("priority_segments"),
         "qualification_questions": understanding.get("qualification_questions"),
-        "calls_work_order": {k: work_order.get(k) for k in ("task", "target", "instructions", "variant") if k in work_order},
+        "calls_work_order": {k: work_order.get(k) for k in ("task", "target", "instructions", "variant", "challenge", "approach") if k in work_order},
     }
     prompt = (
         f"You write what an AI voice caller named {name} says on behalf of {company}, in "

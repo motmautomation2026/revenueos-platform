@@ -52,5 +52,6 @@ def cmd_answer(customer: str, decision_id: int, answer: str, reason: str | None)
 # A note is required when a person answers these.
 NOTE_REQUIRED_KINDS = HUMAN_KINDS | {"review_action_1", "review_action_2", "review_action_3"}
 # ...and for these answers of other kinds (the note is what gets sent on). Same rules: lib/brain/answers.ts.
-NOTE_REQUIRED_ANSWERS = {("email_approve", "feedback")}
+NOTE_REQUIRED_ANSWERS = {("email_approve", "feedback")} | {
+    ("manager_change", a) for a in ("budget", "audience", "offer", "capacity", "extend", "lower_target")}
 MAX_NOTE_LENGTH = 1000

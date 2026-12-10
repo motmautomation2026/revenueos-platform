@@ -29,6 +29,14 @@ export const ALLOWED_ANSWERS: Record<string, readonly string[]> = {
   // A paid contacts buy would pass the month's lead budget: trim = buy only what the budget has left,
   // allow = buy them all (over budget), stop = stop the task.
   budget_over: ["trim", "allow", "stop"],
+  // The weekly manager asks (forecast below 80% of the target, or a change of audience / offer after many sends
+  // with no interest): every answer but keep needs a note (the number or the change). Never a stop option.
+  manager_change: ["budget", "audience", "offer", "capacity", "extend", "lower_target", "keep"],
+};
+
+// Answers that need a note for one kind (brain/orch/answer.py NOTE_REQUIRED_ANSWERS).
+const NOTE_ANSWERS: Record<string, readonly string[]> = {
+  manager_change: ["budget", "audience", "offer", "capacity", "extend", "lower_target"],
 };
 
 const NOTE_REQUIRED = new Set(["human_task", "human_gate_task", "review_action_1", "review_action_2", "review_action_3"]);
@@ -43,6 +51,11 @@ export function answerProblem(kind: string, answer: string, note: string): strin
   if (!allowed.includes(answer)) return `Choose one of: ${allowed.join(", ")}.`;
   if (noteRequired(kind) && !note.trim()) return "Add a short note saying what was done or why.";
   if (answer === "feedback" && !note.trim()) return "Write what should change in the emails.";
+  if (NOTE_ANSWERS[kind]?.includes(answer) && !note.trim()) {
+    return answer === "budget" || answer === "lower_target"
+      ? "Write the new number in the note."
+      : "Write the change in the note.";
+  }
   if (note.length > MAX_NOTE_LENGTH) return `Keep the note under ${MAX_NOTE_LENGTH} characters.`;
   return null;
 }
@@ -85,9 +98,19 @@ const OPTIONS: Record<string, Omit<AnswerOption, "answer">> = {
     tone: "neutral",
     confirm: "The Brain will buy more people than this month's lead budget. This uses more paid credits.",
   },
+  budget: { label: "Raise the lead budget", tone: "neutral", confirm: "Next Monday's batches use the new budget. This uses more paid credits." },
+  audience: { label: "Try a different audience", tone: "neutral" },
+  offer: { label: "Try a different offer", tone: "neutral" },
+  capacity: { label: "Add capacity", tone: "neutral" },
+  extend: { label: "Carry on next month", tone: "neutral" },
+  lower_target: { label: "Lower the target", tone: "neutral" },
 };
 
 // Answers whose effect differs for one kind of decision.
+const KIND_LABELS: Record<string, Partial<Record<string, string>>> = {
+  manager_change: { keep: "Change nothing" },
+};
+
 const KIND_CONFIRM: Record<string, Partial<Record<string, string>>> = {
   campaign_health: {
     stop: "The Brain stops this campaign at its next check: calls are paused, WhatsApp is cancelled. An email campaign must be paused in the email tool.",
@@ -128,6 +151,9 @@ export function decisionIntro(kind: string): string {
   if (kind === "budget_over") {
     return "Buying these contacts would go over this month's lead budget. Nothing is bought until you choose.";
   }
+  if (kind === "manager_change") {
+    return "The weekly manager needs a decision. Every channel keeps running meanwhile; write the number or the change in the note.";
+  }
   return "";
 }
 
@@ -146,7 +172,21 @@ export function answerHelp(kind: string, answer: string): string {
         ? "Stop the campaign. Results already in keep counting."
         : "Stop this task. Tasks that depend on it will not start.";
     case "keep":
-      return "Let the campaign run. The Brain will not ask again about this limit.";
+      return kind === "manager_change"
+        ? "Change nothing. The channels keep running as planned."
+        : "Let the campaign run. The Brain will not ask again about this limit.";
+    case "budget":
+      return "A bigger lead budget (the number in the note), used from the next Monday batch.";
+    case "audience":
+      return "Version B tries this audience (who, in the note) from the next Monday batch.";
+    case "offer":
+      return "Version B tries this offer (what, in the note) from the next Monday batch.";
+    case "capacity":
+      return "Your team adds mailboxes, phones or calling hours (say which in the note).";
+    case "extend":
+      return "Carry the target on into next month (say how in the note).";
+    case "lower_target":
+      return "A lower target (the number in the note), used from the next Monday batch.";
     case "trim":
       return "Buy only as many people as the lead budget has left.";
     case "allow":
@@ -185,7 +225,8 @@ export function answerOptions(kind: string, offered: string[]): AnswerOption[] {
   const order = allowed.filter((a) => !offered.length || offered.includes(a));
   return order
     .map((answer) => {
-      const base = OPTIONS[answer] ?? { label: answer, tone: "neutral" as const };
+      const found = OPTIONS[answer] ?? { label: answer, tone: "neutral" as const };
+      const base = { ...found, label: KIND_LABELS[kind]?.[answer] ?? found.label };
       const confirm = KIND_CONFIRM[kind]?.[answer] ?? (answer === "yes" ? APPROVAL_CONFIRM[kind] : base.confirm);
       return { answer, ...base, confirm };
     })

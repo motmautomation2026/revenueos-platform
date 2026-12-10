@@ -40,7 +40,10 @@ import os
 import re
 
 from quickicp import TEST_MODE, ToolError
-from runner_kit import RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate, list_clean
+from runner_kit import (
+    RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate, list_clean, reuse_approval, version_hash,
+    winner_feedback,
+)
 from state_store import owned_rows_output
 
 SAMPLES_IN_DECISION = 3
@@ -211,6 +214,18 @@ class FakeWhatsAppTools:
 
 # ================= THE RUNNER =================
 
+# Work order fields that differ between weeks / versions but not the messages' content (the version hash skips them).
+NOT_CONTENT = {"task_id", "work_order_id", "target", "depends_on", "week", "week_start", "split", "variant",
+               "content_from", "manager", "share", "challenge", "approach"}
+
+
+def message_version(work_order: dict, notes: list[str], profile) -> str:
+    """The WhatsApp version: what the messages are written from (work order content, the angle, notes, profile)."""
+    angle = work_order.get("approach") or work_order.get("challenge")    # W{n}-A carries the winner's angle as 'approach'
+    return version_hash({"work_order": {k: v for k, v in work_order.items() if k not in NOT_CONTENT}, "angle": angle,
+                         "notes": notes, "profile": profile})
+
+
 def _pick(ctx: RunnerContext, tools, customer: str) -> dict:
     """Recipients for this run (phone required, CRM-handled dropped, TEST_MODE -> our test numbers)."""
     import whatsapp_tool
@@ -261,7 +276,8 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
     round_n = len(feedbacks)
     # Apply ALL the reviewer's change requests cumulatively (not just the latest), each cleaned of the
     # "via RevenueOS app" attribution, so every round's request keeps being honoured.
-    notes = [_clean_feedback(d["reason"]) for d in feedbacks]
+    # W{n}-A: last week's winner's notes first (it was rewritten with them), then this task's own
+    notes = [_clean_feedback(r) for r in winner_feedback(ctx, "whatsapp_send")] + [_clean_feedback(d["reason"]) for d in feedbacks]
     feedback_note = "\n".join(f"- {note}" for note in notes if note) or None
     profile = ctx.free_call("profile", lambda: tools.customer_profile(customer), tool="supabase")
     messages = ctx.free_call("messages", lambda: tools.write_messages(picked["recipients"], profile, feedback_note),
@@ -308,7 +324,7 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
             # the fresh samples. A new whatsapp_send decision is opened for this round.
             samples = ctx.free_call("samples", lambda: tools.samples(reference, customer),
                                     seq=ctx.next_seq("samples"), tool="whatsapp")
-            return RunnerResult.waiting("whatsapp_send", {
+            question = {
                 "text": f"{task['task_id']}: SEND WhatsApp to {len(request['recipients'])} contact(s)"
                         + (" (TEST MODE: only WHATSAPP_TEST_NUMBERS)" if TEST_MODE else "")
                         + "? yes = send | no = stop (nobody messaged) | Improve = rewrite with your note.",
@@ -316,7 +332,11 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
                 "message": messages[0] if messages else "",
                 "samples": [{"name": s.get("contact_name"), "phone": s.get("phone"),
                              "for": s.get("contact_name") or s.get("phone"), "text": s.get("text")}
-                            for s in samples]})
+                            for s in samples],
+                "version": message_version(task.get("work_order") or {}, notes, profile)}
+            # the same version a person approved before (no Improve round since), never warned about: yes by the brain
+            if latest is not None or not reuse_approval(ctx, "whatsapp_send", question):
+                return RunnerResult.waiting("whatsapp_send", question)
         # A4: the CRM's do-not-contact list again, right before anything is sent (test numbers: ids only)
         dnc_gate(ctx, "whatsapp", picked["person_ids"], phones=[] if TEST_MODE else
                  [r.get("phone") for r in request["recipients"]])

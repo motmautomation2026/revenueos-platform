@@ -163,6 +163,7 @@ class FakeReads:
                               {"id": 91, "kind": "call_start", "status": "answered", "task_row_id": 13}]
         self.mailboxes, self.unreadable, self.account = [{"age_days": 60}, {"age_days": 60}], False, "reused"
         self.test_run = {**self.run, "id": 2, "run_key": "acme-2026-12-r2", "test_mode": True}
+        self.rate = 0.005
 
     def customers(self):
         return ["acme", "selftest-x"]
@@ -189,7 +190,7 @@ class FakeReads:
         return found, []
 
     def rates(self, customer):
-        return {c: {"rate": 0.005, "sent": 0, "interested": 0, "warm": 0} for c in rates.CHANNELS}
+        return {c: {"rate": self.rate, "sent": 0, "interested": 0, "warm": 0} for c in rates.CHANNELS}
 
     def reached(self, customer):
         return {1, 2, 3}
@@ -341,9 +342,104 @@ def targets_and_planner(flat: dict) -> None:
                                 int(wo["target"].split()[0])})
     again = planner.plan_customer("acme", reads, date(2026, 12, 14))
     expect("the batch for a Monday already planned is not planned again", not again["add"] and "already" in again["notes"][0])
+    reads.rate = 0.05                                     # the forecast fits: no early warning here
     nxt = planner.plan_customer("acme", reads, date(2026, 12, 21))
     call = nxt["channels"]["call"]
     expect("W2: calls catch up W1's missed calls, at most +30%, within capacity and the budget",
            [wo["task_id"] for wo in nxt["add"]][0] == "W2-ACC" and call["behind"] > 0
            and 0 < call["catch_up"] <= int((call["size"] - call["catch_up"]) * 0.3)
            and nxt["used"] + max(c["size"] for c in nxt["channels"].values()) <= 400)
+    manager_rules(reads, out)
+
+
+def manager_rules(reads, w1: dict) -> None:
+    """weekly/manager.py: winner pick, the change-approach ladder, the early warning, manager_change answers."""
+    from datetime import date
+    from weekly import manager, planner, review
+
+    res = lambda sent, replied=0, answered=0, interested=0, warm=0: {"result": {
+        "results": {"sent": sent, "replied": replied, "answered": answered, "interested": interested},
+        "labels": {f"k{i}": {"label": "not_now"} for i in range(warm)}}}
+    pick = lambda ch, a, b: manager.pick(ch, manager.numbers(a), manager.numbers(b))
+    expect("winner: A + B >= 5 interested -> by interested (B 3 vs A 2)", pick("email", res(100, 9, 0, 2), res(100, 1, 0, 3))[0] == "B")
+    expect("winner: fewer than 5 interested -> by replies (email): A 9 replies beats B's 2 interested",
+           pick("email", res(100, 9, 0, 0), res(100, 1, 0, 2))[0] == "A")
+    expect("winner: calls go by answered calls", pick("call", res(100, 0, 20), res(100, 0, 30))[0] == "B")
+    expect("winner: a tie keeps the current winner (A)", pick("whatsapp", res(50, 4), res(50, 4))[0] == "A")
+    expect("winner: no numbers for one version yet -> A kept", pick("email", res(0), res(50, 4))[0] == "A")
+
+    def ladder(channel, weeks, signal=0):
+        last, steps = {}, []
+        for i in range(weeks):
+            m = manager.channel_week(channel, last, [])
+            steps.append(m["state"]["step"])
+            wo = {"manager": {"state": m["state"]}, "challenge": m["challenge"]}
+            last = {"A": {"id": 1, **res(80, interested=signal), "work_order": wo},
+                    "B": {"id": 2, **res(80), "work_order": wo}}
+        return manager.channel_week(channel, last, []), steps
+    m, steps = ladder("email", 8)
+    expect("ladder: 160 sends a week, 0 interested / warm -> a new rung every 2 weeks (message, timing, audience, offer)",
+           steps == [-1, -1, 0, 0, 1, 1, 2, 2] and m["state"]["step"] == 3)
+    m, _ = ladder("call", 5)
+    expect("ladder: calls have no timing knob -> message, then audience (asked: manager_change)",
+           m["state"]["step"] == 2 and m["ask"] is None and any("timing skipped" in n for n in ladder("call", 4)[0]["notes"]))
+    asked = ladder("call", 4)[0]
+    expect("ladder: the audience rung asks a person (never a stop option)",
+           asked["ask"] == "audience" and "stop" not in manager.ladder_question("call", "audience", date(2026, 12, 21), "W3-CALL")["allowed_answers"])
+    m, _ = ladder("email", 8, signal=1)
+    expect("ladder: a signal every week keeps the current approach", m["state"]["step"] == -1)
+    m, _ = ladder("email", 20)
+    expect("ladder: the last rung (shift) keeps the channel at a minimum volume, never 0",
+           m["state"]["step"] == 4 and m["share"] < 1 and manager.shifted(200, m["share"]) == 100
+           and manager.shifted(50, m["share"]) == 40 and manager.shifted(30, m["share"]) == 30)
+    expect("ladder: no rung or option ever stops a channel",
+           not any("stop" in o for o in manager.OPTIONS + manager.LADDER))
+
+    decisions = [{"id": 7, "kind": "manager_change", "status": "answered", "answer": "budget", "reason": "make it 1,200",
+                  "question": {"reason": "forecast"}},
+                 {"id": 8, "kind": "manager_change", "status": "answered", "answer": "lower_target", "reason": "6 is fine",
+                  "question": {"reason": "forecast"}},
+                 {"id": 9, "kind": "manager_change", "status": "answered", "answer": "offer", "reason": "free pilot",
+                  "question": {"reason": "forecast"}}]
+    got, notes = manager.target_updates(decisions, {"lead_budget": 400, "target_interested": 4})
+    expect("manager_change: budget / lower_target take the number from the note, once",
+           got["lead_budget"] == 1200 and got["target_interested"] == 6 and got["applied"] == [7, 8, 9]
+           and manager.target_updates(decisions, got)[1] == [])
+    expect("manager_change: an offer answer goes to version B", manager.audience_offer(decisions) == {"offer": "free pilot (manager_change #9)"})
+
+    # the planner: W1 B gets a challenger; W2 A copies W1's winner (content_from), B a new challenger; the ladder state
+    by = {wo["task_id"]: wo for wo in w1["add"]}
+    expect("W1: B is a challenger, A has no copy", "challenge" in by["W1-EMAIL-B"] and "content_from" not in by["W1-EMAIL-A"])
+    rows = {t["task_id"]: t for t in reads.task_rows}
+    rows["W1-EMAIL-A"]["result"] = res(40, replied=1)["result"]
+    rows["W1-EMAIL-B"]["result"] = res(40, replied=3)["result"]
+    reads.rate = 0.05
+    w2 = planner.plan_customer("acme", reads, date(2026, 12, 21))
+    by2 = {wo["task_id"]: wo for wo in w2["add"]}
+    expect("W2: email B won on replies -> W2-EMAIL-A copies W1-EMAIL-B's content (its row), keeps B's angle",
+           by2["W2-EMAIL-A"]["content_from"] == rows["W1-EMAIL-B"]["id"]
+           and by2["W2-EMAIL-A"]["approach"] == by["W1-EMAIL-B"]["challenge"]
+           and by2["W2-EMAIL-A"]["manager"]["winner"] == "B" and "challenge" in by2["W2-EMAIL-B"])
+    expect("W2: calls with no numbers -> A kept (copies W1-CALL-A)",
+           by2["W2-CALL-A"]["content_from"] == rows["W1-CALL-A"]["id"] and "A kept" in by2["W2-CALL-A"]["manager"]["why"])
+    expect("W2: a copied work order never carries last week's manager keys into ACC / CON",
+           not set(manager.MANAGER_KEYS) & set(by2["W2-ACC"]) and "split" not in by2["W2-CON"])
+
+    reads.rate = 0.0005                                    # the forecast is far below 80% of the target
+    warn = planner.plan_customer("acme", reads, date(2026, 12, 21))
+    q = [a["question"] for a in warn["ask"] if a["question"]["reason"] == "forecast"]
+    expect("early warning: forecast < 80% -> volume raised inside the caps first (catch-up past +30%, within capacity)",
+           any("early warning" in n for n in warn["notes"])
+           and warn["channels"]["call"]["catch_up"] > w2["channels"]["call"]["catch_up"]
+           and all(c["size"] <= warn["capacity"][ch] for ch, c in warn["channels"].items()))
+    expect("early warning: still below -> one manager_change with budget / audience / offer / capacity / extend / "
+           "lower_target / keep, no stop", len(q) == 1 and q[0]["allowed_answers"] == list(manager.OPTIONS)
+           and warn["ask"][0]["task_row_id"] is None)
+    reads.decision_rows.append({"id": 95, "kind": "manager_change", "status": "open", "task_row_id": None,
+                                "question": {"reason": "forecast", "channel": None}})
+    expect("early warning: not asked again while one is open",
+           not [a for a in planner.plan_customer("acme", reads, date(2026, 12, 21))["ask"] if a["question"]["reason"] == "forecast"])
+    reads.decision_rows.pop()
+    reads.rate = 0.005
+
+    review.selftest(expect)

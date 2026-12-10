@@ -66,7 +66,8 @@ SQLite (`STATE_BACKEND=sqlite`, the throwaway file the selftest makes), e.g.
 - **`weekly/`:** Phase B planning (pure + FREE Supabase reads): `rates.py` (interested rates per channel from
   027 + reply labels, prior 300 x default; the realism check; `suggest`), `caps.py` (every sending limit, weekly
   capacity, even spread, catch-up <= +30%), `facts.py` (the sending facts, read-only), `targets.py` (the month's
-  target + lead budget), `planner.py` (the Monday batch). Live writes are in `orch/week.py` (`plan_at_load`, `week_tick`, the settle
+  target + lead budget), `planner.py` (the Monday batch), `manager.py` (winner, change-approach ladder, early warning;
+  pure), `review.py` (the Monday review, one LLM call through orch/week.py). Live writes are in `orch/week.py` (`plan_at_load`, `week_tick`, the settle
   guard). Only `master_agent.py` (`month_plan_targets`), `orch/load.py` (`plan_with_targets`, `weekly_mode`) and
   `orch/week.py` import it; check-imports enforces this.
   `python -m weekly selftest | rates | realism | plan [<customer>|--all] --dry [--today YYYY-MM-DD]`. Batch per version (`split`) and the 90-day cooldown live in
@@ -217,3 +218,31 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   company industry, reply / call labels + objections; real runs only. `python -m brain_memory rates [--all]`
   (read-only; `--all` = per industry over every customer). The `data/leads_inbox.json` lead fact is gone (it matched
   call ids from poll steps).
+
+## Phase B round 3b: the manager brain (decisions, 2026-12-10)
+
+- **Winner pick** (`weekly/manager.py`, run by the planner each Monday): per channel last week's A vs B from the task
+  results; W{n}-A copies the winner (work order `content_from` = its task row, `approach` = its angle; the runners
+  reuse its saved content: email the launch body's objective + emails, so the same `config_digest`; calls the agent's
+  welcome / system prompt; WhatsApp the work order + its Improve notes); W{n}-B is a new challenger (`challenge`).
+- **Change-approach ladder per channel**, stored in the W tasks' work order `manager.state` (rung, sends + signals since
+  the last change): 300 sends with 0 interested AND 0 warm, or 600 with at most 1 (`shortcut:` guess) -> next rung:
+  message (B) -> timing (B sends in the afternoon; email only, skipped elsewhere) -> audience -> offer (an open
+  `manager_change` with the channel's last task; the answer's note goes to B) -> shift (the channel keeps half, at least
+  `rates.MIN_WEEK`). A signal resets the count; the last rung stays. Never a stop.
+- **Early warning**: forecast = interested so far + rate x this week's sizes + base x later weeks. Below 80% of the
+  target -> catch-up without the +30% limit (within capacity and the budget), then still below -> one open
+  `manager_change` (no task; budget | audience | offer | capacity | extend | lower_target | keep; a note is required
+  except for keep). Answered budget / lower_target -> the number in the note goes into the run's `plan.targets` at the
+  next Monday (`targets.applied` = decision ids, once); audience -> W ACC / CON work orders `audience`; offer -> B.
+- **Monday review** (`weekly/review.py`, from `week_tick` after W{n+1} is added): code finds the first funnel stage
+  behind (accounts, contacts, sent, interested = target / Mondays); ONE LLM call explains it from the given data only;
+  any number not in the data -> the text is rejected (the code's numbers are saved alone). Saved as an answered
+  `weekly_review` (decided_by brain, never open; once per week; a failure never stops the tick). The platform shows
+  them read-only ("Monday reviews").
+- **Approval reuse for calls + WhatsApp** (`runner_kit.reuse_approval`): question `version` = a hash of the call agent
+  (welcome, system prompt, language, voice) / of the WhatsApp message inputs (work order content without week, split,
+  target or manager keys; the angle; the Improve notes; the profile). Same version approved 'yes' in a run of this
+  customer with the same test mode, never a `campaign_health` on it -> the brain answers 'yes' itself. Only for the
+  first question of a task (never after a feedback round).
+

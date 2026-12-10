@@ -182,6 +182,8 @@ export type ExecutionView = {
   weeks: { week: number | null; cards: TaskCard[] }[];
   openDecisions: DecisionCard[];
   review: ReviewView | null;
+  /** The Brain's Monday reviews of each week (read-only), newest first. */
+  weeklyReviews: { week: number | null; at: string; text: string; behind: string | null }[];
   plan: { objectives: string[]; blocked: string[]; kpisToTrack: string[]; revenue: Stat[] };
 };
 
@@ -253,6 +255,8 @@ const DECISION_TITLES: Record<string, string> = {
   brain_review: "Brain check of a task",
   campaign_health: "A campaign crossed a safety limit",
   budget_over: "Over this month's lead budget",
+  manager_change: "The weekly manager needs a decision",
+  weekly_review: "Monday review of last week",
   run_review: "Review of the run",
 };
 
@@ -505,6 +509,18 @@ export function buildExecutionView(input: {
       .map(([week, weekCards]) => ({ week, cards: weekCards })),
     openDecisions: decisions.filter((d) => d.status === "open").map((d) => decisionCard(d, taskIdOf, taskOf)),
     review,
+    weeklyReviews: decisions
+      .filter((d) => d.kind === "weekly_review")
+      .reverse()
+      .map((d) => {
+        const q = obj(d.question);
+        return {
+          week: num(q.week),
+          at: d.answered_at ?? d.created_at,
+          text: str(q.text) || str(d.reason),
+          behind: str(obj(q.numbers).first_behind) || null,
+        };
+      }),
     plan: {
       objectives: strings(plan.objectives),
       blocked: strings(plan.blocked_items),

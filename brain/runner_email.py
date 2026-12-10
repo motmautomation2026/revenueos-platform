@@ -62,7 +62,9 @@ import uuid
 
 import email_tool
 from quickicp import TEST_MODE, ToolError
-from runner_kit import RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate, list_clean
+from runner_kit import (
+    RunnerContext, RunnerResult, approved_version, contacts_split, dnc_filter, dnc_gate, list_clean, winner_output,
+)
 from state_store import owned_rows_output
 
 FEEDBACK_ROUNDS = 3              # feedback rounds on the samples; after that only yes or no
@@ -91,13 +93,16 @@ class RealEmailTools:
         order = {person_id: i for i, person_id in enumerate(ids)}
         return sorted(rows, key=lambda r: order.get(r["id"], 10**9))
 
-    def build_request(self, rows: list[dict]) -> dict:
-        """The launch body (LLM content, recipients, NEW reference) + the person id of each recipient."""
+    def build_request(self, rows: list[dict], copy: dict | None = None) -> dict:
+        """The launch body (LLM content, recipients, NEW reference) + the person id of each recipient.
+        copy: last week's winning launch body (W{n}-A): its content is reused as it was, no LLM."""
         import email_tool
         if not os.getenv("CLIENT_REFERENCE"):
             raise ToolError("STOPPED: CLIENT_REFERENCE is missing in .env; the runner only uses an existing account.")
+        content = email_tool.copied_content(copy) if copy else None
         body, person_ids = email_tool.build_launch_request(rows, understanding=self.understanding,
-                                                           work_order=self.work_order)
+                                                           work_order=self.work_order,
+                                                           write=(lambda: content) if content else None)
         return {"body": body, "person_ids": person_ids}
 
     def launch(self, body: dict) -> dict:
@@ -188,8 +193,9 @@ class FakeEmailTools:
     def people(self, customer, ids):
         return [dict(r) for r in self.rows if r["customer"] == customer and r["id"] in ids]
 
-    def build_request(self, rows):
+    def build_request(self, rows, copy=None):
         self.calls["build"] += 1
+        self.copied = copy
         chosen = rows if self.new_shape else rows[:3] if TEST_MODE else rows
         body = {"reference": f"MOTM-SELFTEST-HYPER-{uuid.uuid4().hex[:12]}",
                 "recipients": [{"email": f"team+hp{i}@test.example", "first_name": r["full_name"]}
@@ -328,25 +334,7 @@ def reusable_approval(ctx: RunnerContext, digest: str | None, reads=None) -> dic
     model, no campaign id) in any run of this customer with the same test mode, if NO task that version was approved
     on ever got a campaign_health warning. None = a person must be asked (new version, a warning, or no digest).
     """
-    if not digest:
-        return None
-    if reads is None:
-        from state_store import get_decisions, get_runs
-        reads = (get_runs, get_decisions)
-    get_runs, get_decisions = reads
-    yes, warned = [], set()
-    for run in get_runs(ctx.run["customer"]):
-        if bool(run.get("test_mode")) != bool(ctx.run.get("test_mode")):
-            continue
-        for d in get_decisions(run["id"]):
-            if (d["kind"] == "email_approve" and d["status"] == "answered" and d["answer"] == "yes"
-                    and (d.get("question") or {}).get("config_digest") == digest):
-                yes.append(d)
-            elif d["kind"] == "campaign_health":
-                warned.add(d.get("task_row_id"))
-    if not yes or any(d.get("task_row_id") in warned for d in yes):
-        return None
-    return yes[0]
+    return approved_version(ctx, "email_approve", "config_digest", digest, reads)
 
 
 # ================= THE RUNNER =================
@@ -371,7 +359,8 @@ def run_email(ctx: RunnerContext, tools) -> RunnerResult:
         if not rows:
             raise ToolError(f"STOPPED: all {len(dnc_skipped)} remaining contact(s) are do-not-contact for email "
                             "in the CRM; nothing to email.")
-        return {**tools.build_request(rows), "dnc_skipped": dnc_skipped, "cooldown_skipped": cooled,
+        copy = winner_output(ctx, "request")                  # W{n}-A: last week's winning content
+        return {**tools.build_request(rows, copy=(copy or {}).get("body")), "dnc_skipped": dnc_skipped, "cooldown_skipped": cooled,
                 "list_clean": cleaned}
     request = ctx.free_call("request", build, tool="email_tool")
     body, person_ids = request["body"], request["person_ids"]

@@ -26,7 +26,7 @@ import math
 from datetime import date, timedelta
 from types import SimpleNamespace
 
-from weekly import caps, rates
+from weekly import caps, manager, rates
 
 REPLACE_REASON = "replaced by weekly batches"
 PEOPLE_PER_COMPANY = 2        # shortcut: a guess used until this project has >= RATIO_MIN_ACCOUNTS done accounts
@@ -176,7 +176,7 @@ def template(tasks_by_run: list[list[dict]], agent: str, output: str) -> dict | 
 
 
 def work_order(base: dict, task_id: str, target: str, depends: list[str], week: int, monday: date, **extra) -> dict:
-    wo = {k: v for k, v in base.items() if k not in ("split", "variant", "week_start")}
+    wo = {k: v for k, v in base.items() if k not in ("split", "variant", "week_start", *manager.MANAGER_KEYS)}
     return {**wo, "task_id": task_id, "work_order_id": f"WO-{task_id}", "target": target, "depends_on": depends,
             "week": week, "week_start": monday.isoformat(), **extra}
 
@@ -324,7 +324,12 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
         out["notes"].append("NOT PLANNED (never blind), nothing closed: " + "; ".join(missing))
         return out
     replaced = replaceable(reads, tasks)
-    targets, full = run["plan"]["targets"], caps.weekly_capacity(facts)
+    decisions = reads.decisions(run["id"])
+    targets, changed = manager.target_updates(decisions, run["plan"]["targets"])   # answered budget / lower_target
+    out["notes"] += changed
+    if changed:
+        out["targets_update"] = targets
+    full = caps.weekly_capacity(facts)
     used = used_people(tasks, {t["id"] for t in replaced})
     left = max(0, targets["lead_budget"] - used)
     leads_cap = left // weeks_left
@@ -352,6 +357,7 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
         out["notes"].append("no channel can send this week, or no QuickICP work order to copy: nothing added, "
                             "nothing replaced")
         return out
+    out["ask"] = manage(out, channels, tasks, decisions, n, monday, capacity, full, room)
 
     ratio, ratio_note = people_per_company([tasks] + older)
     limits = staging()
@@ -364,8 +370,10 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
         accounts = min(accounts, limits.get("companies", accounts))
         out["notes"].append(staging_label(limits))
     ids = {"acc": [f"W{n}-ACC"], "con": [f"W{n}-CON"]}
-    out["add"] = [work_order(acc, ids["acc"][0], f"{accounts} accounts", [], week, monday),
-                  work_order(con, ids["con"][0], f"{leads} contacts", ids["acc"], week, monday)]
+    audience = manager.audience_offer(decisions).get("audience")      # the manager's answered audience change
+    who = {"audience": audience} if audience else {}
+    out["add"] = [work_order(acc, ids["acc"][0], f"{accounts} accounts", [], week, monday, **who),
+                  work_order(con, ids["con"][0], f"{leads} contacts", ids["acc"], week, monday, **who)]
     for channel, c in channels.items():
         halves = {"A": math.ceil(c["size"] / 2), "B": c["size"] // 2}
         for index, (variant, count) in enumerate(halves.items()):
@@ -373,13 +381,70 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
                 task_id = f"W{n}-{CODE[channel]}-{variant}"
                 ids.setdefault(channel, []).append(task_id)
                 out["add"].append(work_order(c["work_order"], task_id, f"{count} {UNIT[channel]}", ids["con"],
-                                             week, monday, split=[index, 2], variant=variant))
+                                             week, monday, split=[index, 2], variant=variant,
+                                             **c["versions"][variant]))
     out["add"] += inherit_gates(out["add"], tasks, replaced, ids, n, week, monday)
     out["notes"].append(ratio_note)
     out["channels"] = channels
     out["replace"] = replacement(reads, run, tasks, replaced, ids)
     out["guards"] = guard_counts(reads, customer)
     return out
+
+
+def manage(out: dict, channels: dict, tasks: list[dict], decisions: list[dict], n: int, monday: date,
+           capacity: dict, full: dict, room: int) -> list[dict]:
+    """
+    The manager's rules (weekly/manager.py) on this week's channels: last week's winner -> A (its content copied),
+    a challenger B, the change-approach ladder, then the early warning. Sets channels[ch]['versions'] and sizes;
+    returns the manager_change decisions to open (a person decides; never a stop-channel option).
+    """
+    by_id = {t["task_id"]: t for t in tasks if is_weekly(t)}
+    is_open = lambda reason, ch=None: any(d["kind"] == "manager_change" and d["status"] == "open"
+                                          and (d.get("question") or {}).get("reason") == reason
+                                          and (d.get("question") or {}).get("channel") == ch for d in decisions)
+    offer, ask = manager.audience_offer(decisions).get("offer"), []
+    for channel, c in channels.items():
+        last = {v: by_id.get(f"W{n - 1}-{CODE[channel]}-{v}") for v in ("A", "B")}
+        last = {v: t for v, t in last.items() if t}
+        a, b = {}, {"challenge": manager.CHALLENGE[None]}
+        if last:
+            m = manager.channel_week(channel, last, decisions)
+            state = {"state": m["state"], "winner": m["winner"], "why": m["why"]}
+            a = {"manager": state, **({"content_from": m["content_from"]} if m["content_from"] else {}),
+                 **({"approach": m["approach"]} if m["approach"] else {})}
+            b = {"manager": state, "challenge": m["challenge"], **({"timing": m["timing"]} if m["timing"] else {})}
+            out["notes"] += [f"{channel}: W{n - 1} {m['why']} -> W{n}-{CODE[channel]}-A copies it"] + m["notes"]
+            c["size"] = manager.shifted(c["size"], m["share"])
+            if m["share"] < 1:
+                out["notes"].append(f"{channel}: volume shifted to the other channels, {c['size']} this week "
+                                    f"(at least {rates.MIN_WEEK})")
+            if m["ask"] and not is_open("ladder", channel):
+                row = (last.get("A") or last.get("B"))["id"]
+                ask.append({"task_row_id": row, "question": manager.ladder_question(channel, m["ask"], monday,
+                                                                                     f"W{n - 1}-{CODE[channel]}")})
+        if offer:
+            b["challenge"] = f"Version B tests this OFFER chosen by the manager: {offer}"
+        c["versions"] = {"A": a, "B": b}
+
+    target, r = (out["targets"].get("target_interested") or 0), out["rates"]
+    if not target:
+        return ask
+    so_far = manager.interested_so_far(tasks, OUTREACH)
+    base = {ch: capacity[ch] for ch in channels}
+    sizes = lambda: {ch: c["size"] for ch, c in channels.items()}
+    before = manager.forecast(so_far, sizes(), base, out["weeks"], r)
+    if before >= manager.WARNING * target:
+        return ask
+    for ch, c in channels.items():                   # 1. raise volume inside the caps: catch-up without the +30% limit
+        lift = max(0, min(c["behind"] - c["catch_up"], full[ch] - c["size"], room))
+        c["size"] += lift
+        c["catch_up"] += lift
+    after = manager.forecast(so_far, sizes(), base, out["weeks"], r)
+    out["notes"].append(f"early warning: forecast {before:.1f} of {target} interested (< {manager.WARNING:.0%}); "
+                        f"volume raised inside the caps -> {after:.1f}")
+    if after < manager.WARNING * target and not is_open("forecast"):
+        ask.append({"task_row_id": None, "question": manager.forecast_question(target, so_far, before, after, monday)})
+    return ask
 
 
 def replacement(reads, run: dict, tasks: list[dict], replaced: list[dict], ids: dict) -> dict:

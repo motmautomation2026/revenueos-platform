@@ -589,6 +589,21 @@ def pick_samples(recipients: list[dict], n: int = SAMPLE_PEOPLE) -> list[str]:
     return [p["email"] for p in picked]
 
 
+def copied_content(body: dict) -> "CampaignContent | None":
+    """A saved launch body -> its content again (W{n}-A reuses last week's winner: same objective + emails = the same
+    config_digest, so its approval can be reused). None if it cannot be rebuilt (e.g. a STANDARD body: no objective)."""
+    try:
+        objective = {k: v for k, v in (body.get("objective") or {}).items() if k != "email_format"}
+        return CampaignContent(campaign_name=body["campaign"]["name"].rsplit(" · ", 1)[0],
+                               campaign_description=body["campaign"].get("description") or "",
+                               objective=objective, emails=body["emails"])
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return None
+
+
+TIMING_WINDOWS = {"afternoon": ("13:00:00", "17:30:00")}   # weekly/manager.py's timing rung (version B)
+
+
 def build_launch_request(rows: list[dict], *, understanding: dict, work_order: dict,
                          write=None) -> tuple[dict, list]:
     """
@@ -621,7 +636,7 @@ def build_launch_request(rows: list[dict], *, understanding: dict, work_order: d
         "schedule": {
             "timezone": "Asia/Kolkata",
             "weekdays": [1, 2, 3, 4, 5],
-            "window_start_local": "09:30:00",
+            "window_start_local": TIMING_WINDOWS.get(work_order.get("timing"), ("09:30:00",))[0],
             "window_end_local": "17:30:00",
             "daily_limit": DAILY_LIMIT,
         },

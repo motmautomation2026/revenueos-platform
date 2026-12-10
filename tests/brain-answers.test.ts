@@ -16,6 +16,7 @@ test("the app allows exactly the answers the Brain's own code allows", () => {
   // These two are recorded by the Brain itself and are never open for a person.
   delete brain.brain_review;
   delete brain.run_review;
+  delete brain.weekly_review;
 
   const app = Object.fromEntries(Object.entries(ALLOWED_ANSWERS).map(([kind, answers]) => [kind, [...answers].sort()]));
   assert.deepEqual(app, brain);
@@ -110,4 +111,21 @@ test("budget over: trim first, allow asks for confirmation, stop stops the task"
   assert.match(options[1].confirm!, /lead budget/);
   assert.equal(answerProblem("budget_over", "trim", ""), null);
   assert.match(answerProblem("budget_over", "yes", "")!, /Choose one of: trim, allow, stop/);
+});
+
+test("manager change: every option but keep needs a note, never a stop option, keep = change nothing", () => {
+  const offered = ["audience", "budget", "capacity", "extend", "keep", "lower_target", "offer"];
+  const options = answerOptions("manager_change", offered);
+  assert.deepEqual(options.map((o) => o.answer).sort(), offered);
+  assert.ok(!options.some((o) => o.answer === "stop"));
+  assert.equal(options.find((o) => o.answer === "keep")!.label, "Change nothing");
+  assert.match(answerProblem("manager_change", "budget", "")!, /new number/);
+  assert.match(answerProblem("manager_change", "offer", " ")!, /change in the note/);
+  assert.equal(answerProblem("manager_change", "lower_target", "6 interested"), null);
+  assert.equal(answerProblem("manager_change", "keep", ""), null);
+  // The weekly review is recorded by the Brain and shown read-only: no buttons.
+  assert.deepEqual(answerOptions("weekly_review", ["saved"]), []);
+  // The same note rule in the Brain.
+  const source = readFileSync("brain/orch/answer.py", "utf8");
+  assert.match(source, /\("manager_change", a\) for a in \("budget", "audience", "offer", "capacity", "extend", "lower_target"\)/);
 });

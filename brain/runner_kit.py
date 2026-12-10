@@ -389,7 +389,71 @@ def list_clean(ctx, channel: str, people: list[dict], mx=None) -> tuple[list[dic
     return kept, counts
 
 
-MX_LOOKUP = None    # None = list_clean.mx_lookup (DNS over HTTPS); a selftest sets a fake
+MX_LOOKUP = None    # None = list_clean.mx_lookup (the system DNS resolver); a selftest sets a fake
+
+
+# ================= WEEKLY WINNER + APPROVAL REUSE =================
+
+def winner_output(ctx, step: str) -> dict | None:
+    """
+    W{n}-A copies last week's winning version (weekly/manager.py: work order content_from = the winner's task row):
+    that task's latest done `step` output (its saved request), or None (no winner / not built).
+    """
+    row = (ctx.task.get("work_order") or {}).get("content_from")
+    if not row:
+        return None
+    done = [s for s in get_steps(row) if s["step"] == step and s["status"] == "done"]
+    return done[-1]["output"] if done else None
+
+
+def winner_feedback(ctx, kind: str) -> list[str]:
+    """The winner task's answered 'feedback' notes of this decision kind (its content was rewritten with them)."""
+    row = (ctx.task.get("work_order") or {}).get("content_from")
+    return [d["reason"] or "" for d in get_decisions(ctx.run["id"]) if row and d["task_row_id"] == row
+            and d["kind"] == kind and d["status"] == "answered" and d["answer"] == "feedback"]
+
+
+def version_hash(data) -> str:
+    """A short, stable hash of one content version (calls: the agent script; WhatsApp: the message inputs)."""
+    import hashlib
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
+
+
+def approved_version(ctx, kind: str, field_name: str, value, reads=None) -> dict | None:
+    """
+    An earlier 'yes' (kind) whose question[field_name] == value, in any run of this customer with the SAME test mode,
+    if NO task that version was approved on ever got a campaign_health warning. None = a person must be asked.
+    """
+    if not value:
+        return None
+    if reads is None:
+        from state_store import get_runs
+        reads = (get_runs, get_decisions)
+    get_runs, read_decisions = reads
+    yes, warned = [], set()
+    for run in get_runs(ctx.run["customer"]):
+        if bool(run.get("test_mode")) != bool(ctx.run.get("test_mode")):
+            continue
+        for d in read_decisions(run["id"]):
+            if (d["kind"] == kind and d["status"] == "answered" and d["answer"] == "yes"
+                    and (d.get("question") or {}).get(field_name) == value):
+                yes.append(d)
+            elif d["kind"] == "campaign_health":
+                warned.add(d.get("task_row_id"))
+    if not yes or any(d.get("task_row_id") in warned for d in yes):
+        return None
+    return yes[0]
+
+
+def reuse_approval(ctx, kind: str, question: dict, field_name: str = "version") -> dict | None:
+    """The same approved version, never warned about: the brain records the 'yes' itself. -> the earlier decision."""
+    prior = approved_version(ctx, kind, field_name, question.get(field_name))
+    if prior:
+        from state_store import record_decision
+        record_decision(ctx.run["id"], kind, "yes", "brain",
+                        f"same version ({field_name} {question[field_name]}) as approved in decision #{prior['id']}; "
+                        "no campaign_health warning on it", question=question, task_row_id=ctx.task["id"])
+    return prior
 
 
 class CrmWait(ToolError):

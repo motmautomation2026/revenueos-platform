@@ -146,6 +146,10 @@ ALLOWED_ANSWERS = {
     "job_dead": {"raised"},                            # a brain_jobs job failed max_attempts times (recorded, never open)
     "budget_over": {"trim", "allow", "stop"},          # a paid contacts buy would pass the month's lead budget (OPEN for a
                                                        #  person; trim = buy only what is left, allow = buy it all)
+    "manager_change": {"budget", "audience", "offer", "capacity", "extend", "lower_target", "keep"},
+                                                       # the weekly manager (weekly/manager.py; OPEN for a person, with a
+                                                       #  note): the early warning or a change-approach rung. Never a stop
+    "weekly_review": {"saved"},                        # the Monday review of last week (recorded, never open)
     "campaign_health": {"keep", "stop"},               # a running campaign tripped a guard (campaign_monitor; OPEN for a
                                                        #  person; stop = the monitor stops it once; email: in the tool)
     "review_action_1": {"accept", "reject"},           # a suggested action from a review (human decides;
@@ -818,7 +822,8 @@ def open_decision(run_id: int, kind: str, question: dict, task_row_id: int | Non
     question['allowed_answers'] may narrow the answers for THIS question (e.g. no 'feedback' when no rounds
     are left); it is always kept inside the kind's ALLOWED_ANSWERS, and answer_decision enforces it.
     """
-    check_value(kind, set(ALLOWED_ANSWERS) - {"brain_review", "run_review", "memory", "campaign_stalled", "job_dead"}, "decision kind to ask")
+    check_value(kind, set(ALLOWED_ANSWERS) - {"brain_review", "run_review", "memory", "campaign_stalled", "job_dead",
+                                             "weekly_review"}, "decision kind to ask")
     existing = get_open_decision(run_id, kind, task_row_id)
     if existing:
         return existing

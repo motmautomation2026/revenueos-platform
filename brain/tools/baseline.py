@@ -254,7 +254,7 @@ def check_imports() -> bool:
                     "orch": {"write"}},                                     # brain_log.write
                    {"master_agent.py": {"month_plan_targets"}, "orch/load.py": {"plan_with_targets", "weekly_mode"},
                     "orch/week.py": {"weekly_mode", "REPLACE_REASON", "Reads", "mondays", "plan_customer", "report",
-                                     "run_month"}},
+                                     "run_month", "numbers", "review"}},
                    "run_cli, the Supabase client and state_store reads, the cooldown read and the log"),
     }
     ours = {f[:-3] for f in os.listdir(ROOT) if f.endswith(".py")} | {"orch", "orch_tests", "tools", "archive"} | set(packages)

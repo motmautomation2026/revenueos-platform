@@ -53,7 +53,11 @@ def selftest_calls() -> bool:
         cmd_answer(customer, decision(run)["id"], "yes", "call our test phones")
         return run
 
+    import runner_calls
+    from state_store import record_decision, update_task
     saved_flags = (quickhowl.TEST_MODE, quickhowl.REAL_CALLS_ENABLED)
+    real_reuse = runner_calls.reuse_approval                       # every test shares one customer: reuse only in Q3c-e
+    runner_calls.reuse_approval = lambda ctx, kind, question, field_name="version": None
     try:
         # Q1-Q3. all line types called; test numbers only; stored -> call_start -> start -> done at launch
         fake = FakeCallTools(rows)
@@ -74,6 +78,59 @@ def selftest_calls() -> bool:
                and task["result"]["dnc_skipped"] == [] and "outcomes" not in task["result"])
         expect("Q3b the automatic list clean ran before the pick and its counts are on the task (nobody dropped)",
                task["result"]["list_clean"] == {"checked": 5, "kept": 5, "dropped": {}})
+
+        # Q3c-e. approval reuse: the same script version a person approved (Q3), never warned about -> the brain says yes
+        runner_calls.reuse_approval = real_reuse
+        first, first_run = task, run
+        try:
+            fake = FakeCallTools(rows)
+            run = setup("2034-01", fake)
+            cmd_run(customer, "2034-01")
+            d = decision(run)
+            expect("Q3c the same call script version (hash) as Q3's 'yes', same test mode, no warning -> answered "
+                   "'yes' by the brain, started without a person",
+                   d["status"] == "answered" and d["decided_by"] == "brain"
+                   and d["question"]["version"] == decision(first_run)["question"]["version"]
+                   and fake.calls["start"] == 1 and t2(run)["status"] == "done")
+            record_decision(run["id"], "campaign_health", "keep", "user", "bounce", task_row_id=t2(run)["id"])
+            fake = FakeCallTools(rows)
+            run = setup("2034-02", fake)
+            cmd_run(customer, "2034-02")
+            expect("Q3d that version got a campaign_health warning -> a person is asked again",
+                   decision(run)["status"] == "open" and fake.calls["start"] == 0)
+            fake = FakeCallTools(rows)
+            run = setup("2034-03", fake)
+            t = t2(run)
+            update_task(t["id"], work_order={**t["work_order"], "content_from": first["id"]})
+            cmd_run(customer, "2034-03")
+            expect("Q3e W{n}-A (content_from = last week's winner): the winner's saved script is used, no new one",
+                   fake.script == {"welcome_message": None, "system_prompt": "auto prompt", "language": "hinglish"})
+        finally:
+            runner_calls.reuse_approval = lambda ctx, kind, question, field_name="version": None
+
+        # Q3f. the copy and version rules of the other channels (pure)
+        import email_tool
+        from runner_whatsapp import message_version
+        body = {"campaign": {"name": "Acme - CFO - Dec 2026 · 101500", "description": "d"},
+                "objective": {"objective": "o", "offer": "f", "cta": "A short call?", "target": "CFOs",
+                              "problem_solved": "p", "tone": "t", "must_mention": ["SAP"], "never_say": [],
+                              "email_format": "TEXT"},
+                "emails": [{"subject": "Hi", "body_html": "<p>x</p>", "preheader": "h", "wait_days_before": 0}]}
+        copied = email_tool.copied_content(body)
+        expect("Q3f email: W{n}-A rebuilds the winner's content as it was (name without the launch stamp, the objective "
+               "without the tool's format) -> the same config_digest; a body that cannot be rebuilt -> None (LLM)",
+               copied.campaign_name == "Acme - CFO - Dec 2026" and copied.emails[0].subject == "Hi"
+               and "email_format" not in copied.objective.model_dump() and email_tool.copied_content({}) is None)
+        b = {"task_id": "W1-WA-B", "week": 1, "week_start": "2026-12-14", "split": [1, 2], "variant": "B",
+             "target": "20 messages", "instructions": ["x"], "challenge": "new angle"}
+        a = {"task_id": "W2-WA-A", "week": 2, "week_start": "2026-12-21", "split": [0, 2], "variant": "A",
+             "target": "30 messages", "instructions": ["x"], "approach": "new angle", "content_from": 5,
+             "manager": {"winner": "B"}}
+        expect("Q3f WhatsApp: the version = content inputs only (week, split, target, manager keys skipped; the winner's "
+               "angle kept on A as 'approach'); a different note or angle = a new version",
+               message_version(b, ["shorter"], {"p": 1}) == message_version(a, ["shorter"], {"p": 1})
+               != message_version(a, [], {"p": 1}) and message_version({**a, "approach": "other"}, ["shorter"], {"p": 1})
+               != message_version(a, ["shorter"], {"p": 1}))
 
         # Q2. Quickhowl's own safety checks (module flags switched for this check only)
         quickhowl.TEST_MODE, quickhowl.REAL_CALLS_ENABLED = False, False
@@ -368,6 +425,7 @@ def selftest_calls() -> bool:
         print(f"  FAIL  {error}")
     finally:
         WIRED_RUNNERS["calls"] = real_entry
+        runner_calls.reuse_approval = real_reuse
         quickhowl.TEST_MODE, quickhowl.REAL_CALLS_ENABLED = saved_flags
         total, left = sweep_selftest_runs(customer)
         print(f"  {'FAIL' if left else 'PASS'}  cleanup: {total} test rows deleted, {'SOME' if left else 'none'} left")

@@ -28,8 +28,8 @@ def is_closed(run: dict) -> bool:
 
 
 def close_answer(kind: str) -> str:
-    """The answer that ends an open decision of this kind WITHOUT doing anything: stop, else no, else reject."""
-    for answer in ("stop", "no", "reject"):
+    """The answer that ends an open decision of this kind WITHOUT doing anything: stop, else no, else reject, else keep."""
+    for answer in ("stop", "no", "reject", "keep"):
         if answer in ALLOWED_ANSWERS[kind]:
             return answer
     raise ToolError(f"STOPPED: no closing answer for decision kind '{kind}'; nothing was changed.")

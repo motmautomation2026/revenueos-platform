@@ -11,6 +11,11 @@ from orchestrator import *
 from orch_tests.common import expect, fake_work_orders, raises, run_work_orders, sweep_selftest_runs
 
 
+
+def fake_review_llm():
+    """The Monday review's LLM in selftests: a fixed answer (never a real call)."""
+    return lambda schema, prompt, name: schema(cause="fake cause from the stage numbers", next_step="fake next step")
+
 def selftest_load() -> bool:
     """Exercise load / status / next / answer on a selftest-* customer; delete every row at the end."""
     customer = "selftest-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
@@ -339,8 +344,8 @@ def selftest_weekly_gates() -> bool:
     plan = {"month": "December 2026", "tasks": [], "suggested_target": 1, "lead_budget": 350, "revenue_analysis": {},
             "objectives": ["Generate 10-12 qualified leads/enquiries", "Reach 250-350 contacts"]}
     key = f"selftest-gates-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}"
-    saved = (week.week_reads, week.week_today, os.environ.pop("WEEKLY_MODE", None))
-    week.week_reads, week.week_today = FakeWeekReads, (lambda: date(2026, 12, 9))
+    saved = (week.week_reads, week.week_today, os.environ.pop("WEEKLY_MODE", None), week.week_ask)
+    week.week_reads, week.week_today, week.week_ask = FakeWeekReads, (lambda: date(2026, 12, 9)), fake_review_llm
     ok = False
 
     def by_id():
@@ -384,11 +389,16 @@ def selftest_weekly_gates() -> bool:
         expect("W2: no content / training gates again (T7 done is reused); no weekly list approval (W1 only)",
                tasks["W2-ACC"]["depends_on"] == ["T1"] and not any(t.startswith("W2-LIST") for t in tasks)
                and all(tasks[t]["depends_on"] == ["W2-CON", "T7", "T5"] for t in ("W2-EMAIL-A", "W2-CALL-B")))
+        reviews = [d for d in ss.get_decisions(run["id"]) if d["kind"] == "weekly_review"]
+        expect("W2 added -> W1's Monday review saved once as an answered weekly_review (code: first stage behind = "
+               "sent; the explanation from the (fake) LLM)",
+               len(reviews) == 1 and reviews[0]["status"] == "answered" and reviews[0]["decided_by"] == "brain"
+               and reviews[0]["question"]["numbers"]["first_behind"] == "sent" and "fake cause" in reviews[0]["reason"])
         done("W2-ACC", "W2-CON")
         expect("W2 contacts done: W2 outreach can start (no human list check)", "W2-EMAIL-A" in ready())
         ok = True
     finally:
-        week.week_reads, week.week_today = saved[0], saved[1]
+        week.week_reads, week.week_today, week.week_ask = saved[0], saved[1], saved[3]
         if saved[2] is not None:
             os.environ["WEEKLY_MODE"] = saved[2]
         expect("gates selftest rows deleted", not sweep_selftest_runs(key)[1])
@@ -423,8 +433,8 @@ def selftest_weekly_anvixa_dec() -> bool:
     plan = {"month": "December 2026", "tasks": [], "suggested_target": 1, "lead_budget": 200, "revenue_analysis": {},
             "objectives": ["Generate 10-12 qualified leads/enquiries"]}
     key = f"selftest-anvixa-dec-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}"
-    saved = (week.week_reads, week.week_today, os.environ.pop("WEEKLY_MODE", None))
-    week.week_reads, week.week_today = FakeWeekReads, (lambda: date(2026, 12, 9))
+    saved = (week.week_reads, week.week_today, os.environ.pop("WEEKLY_MODE", None), week.week_ask)
+    week.week_reads, week.week_today, week.week_ask = FakeWeekReads, (lambda: date(2026, 12, 9)), fake_review_llm
     ok = False
     try:
         run, _ = load_run(key, "2026-12", orders, plan, {}, True, proof)
@@ -459,7 +469,7 @@ def selftest_weekly_anvixa_dec() -> bool:
                and not any(t.startswith("W2-LIST") for t in tasks) and "W2-CON" in tasks["W2-CALL-A"]["depends_on"])
         ok = True
     finally:
-        week.week_reads, week.week_today = saved[0], saved[1]
+        week.week_reads, week.week_today, week.week_ask = saved[0], saved[1], saved[3]
         if saved[2] is not None:
             os.environ["WEEKLY_MODE"] = saved[2]
         expect("anvixa selftest rows deleted", not sweep_selftest_runs(key)[1])
@@ -486,8 +496,8 @@ def selftest_weekly_live() -> bool:
     plan = {"month": "December 2026", "tasks": [], "suggested_target": 2, "lead_budget": 400, "revenue_analysis": {}}
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
     on, off = f"selftest-weekly-{stamp}", f"selftest-weekly-off-{stamp}"
-    saved = (week.week_reads, week.week_today, os.environ.pop("WEEKLY_MODE", None))
-    week.week_reads, week.week_today = FakeWeekReads, (lambda: date(2026, 12, 9))
+    saved = (week.week_reads, week.week_today, os.environ.pop("WEEKLY_MODE", None), week.week_ask)
+    week.week_reads, week.week_today, week.week_ask = FakeWeekReads, (lambda: date(2026, 12, 9)), fake_review_llm
     ok = False
     try:
         run, _ = load_run(on, "2026-12", orders, plan, {}, False, proof)
@@ -540,7 +550,7 @@ def selftest_weekly_live() -> bool:
                and week.week_tick(off, "selftest") == "weekly: WEEKLY_MODE off")
         ok = True
     finally:
-        week.week_reads, week.week_today = saved[0], saved[1]
+        week.week_reads, week.week_today, week.week_ask = saved[0], saved[1], saved[3]
         os.environ.pop("WEEKLY_MODE", None)
         if saved[2] is not None:
             os.environ["WEEKLY_MODE"] = saved[2]

@@ -413,6 +413,8 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
 
       {view.review && <Review review={view.review} />}
 
+      {view.weeklyReviews.length > 0 && <WeeklyReviews items={view.weeklyReviews} />}
+
       <MonthPlan plan={view.plan} />
 
       <p className="text-xs text-muted-foreground">
@@ -421,6 +423,25 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
         itself never sends an email, makes a call or buys data.
       </p>
     </div>
+  );
+}
+
+function WeeklyReviews({ items }: { items: ExecutionView["weeklyReviews"] }) {
+  return (
+    <section className="grid gap-3">
+      <SectionTitle>Monday reviews</SectionTitle>
+      <ul className="grid gap-2">
+        {items.map((item, i) => (
+          <li key={`${item.week}-${i}`} className="grid gap-1 rounded-xl border p-3 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>{item.week ? `Week ${item.week}` : "Week"}{item.behind ? ` · behind at: ${item.behind}` : ""}</span>
+              <span>{dateTime.format(new Date(item.at))}</span>
+            </div>
+            <p className="leading-relaxed">{item.text}</p>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

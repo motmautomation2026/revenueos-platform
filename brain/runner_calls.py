@@ -47,7 +47,10 @@ import os
 import uuid
 
 from quickicp import TEST_MODE, ToolError
-from runner_kit import RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate, list_clean
+from runner_kit import (
+    RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate, list_clean, reuse_approval, version_hash,
+    winner_output,
+)
 from state_store import owned_rows_output
 
 
@@ -139,10 +142,12 @@ class FakeCallTools:
 
     def build_request(self, contacts, voice=None, script=None):
         self.calls["build"] += 1
+        self.script = script
         agent = voice or {"name": "Simran", "language": "hinglish"}
         return {"client_reference": "selftest", "reference": f"motm-selftest-call-{uuid.uuid4().hex[:12]}",
                 "contacts": contacts, "agent": {"name": agent.get("name", "Simran"),
-                                                "language": agent.get("language", "hinglish")}}
+                                                "language": agent.get("language", "hinglish"),
+                                                "system_prompt": (script or {}).get("system_prompt") or "auto prompt"}}
 
     def launch(self, request, auto_start):
         from runner_quickicp_accounts import SimulatedCrash
@@ -215,6 +220,9 @@ def run_calls(ctx: RunnerContext, tools) -> RunnerResult:
     from supabase_store import agent_voice, agent_script
     voice = agent_voice(customer)
     script_override = agent_script(customer)
+    winner = (winner_output(ctx, "request") or {}).get("agent")      # W{n}-A: last week's winning script, as it was
+    if winner and winner.get("system_prompt"):
+        script_override = {k: winner.get(k) for k in ("welcome_message", "system_prompt", "language")}
     request = ctx.free_call("request",
                             lambda: tools.build_request(picked["contacts"], voice=voice, script=script_override),
                             tool="quickhowl")
@@ -257,14 +265,20 @@ def run_calls(ctx: RunnerContext, tools) -> RunnerResult:
             return RunnerResult.stopped(f"calls not started (decision #{decision['id']}): {decision['reason']}. "
                                         "The campaign stays stored; nobody is called.")
         if not (decision and decision["status"] == "answered" and decision["answer"] == "yes"):
-            return RunnerResult.waiting("call_start", {
+            agent = request.get("agent") or {}
+            question = {
                 "text": f"{task['task_id']}: START calling {len(request['contacts'])} contact(s)"
                         + f" [{tools.dnd()[1]}]"
                         + (" (TEST MODE: only our own test numbers ring)" if TEST_MODE else "")
                         + "? Calls run 09:00-19:00 Mon-Sat, one at a time. yes = start, no = stop (nobody is called).",
                 "reference": reference,
                 "contacts": [{"name": c.get("name"), "company": c.get("company"), "phone": c.get("phone")}
-                             for c in request["contacts"]]})
+                             for c in request["contacts"]],
+                "version": version_hash({k: agent.get(k) for k in ("welcome_message", "system_prompt", "language",
+                                                                  "voice_id")})}
+            # the same script + voice a person approved before, never warned about: the brain says yes itself
+            if decision is not None or not reuse_approval(ctx, "call_start", question):
+                return RunnerResult.waiting("call_start", question)
         # A4: the CRM's do-not-contact list again, right before anyone is called (test numbers: ids only)
         dnc_gate(ctx, "call", picked["person_ids"], phones=[] if TEST_MODE else [c.get("phone") for c in request["contacts"]])
         # 5. start (PAID; the identical request with auto_start true)
