@@ -3,7 +3,7 @@
 import { requireProject } from "@/lib/auth";
 import { brainCustomerFor } from "@/lib/brain/read";
 import { loadLandingCredentials, loadLandingGeneration, type LpGenerationStatus } from "@/lib/brain/landingpage";
-import { lpEnsureAccount, lpGenerate, lpPublish, type LpAccount } from "@/lib/brain/landingpage-tool";
+import { lpEnsureAccount, lpGenerate, lpPreview, lpPublish, type LpAccount } from "@/lib/brain/landingpage-tool";
 
 export type LpAccountResult = { ok: true; account: LpAccount } | { ok: false; error: string };
 
@@ -88,6 +88,20 @@ export async function publishLandingPage(input: unknown): Promise<LpPublishActio
   const r = await lpPublish(ref, creds.email, creds.password, generationId);
   if (!r.ok) return { ok: false, error: r.error ?? "Couldn't publish the page." };
   return { ok: true };
+}
+
+export type LpPreviewActionResult = { ok: true; url: string; available: boolean } | { ok: false; error: string };
+
+/** Owner-only: mint a short-lived preview URL for a built page (before it is published). */
+export async function previewLandingPage(input: unknown): Promise<LpPreviewActionResult> {
+  const { projectId, targetProjectId } = (input ?? {}) as { projectId?: string; targetProjectId?: string };
+  if (!projectId || !targetProjectId) return { ok: false, error: "Missing project or page." };
+  await requireProject(projectId);
+  const ref = await brainCustomerFor(projectId);
+  if (!ref) return { ok: false, error: "This project is not linked to a Brain account yet." };
+  const r = await lpPreview(ref, targetProjectId);
+  if (!r.ok || !r.url) return { ok: false, error: r.error ?? "Couldn't open a preview." };
+  return { ok: true, url: r.url, available: r.available };
 }
 
 export type LpStatusResult = { ok: true; status: LpGenerationStatus } | { ok: false; error: string };

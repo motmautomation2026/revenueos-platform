@@ -2,19 +2,42 @@ import type { Metadata } from "next";
 import { ExternalLink } from "lucide-react";
 import { requireProject } from "@/lib/auth";
 import { loadLandingPage, LP_STAGES } from "@/lib/brain/landingpage";
+import { lpPreview } from "@/lib/brain/landingpage-tool";
 import { EmptyTool, SectionTitle, StatTile, dateTime, number } from "@/components/brain/parts";
 import { cn } from "@/lib/utils";
 import { LandingBuilder } from "./builder";
 import { PublishButton } from "./publish-button";
+import { PreviewButton } from "./preview-button";
 
 export const metadata: Metadata = { title: "Landing Page" };
 
 const TOOL_URL = process.env.LANDINGPAGE_TOOL_URL ?? "https://revenueoslandingpage.forgegrowth.agency";
 
+/** Has the latest build reached `target` (or a later stage) in the pipeline order? */
+function reachedStage(stage: string | null, target: string): boolean {
+  if (!stage) return false;
+  const i = LP_STAGES.indexOf(stage as (typeof LP_STAGES)[number]);
+  return i >= 0 && i >= LP_STAGES.indexOf(target as (typeof LP_STAGES)[number]);
+}
+
 export default async function LandingPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const { project } = await requireProject(id);
   const lp = await loadLandingPage(project.id);
+
+  // The most recent page that has been built (reached preview_ready, not failed) — its preview is
+  // shown inline by default below, so the user sees the page without clicking anything.
+  const latestBuilt = lp.projects.find((p) => reachedStage(p.stage, "preview_ready") && p.stageStatus !== "failed");
+  let defaultPreview: { projectId: string; companyName: string | null; url: string | null; available: boolean } | null = null;
+  if (lp.clientReference && latestBuilt) {
+    const pv = await lpPreview(lp.clientReference, latestBuilt.id);
+    defaultPreview = {
+      projectId: latestBuilt.id,
+      companyName: latestBuilt.companyName,
+      url: pv.ok ? pv.url : null,
+      available: pv.available,
+    };
+  }
 
   const header = (
     <div className="grid gap-2">
@@ -54,10 +77,44 @@ export default async function LandingPage({ params }: { params: Promise<{ id: st
             <StatTile label="Leads" value={number.format(lp.totals.leads)} note="From the pages' contact forms" />
           </div>
 
+          {defaultPreview && (
+            <div className="grid gap-3">
+              <SectionTitle
+                aside={
+                  defaultPreview.url ? (
+                    <a href={defaultPreview.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">
+                      Open full <ExternalLink className="size-3.5" aria-hidden />
+                    </a>
+                  ) : undefined
+                }
+              >
+                Preview{defaultPreview.companyName ? ` · ${defaultPreview.companyName}` : ""}
+              </SectionTitle>
+              {defaultPreview.url ? (
+                <div className="overflow-hidden rounded-xl border bg-background">
+                  <iframe
+                    src={defaultPreview.url}
+                    title="Landing page preview"
+                    className="h-[70vh] w-full"
+                    sandbox="allow-scripts allow-same-origin allow-popups"
+                  />
+                </div>
+              ) : (
+                <EmptyTool>
+                  {defaultPreview.available
+                    ? "Couldn't open the preview just now — try the Preview button below, or reload."
+                    : "The built page isn't on the tool server yet. Rebuild it, or wait for the current build to finish."}
+                </EmptyTool>
+              )}
+            </div>
+          )}
+
           <div className="grid gap-3">
             <SectionTitle>Pages</SectionTitle>
             <div className="grid gap-2">
-              {lp.projects.map((p) => (
+              {lp.projects.map((p) => {
+                const built = reachedStage(p.stage, "preview_ready") && p.stageStatus !== "failed";
+                return (
                 <div key={p.id} className="grid gap-2 rounded-xl border p-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="truncate font-medium">{p.companyName || p.id}</span>
@@ -84,6 +141,7 @@ export default async function LandingPage({ params }: { params: Promise<{ id: st
                         {p.stage ? ` · ${p.stage.replace(/_/g, " ")}` : ""}
                       </span>
                     )}
+                    {built && <PreviewButton projectId={project.id} targetProjectId={p.id} />}
                     {!p.liveUrl && p.latestGenerationId && p.stageStatus !== "running" && (
                       <PublishButton projectId={project.id} generationId={p.latestGenerationId} />
                     )}
@@ -102,7 +160,8 @@ export default async function LandingPage({ params }: { params: Promise<{ id: st
                     <p className="text-xs text-destructive">{p.error}</p>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 

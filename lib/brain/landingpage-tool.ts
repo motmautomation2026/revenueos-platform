@@ -112,6 +112,34 @@ export async function lpGenerate(input: {
   };
 }
 
+export type LpPreviewResult = {
+  ok: boolean;
+  /** Absolute URL to open in the browser (null on failure). */
+  url: string | null;
+  /** The tool holds the built site on disk — false means it was built elsewhere / mid-rebuild. */
+  available: boolean;
+  error?: string;
+};
+
+/**
+ * Mint a short-lived preview URL for a built page (served off the tool's disk, before publish).
+ * No credentials needed — the key + client_reference scope it to the account. Never throws.
+ */
+export async function lpPreview(clientRef: string, projectId: string): Promise<LpPreviewResult> {
+  const r = await lpFetch<{ path?: string; available?: boolean; error?: string }>(
+    `/projects/${encodeURIComponent(projectId)}/preview?client_reference=${encodeURIComponent(clientRef)}`
+  );
+  if (r.ok && r.data.path) {
+    return { ok: true, url: `${base()}${r.data.path}`, available: r.data.available !== false };
+  }
+  return {
+    ok: false,
+    url: null,
+    available: false,
+    error: r.data?.error ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't open a preview"),
+  };
+}
+
 export type LpPublishResult = { ok: boolean; error?: string };
 
 /**
