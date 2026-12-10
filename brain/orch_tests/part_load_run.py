@@ -394,6 +394,17 @@ def selftest_weekly_gates() -> bool:
                "sent; the explanation from the (fake) LLM)",
                len(reviews) == 1 and reviews[0]["status"] == "answered" and reviews[0]["decided_by"] == "brain"
                and reviews[0]["question"]["numbers"]["first_behind"] == "sent" and "fake cause" in reviews[0]["reason"])
+        from orch.answer import cmd_answer
+        asked = ss.open_decision(run["id"], "manager_change", {"text": "x", "reason": "forecast", "lead_budget": 350,
+                                                                "allowed_answers": ["budget", "keep", "lower_target"]})
+        refused = [raises(lambda: cmd_answer(key, asked["id"], "budget", "more please")),
+                   raises(lambda: cmd_answer(key, asked["id"], "budget", None, 1751)),
+                   raises(lambda: cmd_answer(key, asked["id"], "lower_target", None, 0))]
+        cmd_answer(key, asked["id"], "budget", None, 1750)
+        got = [d for d in ss.get_decisions(run["id"]) if d["id"] == asked["id"]][0]
+        expect("manager_change budget: no number, over 5x the budget (350 -> 1751) or 0 -> refused (still open); 1750 "
+               "-> saved in its own field, the note optional", refused == [True, True, True]
+               and got["status"] == "answered" and got["question"]["answer_number"] == 1750 and got["reason"] is None)
         done("W2-ACC", "W2-CON")
         expect("W2 contacts done: W2 outreach can start (no human list check)", "W2-EMAIL-A" in ready())
         ok = True

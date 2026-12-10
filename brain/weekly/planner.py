@@ -443,7 +443,8 @@ def manage(out: dict, channels: dict, tasks: list[dict], decisions: list[dict], 
     out["notes"].append(f"early warning: forecast {before:.1f} of {target} interested (< {manager.WARNING:.0%}); "
                         f"volume raised inside the caps -> {after:.1f}")
     if after < manager.WARNING * target and not is_open("forecast"):
-        ask.append({"task_row_id": None, "question": manager.forecast_question(target, so_far, before, after, monday)})
+        ask.append({"task_row_id": None, "question": manager.forecast_question(target, so_far, before, after, monday,
+                                                                                    out["targets"].get("lead_budget") or 0)})
     return ask
 
 

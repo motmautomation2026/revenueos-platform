@@ -833,7 +833,8 @@ def open_decision(run_id: int, kind: str, question: dict, task_row_id: int | Non
                                         "kind": kind, "question": question})
 
 
-def answer_decision(decision_id: int, answer: str, decided_by: str = "user", reason: str | None = None) -> dict:
+def answer_decision(decision_id: int, answer: str, decided_by: str = "user", reason: str | None = None,
+                    number: int | None = None) -> dict:
     """
     Answer an open decision. Only an OPEN decision can be answered, and only with an allowed answer.
     The next run reads the answer and continues the waiting task.
@@ -851,6 +852,8 @@ def answer_decision(decision_id: int, answer: str, decided_by: str = "user", rea
                         f"answer one of: {', '.join(offered)}.")
     fields = {"status": "answered", "answer": answer, "decided_by": decided_by,
               "reason": reason, "answered_at": now_iso()}
+    if number is not None:                     # a number answer (manager_change budget / lower_target): its own field
+        fields["question"] = {**(decision.get("question") or {}), "answer_number": number}
     updated = backend().update(DECISIONS, fields, {"id": decision_id, "status": "open"})
     if not updated:
         raise ToolError(f"STOPPED: decision {decision_id} was answered by someone else just now.")

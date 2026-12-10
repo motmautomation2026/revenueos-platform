@@ -202,6 +202,7 @@ USAGE = """Usage:
   python orchestrator.py next [YYYY-MM]
   python orchestrator.py decisions
   python orchestrator.py answer <decision_id | task id like T11> <answer> ["note"]
+  python orchestrator.py answer <decision_id> budget|lower_target <number> ["note"]   (manager_change)
   python orchestrator.py run <YYYY-MM> [--dry [TASK] | --until-wait]
   python orchestrator.py review <YYYY-MM>
   python orchestrator.py unlock <YYYY-MM>
@@ -272,6 +273,9 @@ if __name__ == "__main__":
                 cmd_rerun(current_customer(), check_month(args[1]), args[2])
             elif command == "decisions":
                 cmd_decisions(current_customer())
+            elif command == "answer" and len(args) in (4, 5) and args[1].isdigit() and args[2] in NUMBER_ANSWERS \
+                    and re.fullmatch(r"\d+", args[3]):              # answer <id> budget|lower_target <number> ["note"]
+                cmd_answer(current_customer(), int(args[1]), args[2], args[4] if len(args) == 5 else None, int(args[3]))
             elif command == "answer" and len(args) in (3, 4) and args[1].isdigit():
                 cmd_answer(current_customer(), int(args[1]), args[2], args[3] if len(args) == 4 else None)
             elif command == "answer" and len(args) in (3, 4) and re.fullmatch(r"T\d+", args[1]):

@@ -253,6 +253,7 @@ def check_imports() -> bool:
                     "runner_kit": {"recently_contacted"},                   # the 90-day cooldown read
                     "orch": {"write"}},                                     # brain_log.write
                    {"master_agent.py": {"month_plan_targets"}, "orch/load.py": {"plan_with_targets", "weekly_mode"},
+                    "orch/answer.py": {"NUMBER_ANSWERS", "number_problem"},
                     "orch/week.py": {"weekly_mode", "REPLACE_REASON", "Reads", "mondays", "plan_customer", "report",
                                      "run_month", "numbers", "review"}},
                    "run_cli, the Supabase client and state_store reads, the cooldown read and the log"),

@@ -36,8 +36,28 @@ export const ALLOWED_ANSWERS: Record<string, readonly string[]> = {
 
 // Answers that need a note for one kind (brain/orch/answer.py NOTE_REQUIRED_ANSWERS).
 const NOTE_ANSWERS: Record<string, readonly string[]> = {
-  manager_change: ["budget", "audience", "offer", "capacity", "extend", "lower_target"],
+  manager_change: ["audience", "offer", "capacity", "extend"],
 };
+
+// Answers that need a number in its own field (brain/weekly/manager.py NUMBER_ANSWERS, number_problem); the note is
+// optional context. A lead budget above 5x the current one is refused: the person is asked again.
+const NUMBER_ANSWERS: Record<string, readonly string[]> = {
+  manager_change: ["budget", "lower_target"],
+};
+export const MAX_BUDGET_FACTOR = 5;
+export const numberRequired = (kind: string, answer: string) => NUMBER_ANSWERS[kind]?.includes(answer) ?? false;
+
+/** Problem with the number of a number answer, or null. leadBudget: the current budget (the question's). */
+export function numberProblem(kind: string, answer: string, value: number | null | undefined, leadBudget?: number | null): string | null {
+  if (!numberRequired(kind, answer)) return null;
+  if (value == null || !Number.isInteger(value) || value <= 0) {
+    return `Enter the new ${answer === "budget" ? "lead budget" : "target"} as a whole number above 0.`;
+  }
+  if (answer === "budget" && leadBudget && value > MAX_BUDGET_FACTOR * leadBudget) {
+    return `That is more than ${MAX_BUDGET_FACTOR}x the current budget (${leadBudget}). Enter at most ${MAX_BUDGET_FACTOR * leadBudget}.`;
+  }
+  return null;
+}
 
 const NOTE_REQUIRED = new Set(["human_task", "human_gate_task", "review_action_1", "review_action_2", "review_action_3"]);
 export const noteRequired = (kind: string) => NOTE_REQUIRED.has(kind);
@@ -45,17 +65,21 @@ export const noteRequired = (kind: string) => NOTE_REQUIRED.has(kind);
 export const MAX_NOTE_LENGTH = 1000;
 
 /** Returns a readable problem, or null when the answer may be recorded. */
-export function answerProblem(kind: string, answer: string, note: string): string | null {
+export function answerProblem(
+  kind: string,
+  answer: string,
+  note: string,
+  number?: number | null,
+  leadBudget?: number | null,
+): string | null {
   const allowed = ALLOWED_ANSWERS[kind];
   if (!allowed) return "This kind of decision cannot be answered from the app.";
   if (!allowed.includes(answer)) return `Choose one of: ${allowed.join(", ")}.`;
   if (noteRequired(kind) && !note.trim()) return "Add a short note saying what was done or why.";
   if (answer === "feedback" && !note.trim()) return "Write what should change in the emails.";
-  if (NOTE_ANSWERS[kind]?.includes(answer) && !note.trim()) {
-    return answer === "budget" || answer === "lower_target"
-      ? "Write the new number in the note."
-      : "Write the change in the note.";
-  }
+  if (NOTE_ANSWERS[kind]?.includes(answer) && !note.trim()) return "Write the change in the note.";
+  const badNumber = numberProblem(kind, answer, number, leadBudget);
+  if (badNumber) return badNumber;
   if (note.length > MAX_NOTE_LENGTH) return `Keep the note under ${MAX_NOTE_LENGTH} characters.`;
   return null;
 }
@@ -152,7 +176,7 @@ export function decisionIntro(kind: string): string {
     return "Buying these contacts would go over this month's lead budget. Nothing is bought until you choose.";
   }
   if (kind === "manager_change") {
-    return "The weekly manager needs a decision. Every channel keeps running meanwhile; write the number or the change in the note.";
+    return "The weekly manager needs a decision. Every channel keeps running meanwhile. A new budget or target goes in the number field; any other change in the note.";
   }
   return "";
 }
@@ -176,7 +200,7 @@ export function answerHelp(kind: string, answer: string): string {
         ? "Change nothing. The channels keep running as planned."
         : "Let the campaign run. The Brain will not ask again about this limit.";
     case "budget":
-      return "A bigger lead budget (the number in the note), used from the next Monday batch.";
+      return "A bigger lead budget (the new number), used from the next Monday batch.";
     case "audience":
       return "Version B tries this audience (who, in the note) from the next Monday batch.";
     case "offer":
@@ -186,7 +210,7 @@ export function answerHelp(kind: string, answer: string): string {
     case "extend":
       return "Carry the target on into next month (say how in the note).";
     case "lower_target":
-      return "A lower target (the number in the note), used from the next Monday batch.";
+      return "A lower target (the new number), used from the next Monday batch.";
     case "trim":
       return "Buy only as many people as the lead budget has left.";
     case "allow":

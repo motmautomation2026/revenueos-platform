@@ -14,6 +14,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   MAX_NOTE_LENGTH,
@@ -21,6 +22,8 @@ import {
   answerOptions,
   decisionIntro,
   noteRequired,
+  numberProblem,
+  numberRequired,
   type AnswerOption,
 } from "@/lib/brain/answers";
 import type { DecisionCard } from "@/lib/brain/view";
@@ -58,10 +61,14 @@ function DecisionItem({ projectId, decision }: { projectId: string; decision: De
   const [sending, setSending] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<AnswerOption | null>(null);
   const [noteError, setNoteError] = useState(false);
+  const [number, setNumber] = useState("");
+  const [numberError, setNumberError] = useState<string | null>(null);
 
   const options = answerOptions(decision.kind, decision.allowed);
   const needsNote = noteRequired(decision.kind);
   const noteId = `note-${decision.id}`;
+  const numberId = `number-${decision.id}`;
+  const asksNumber = options.some((option) => numberRequired(decision.kind, option.answer));
   const human = decision.kind === "human_task" || decision.kind === "human_gate_task";
   const emails = decision.kind === "email_approve";
   const waMessages = decision.kind === "whatsapp_send";
@@ -78,7 +85,8 @@ function DecisionItem({ projectId, decision }: { projectId: string; decision: De
     setConfirming(null);
     setSending(option.answer);
     try {
-      const result = await answerDecision({ projectId, decisionId: decision.id, answer: option.answer, note });
+      const value = numberRequired(decision.kind, option.answer) ? Number(number) : null;
+      const result = await answerDecision({ projectId, decisionId: decision.id, answer: option.answer, note, number: value });
       if (!result.ok) {
         toast.error(result.error);
         return;
@@ -93,6 +101,12 @@ function DecisionItem({ projectId, decision }: { projectId: string; decision: De
   };
 
   const choose = (option: AnswerOption) => {
+    const badNumber = numberProblem(decision.kind, option.answer, number.trim() ? Number(number) : null, decision.leadBudget);
+    if (badNumber) {
+      setNumberError(badNumber);
+      document.getElementById(numberId)?.focus();
+      return;
+    }
     if ((needsNote || option.answer === "feedback") && !note.trim()) {
       setNoteError(true);
       document.getElementById(noteId)?.focus();
@@ -233,6 +247,34 @@ function DecisionItem({ projectId, decision }: { projectId: string; decision: De
         <p className="text-sm text-muted-foreground">This kind of decision cannot be answered from the app yet.</p>
       ) : (
         <div className="grid gap-2">
+          {asksNumber && (
+            <>
+              <label htmlFor={numberId} className="text-xs font-medium text-muted-foreground">
+                New number (needed for{" "}
+                {options.filter((o) => numberRequired(decision.kind, o.answer)).map((o) => o.label).join(" / ")})
+                {decision.leadBudget ? ` · current lead budget ${decision.leadBudget}` : ""}
+              </label>
+              <Input
+                id={numberId}
+                type="number"
+                inputMode="numeric"
+                min={1}
+                step={1}
+                value={number}
+                disabled={sending !== null}
+                aria-invalid={numberError !== null}
+                onChange={(e) => {
+                  setNumber(e.target.value);
+                  setNumberError(null);
+                }}
+              />
+              {numberError && (
+                <p role="alert" className="text-xs text-destructive">
+                  {numberError}
+                </p>
+              )}
+            </>
+          )}
           <label htmlFor={noteId} className="text-xs font-medium text-muted-foreground">
             {needsNote
               ? "Note (required)"

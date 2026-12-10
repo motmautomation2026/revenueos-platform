@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { ALLOWED_ANSWERS, afterAnswer, answerOptions, answerProblem, noteRequired } from "../lib/brain/answers";
+import { ALLOWED_ANSWERS, afterAnswer, answerOptions, answerProblem, noteRequired, numberRequired } from "../lib/brain/answers";
 import { settingsCustomerFor } from "../lib/brain/read";
 
 test("the app allows exactly the answers the Brain's own code allows", () => {
@@ -113,19 +113,28 @@ test("budget over: trim first, allow asks for confirmation, stop stops the task"
   assert.match(answerProblem("budget_over", "yes", "")!, /Choose one of: trim, allow, stop/);
 });
 
-test("manager change: every option but keep needs a note, never a stop option, keep = change nothing", () => {
+test("manager change: budget / lower target need a whole number in its own field (at most 5x the budget), never a stop option", () => {
   const offered = ["audience", "budget", "capacity", "extend", "keep", "lower_target", "offer"];
   const options = answerOptions("manager_change", offered);
   assert.deepEqual(options.map((o) => o.answer).sort(), offered);
   assert.ok(!options.some((o) => o.answer === "stop"));
   assert.equal(options.find((o) => o.answer === "keep")!.label, "Change nothing");
-  assert.match(answerProblem("manager_change", "budget", "")!, /new number/);
+  // The number comes from the number field, never from the note; the note stays optional.
+  assert.match(answerProblem("manager_change", "budget", "make it 1200", null, 400)!, /whole number/);
+  assert.equal(answerProblem("manager_change", "budget", "", 2000, 400), null);
+  assert.match(answerProblem("manager_change", "budget", "", 2001, 400)!, /more than 5x the current budget \(400\)/);
+  assert.match(answerProblem("manager_change", "lower_target", "", 0)!, /whole number above 0/);
+  assert.match(answerProblem("manager_change", "lower_target", "", 2.5)!, /whole number/);
+  assert.equal(answerProblem("manager_change", "lower_target", "", 6), null);
+  assert.ok(numberRequired("manager_change", "budget") && !numberRequired("manager_change", "keep"));
   assert.match(answerProblem("manager_change", "offer", " ")!, /change in the note/);
-  assert.equal(answerProblem("manager_change", "lower_target", "6 interested"), null);
   assert.equal(answerProblem("manager_change", "keep", ""), null);
   // The weekly review is recorded by the Brain and shown read-only: no buttons.
   assert.deepEqual(answerOptions("weekly_review", ["saved"]), []);
-  // The same note rule in the Brain.
-  const source = readFileSync("brain/orch/answer.py", "utf8");
-  assert.match(source, /\("manager_change", a\) for a in \("budget", "audience", "offer", "capacity", "extend", "lower_target"\)/);
+  // The same rules in the Brain.
+  const brain = readFileSync("brain/weekly/manager.py", "utf8");
+  assert.match(brain, /NUMBER_ANSWERS = \("budget", "lower_target"\)/);
+  assert.match(brain, /MAX_BUDGET_FACTOR = 5 /);
+  const answer = readFileSync("brain/orch/answer.py", "utf8");
+  assert.match(answer, /\("manager_change", a\) for a in \("audience", "offer", "capacity", "extend"\)/);
 });

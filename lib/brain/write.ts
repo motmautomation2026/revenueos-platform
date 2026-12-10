@@ -1,6 +1,6 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { afterAnswer, answerProblem } from "./answers";
+import { afterAnswer, answerProblem, numberRequired } from "./answers";
 import { brainCustomerFor } from "./read";
 
 // The ONLY place the web app writes to the Brain's tables, and it writes one thing: the answer
@@ -15,6 +15,8 @@ export async function recordAnswer(input: {
   decisionId: number;
   answer: string;
   note: string;
+  /** budget / lower_target of a manager_change: the new number (its own field, never parsed from the note). */
+  number?: number | null;
   /** Who answered, for the audit trail in the decision's reason. */
   answeredBy: string;
 }): Promise<AnswerResult> {
@@ -44,11 +46,13 @@ export async function recordAnswer(input: {
   }
 
   const note = input.note.trim();
-  const problem = answerProblem(decision.kind, input.answer, note);
+  const question = (decision.question ?? {}) as { lead_budget?: unknown; allowed_answers?: unknown };
+  const leadBudget = typeof question.lead_budget === "number" ? question.lead_budget : null;
+  const problem = answerProblem(decision.kind, input.answer, note, input.number, leadBudget);
   if (problem) return { ok: false, error: problem };
   // A question may offer fewer answers than its kind allows (e.g. no more rounds of changes), as the
   // Brain's own answer_decision enforces.
-  const offered = (decision.question as { allowed_answers?: unknown } | null)?.allowed_answers;
+  const offered = question.allowed_answers;
   if (Array.isArray(offered) && offered.length && !offered.includes(input.answer)) {
     return { ok: false, error: "That answer is not available for this question any more. Refresh the page." };
   }
@@ -62,6 +66,8 @@ export async function recordAnswer(input: {
       decided_by: "user",
       reason,
       answered_at: new Date().toISOString(),
+      // The number goes into the question as answer_number, as the Brain's own answer_decision records it.
+      ...(numberRequired(decision.kind, input.answer) ? { question: { ...question, answer_number: input.number } } : {}),
     })
     .eq("id", decision.id)
     .eq("status", "open") // only an open decision can be answered

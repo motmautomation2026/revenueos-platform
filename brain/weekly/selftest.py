@@ -395,16 +395,24 @@ def manager_rules(reads, w1: dict) -> None:
     expect("ladder: no rung or option ever stops a channel",
            not any("stop" in o for o in manager.OPTIONS + manager.LADDER))
 
-    decisions = [{"id": 7, "kind": "manager_change", "status": "answered", "answer": "budget", "reason": "make it 1,200",
-                  "question": {"reason": "forecast"}},
-                 {"id": 8, "kind": "manager_change", "status": "answered", "answer": "lower_target", "reason": "6 is fine",
-                  "question": {"reason": "forecast"}},
+    forecast = {"reason": "forecast", "lead_budget": 400}
+    decisions = [{"id": 7, "kind": "manager_change", "status": "answered", "answer": "budget", "reason": "make it 9,999",
+                  "question": {**forecast, "answer_number": 1200}},
+                 {"id": 8, "kind": "manager_change", "status": "answered", "answer": "lower_target", "reason": None,
+                  "question": {**forecast, "answer_number": 6}},
                  {"id": 9, "kind": "manager_change", "status": "answered", "answer": "offer", "reason": "free pilot",
-                  "question": {"reason": "forecast"}}]
+                  "question": forecast},
+                 {"id": 10, "kind": "manager_change", "status": "answered", "answer": "budget", "reason": "3000 please",
+                  "question": forecast}]
     got, notes = manager.target_updates(decisions, {"lead_budget": 400, "target_interested": 4})
-    expect("manager_change: budget / lower_target take the number from the note, once",
-           got["lead_budget"] == 1200 and got["target_interested"] == 6 and got["applied"] == [7, 8, 9]
+    expect("manager_change: budget / lower_target take the number from its own field (never the note), once; no "
+           "number -> nothing changed", got["lead_budget"] == 1200 and got["target_interested"] == 6
+           and got["applied"] == [7, 8, 9, 10] and any("#10: nothing changed" in n for n in notes)
            and manager.target_updates(decisions, got)[1] == [])
+    expect("manager_change number: a whole number > 0; a budget above 5x the current one is refused (asked again)",
+           manager.number_problem(forecast, "budget", 2000) is None and "5x" in manager.number_problem(forecast, "budget", 2001)
+           and manager.number_problem(forecast, "lower_target", 0) and manager.number_problem(forecast, "budget", 1.5)
+           and manager.number_problem(forecast, "budget", True) and manager.number_problem(forecast, "keep", None) is None)
     expect("manager_change: an offer answer goes to version B", manager.audience_offer(decisions) == {"offer": "free pilot (manager_change #9)"})
 
     # the planner: W1 B gets a challenger; W2 A copies W1's winner (content_from), B a new challenger; the ladder state

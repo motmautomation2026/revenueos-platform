@@ -31,6 +31,8 @@ MIN_INTERESTED = 5
 SHIFT_SHARE = 0.5                                 # shortcut: the shift rung keeps half the volume (>= MIN_WEEK)
 WARNING = 0.8
 OPTIONS = ("budget", "audience", "offer", "capacity", "extend", "lower_target", "keep")
+NUMBER_ANSWERS = ("budget", "lower_target")      # the number comes from its own field (question.answer_number)
+MAX_BUDGET_FACTOR = 5                            # a bigger budget is refused: the person is asked again
 WARM_LABELS = {"not_now"}
 CHALLENGE = {
     None: "Version B is the challenger: same offer and facts, a clearly different opening line and angle from "
@@ -131,14 +133,14 @@ def interested_so_far(tasks: list[dict], outreach: dict) -> int:
     return sum(numbers(t)["interested"] for t in tasks if (t["agent"], t["output_type"]) in outreach)
 
 
-def forecast_question(target: int, so_far: int, before: float, after: float, monday) -> dict:
+def forecast_question(target: int, so_far: int, before: float, after: float, monday, budget: int = 0) -> dict:
     return {"text": f"Early warning: the month's forecast is {after:.1f} interested of the target {target} "
                     f"(below {WARNING:.0%}) even after raising this week's volume inside the caps (from {before:.1f}). "
-                    f"{so_far} interested so far. Choose one, with a note: budget = a bigger lead budget (the number), "
-                    "audience = try a different audience (who), offer = try a different offer (what), capacity = "
-                    "more mailboxes / phones / calling hours, extend = carry on next month, lower_target = a lower "
-                    "target (the number), keep = change nothing.",
-            "reason": "forecast", "week": monday.isoformat(), "target": target, "so_far": so_far,
+                    f"{so_far} interested so far. Choose one: budget = a bigger lead budget (the new number, now "
+                    f"{budget}), lower_target = a lower target (the new number); with a note: audience = try a "
+                    "different audience (who), offer = try a different offer (what), capacity = more mailboxes / "
+                    "phones / calling hours, extend = carry on next month; keep = change nothing.",
+            "reason": "forecast", "week": monday.isoformat(), "target": target, "lead_budget": budget, "so_far": so_far,
             "forecast_before": round(before, 2), "forecast": round(after, 2), "allowed_answers": list(OPTIONS)}
 
 
@@ -152,10 +154,17 @@ def ladder_question(channel: str, step: str, monday, task_id: str) -> dict:
             "allowed_answers": [step, "keep"]}
 
 
-def first_number(text: str | None) -> int | None:
-    import re
-    found = re.search(r"\d[\d,]*", text or "")
-    return int(found.group().replace(",", "")) if found else None
+def number_problem(question: dict, answer: str, number) -> str | None:
+    """budget / lower_target need a whole number > 0 in its own field; a budget over 5x the current one is refused."""
+    if answer not in NUMBER_ANSWERS:
+        return None
+    if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+        return f"'{answer}' needs a whole number above 0 (the new {'lead budget' if answer == 'budget' else 'target'})."
+    current = (question or {}).get("lead_budget") or 0
+    if answer == "budget" and current and number > MAX_BUDGET_FACTOR * current:
+        return (f"a lead budget of {number} is more than {MAX_BUDGET_FACTOR}x the current {current}; "
+                f"answer again with at most {MAX_BUDGET_FACTOR * current}.")
+    return None
 
 
 def target_updates(decisions: list[dict], targets: dict) -> tuple[dict, list[str]]:
@@ -165,15 +174,16 @@ def target_updates(decisions: list[dict], targets: dict) -> tuple[dict, list[str
         q = d.get("question") or {}
         if d["kind"] != "manager_change" or d["status"] != "answered" or q.get("reason") != "forecast" or d["id"] in done:
             continue
-        number = first_number(d.get("reason"))
-        if d["answer"] == "budget" and number:
+        number = q.get("answer_number")                  # its own field, never parsed from the note
+        problem = number_problem(q, d["answer"], number)
+        if problem:
+            notes.append(f"manager_change #{d['id']}: nothing changed: {problem}")
+        elif d["answer"] == "budget":
             out["lead_budget"] = number
             notes.append(f"manager_change #{d['id']}: lead budget -> {number}")
-        elif d["answer"] == "lower_target" and number:
+        elif d["answer"] == "lower_target":
             out["target_interested"] = number
             notes.append(f"manager_change #{d['id']}: target -> {number} interested")
-        elif d["answer"] in ("budget", "lower_target"):
-            notes.append(f"manager_change #{d['id']}: '{d['answer']}' without a number in the note; nothing changed")
         out["applied"] = sorted(done | {d["id"]})
         done.add(d["id"])
     return out, notes

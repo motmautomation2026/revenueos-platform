@@ -232,9 +232,13 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   `rates.MIN_WEEK`). A signal resets the count; the last rung stays. Never a stop.
 - **Early warning**: forecast = interested so far + rate x this week's sizes + base x later weeks. Below 80% of the
   target -> catch-up without the +30% limit (within capacity and the budget), then still below -> one open
-  `manager_change` (no task; budget | audience | offer | capacity | extend | lower_target | keep; a note is required
-  except for keep). Answered budget / lower_target -> the number in the note goes into the run's `plan.targets` at the
-  next Monday (`targets.applied` = decision ids, once); audience -> W ACC / CON work orders `audience`; offer -> B.
+  `manager_change` (no task; budget | audience | offer | capacity | extend | lower_target | keep). budget /
+  lower_target take a NUMBER from its own field (platform number input; CLI `answer <id> budget 1200 ["note"]`), saved
+  as `question.answer_number`, never parsed from the note (optional there): a whole number > 0, a budget at most 5x the
+  current one (bigger = refused, the decision stays open and asks again); checked in the platform, `orch/answer.py` and
+  again by the planner (`manager.number_problem`). audience / offer / capacity / extend need a note. At the next Monday
+  the number goes into the run's `plan.targets` (`targets.applied` = decision ids, once); audience -> W ACC / CON work
+  orders `audience`; offer -> B.
 - **Monday review** (`weekly/review.py`, from `week_tick` after W{n+1} is added): code finds the first funnel stage
   behind (accounts, contacts, sent, interested = target / Mondays); ONE LLM call explains it from the given data only;
   any number not in the data -> the text is rejected (the code's numbers are saved alone). Saved as an answered

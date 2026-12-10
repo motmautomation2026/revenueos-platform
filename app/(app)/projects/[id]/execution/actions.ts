@@ -111,6 +111,7 @@ const schema = z.object({
   decisionId: z.number().int().positive(),
   answer: z.string().min(1).max(20),
   note: z.string().max(MAX_NOTE_LENGTH),
+  number: z.number().int().positive().nullable().optional(),
 });
 
 /** Answers one of the Brain's open decisions for a project the signed-in user owns. */
@@ -127,6 +128,7 @@ export async function answerDecision(input: unknown): Promise<AnswerResult> {
     decisionId: parsed.data.decisionId,
     answer: parsed.data.answer,
     note: parsed.data.note,
+    number: parsed.data.number ?? null,
     answeredBy: name ? `${name} (${user.email})` : (user.email ?? user.id),
   });
 

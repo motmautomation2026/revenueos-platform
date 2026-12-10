@@ -152,6 +152,8 @@ export type DecisionCard = {
     /** Samples the tool returned without an email ("Pranav, ... at Armstrong Dematic: email 3"). */
     missing: string[];
   } | null;
+  /** manager_change: the current lead budget (a new one may be at most 5x it). */
+  leadBudget: number | null;
   open: boolean;
   answer: string | null;
   decidedBy: string | null;
@@ -341,6 +343,7 @@ function decisionCard(
     why: str(q.why),
     followsRule: str(q.follows_rule),
     allowed: strings(q.allowed_answers),
+    leadBudget: num(q.lead_budget),
     samples: list(q.samples)
       .map(obj)
       .map((s) => ({ to: str(s.for) || str(s.email), subject: str(s.subject), preheader: str(s.preheader), text: str(s.text) }))
