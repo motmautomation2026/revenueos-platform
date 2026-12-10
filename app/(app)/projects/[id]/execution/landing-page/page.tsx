@@ -5,6 +5,7 @@ import { loadLandingPage, LP_STAGES } from "@/lib/brain/landingpage";
 import { EmptyTool, SectionTitle, StatTile, dateTime, number } from "@/components/brain/parts";
 import { cn } from "@/lib/utils";
 import { LandingBuilder } from "./builder";
+import { PublishButton } from "./publish-button";
 
 export const metadata: Metadata = { title: "Landing Page" };
 
@@ -82,6 +83,9 @@ export default async function LandingPage({ params }: { params: Promise<{ id: st
                         {p.stageStatus === "failed" ? "Build failed" : "Not published yet"}
                         {p.stage ? ` · ${p.stage.replace(/_/g, " ")}` : ""}
                       </span>
+                    )}
+                    {!p.liveUrl && p.latestGenerationId && p.stageStatus !== "running" && (
+                      <PublishButton projectId={project.id} generationId={p.latestGenerationId} />
                     )}
                     {p.githubRepo && (
                       <a

@@ -111,3 +111,26 @@ export async function lpGenerate(input: {
     error: started ? undefined : r.data.error ?? "The build could not be started.",
   };
 }
+
+export type LpPublishResult = { ok: boolean; error?: string };
+
+/**
+ * Push a built (preview_ready) page live — GitHub push + deploy. email + password mint the user token,
+ * same as the build. Fails with the tool's own message when the server is preview-only (LOCAL_MODE).
+ */
+export async function lpPublish(
+  clientRef: string,
+  email: string,
+  password: string,
+  generationId: string
+): Promise<LpPublishResult> {
+  const r = await lpFetch<{ error?: string }>(`/generations/${encodeURIComponent(generationId)}/publish`, {
+    method: "POST",
+    body: JSON.stringify({ client_reference: clientRef, email, password }),
+  });
+  if (r.ok) return { ok: true };
+  return {
+    ok: false,
+    error: r.data?.error ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't publish the page"),
+  };
+}

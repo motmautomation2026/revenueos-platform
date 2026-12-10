@@ -3,7 +3,7 @@
 import { requireProject } from "@/lib/auth";
 import { brainCustomerFor } from "@/lib/brain/read";
 import { loadLandingCredentials, loadLandingGeneration, type LpGenerationStatus } from "@/lib/brain/landingpage";
-import { lpEnsureAccount, lpGenerate, type LpAccount } from "@/lib/brain/landingpage-tool";
+import { lpEnsureAccount, lpGenerate, lpPublish, type LpAccount } from "@/lib/brain/landingpage-tool";
 
 export type LpAccountResult = { ok: true; account: LpAccount } | { ok: false; error: string };
 
@@ -70,6 +70,24 @@ export async function generateLandingPage(input: unknown): Promise<LpGenerateAct
   });
   if (!r.ok) return { ok: false, error: r.error ?? "Couldn't start the build." };
   return { ok: true, generationId: r.generationId, projectId: r.projectId };
+}
+
+export type LpPublishActionResult = { ok: true } | { ok: false; error: string };
+
+/** Owner-only: push a built (preview_ready) page live. */
+export async function publishLandingPage(input: unknown): Promise<LpPublishActionResult> {
+  const { projectId, generationId } = (input ?? {}) as { projectId?: string; generationId?: string };
+  if (!projectId || !generationId) return { ok: false, error: "Missing project or build." };
+  await requireProject(projectId);
+  const ref = await brainCustomerFor(projectId);
+  if (!ref) return { ok: false, error: "This project is not linked to a Brain account yet." };
+  const creds = await loadLandingCredentials(projectId);
+  if (!creds.email || !creds.password) {
+    return { ok: false, error: "This project has no email/password set yet — add them in Accounts first." };
+  }
+  const r = await lpPublish(ref, creds.email, creds.password, generationId);
+  if (!r.ok) return { ok: false, error: r.error ?? "Couldn't publish the page." };
+  return { ok: true };
 }
 
 export type LpStatusResult = { ok: true; status: LpGenerationStatus } | { ok: false; error: string };

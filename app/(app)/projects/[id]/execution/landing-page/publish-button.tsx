@@ -1,0 +1,80 @@
+"use client";
+
+import { useCallback, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { Loader2, Rocket, XCircle } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { publishLandingPage, pollLandingGeneration } from "./actions";
+
+const buttonClass =
+  "inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground outline-none hover:bg-primary/90 focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-60";
+
+/** Publish a built (preview_ready) page live, then poll the deploy chain to completion. */
+export function PublishButton({ projectId, generationId }: { projectId: string; generationId: string }) {
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+  const [phase, setPhase] = useState<"idle" | "publishing" | "error">("idle");
+  const [stage, setStage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const stopPolling = useCallback(() => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  }, []);
+
+  const poll = useCallback(async () => {
+    const r = await pollLandingGeneration({ projectId, generationId });
+    if (!r.ok || !r.status.found) return;
+    setStage(r.status.stage);
+    if (r.status.liveUrl || (r.status.stage === "live" && r.status.stageStatus === "done")) {
+      stopPolling();
+      router.refresh();
+    } else if (r.status.stageStatus === "failed") {
+      stopPolling();
+      setPhase("error");
+      setError(r.status.error || "The deploy failed.");
+    }
+  }, [projectId, generationId, router, stopPolling]);
+
+  const publish = () => {
+    setError(null);
+    setPhase("publishing");
+    startTransition(async () => {
+      const r = await publishLandingPage({ projectId, generationId });
+      if (!r.ok) {
+        setPhase("error");
+        setError(r.error);
+        return;
+      }
+      stopPolling();
+      await poll();
+      pollRef.current = setInterval(poll, 4000);
+    });
+  };
+
+  if (phase === "publishing") {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+        <Loader2 className="size-3.5 animate-spin" aria-hidden />
+        Publishing{stage ? ` · ${stage.replace(/_/g, " ")}` : "…"}
+      </span>
+    );
+  }
+
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <button type="button" onClick={publish} disabled={pending} className={buttonClass}>
+        {pending ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Rocket className="size-3.5" aria-hidden />}
+        Publish
+      </button>
+      {phase === "error" && error && (
+        <span className="inline-flex items-center gap-1 text-xs text-destructive">
+          <XCircle className="size-3.5 shrink-0" aria-hidden /> {error}
+        </span>
+      )}
+    </span>
+  );
+}
