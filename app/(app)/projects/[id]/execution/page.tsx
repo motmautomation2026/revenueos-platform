@@ -29,7 +29,7 @@ import { loadPaidStep } from "@/lib/brain/paid-steps";
 import { loadCustomerTotals } from "@/lib/brain/read";
 import { loadRequest, planChangedSince } from "@/lib/brain/request-store";
 import { buildFunnel, toolsInRun } from "@/lib/brain/tools";
-import { applyTotals } from "@/lib/brain/totals";
+import { applyTotals, interestedLine } from "@/lib/brain/totals";
 import type { ExecutionView } from "@/lib/brain/view";
 import { cn } from "@/lib/utils";
 import { loadExecutionPage, type ExecutionPageProps } from "./load";
@@ -206,7 +206,7 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
       )}
 
       {/* Progress and what needs you. Each tool's result is in the pipeline below (not repeated here). */}
-      <section aria-label="At a glance" className="grid grid-cols-2 gap-3 lg:max-w-2xl">
+      <section aria-label="At a glance" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:max-w-3xl">
         <StatTile
           label="Tasks done"
           value={number.format(view.counts.done)}
@@ -243,6 +243,13 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
                 : "The Brain will ask when it needs you"}
             </p>
           </div>
+        )}
+        {totals && (
+          <StatTile
+            label="Interested (all channels)"
+            value={number.format(totals.interested)}
+            note={totals.interested ? `Unique people · ${interestedLine(totals)}` : "Nobody marked interested yet"}
+          />
         )}
       </section>
 

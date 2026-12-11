@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyTotals, callOutcomeLine, emailLine, summariseTotals, type LeadRow } from "../lib/brain/totals";
+import { applyTotals, callOutcomeLine, emailLine, interestedLine, summariseTotals, type LeadRow } from "../lib/brain/totals";
 import type { FunnelStage } from "../lib/brain/tools";
 
 const lead = (channel: string, contact_id: string, over: Partial<LeadRow> = {}): LeadRow => ({
@@ -19,7 +19,7 @@ const totals = summariseTotals({
     lead("email", "a"), // same person in a second campaign: one person
     lead("email", "b", { replied: true }),
     lead("call", "a", { interested: true }),
-    lead("whatsapp", "c"),
+    lead("whatsapp", "c", { interested: true }),
   ],
   calls: [{ status: "completed" }, { status: "no_answer" }, { status: "completed" }, { status: null }],
   emailStatus: [{ SENT: 400, UNKNOWN_OUTCOME: 50, SKIPPED: 40 }, { SENT: 65, UNKNOWN_OUTCOME: 4, SKIPPED: 9, FAILED: 3 }],
@@ -37,6 +37,22 @@ test("people are distinct contacts; sent is tool-confirmed only", () => {
   assert.equal(totals.calls.interested, 1);
   assert.equal(totals.whatsapp.sent, 175);
   assert.equal(totals.reached, 3);
+});
+
+test("interested is unique people across channels", () => {
+  // quickhowl-3e11e3: 1 interested after a call + Robin Philip on WhatsApp = 2.
+  assert.equal(totals.interested, 2);
+  assert.equal(interestedLine(totals), "1 call · 1 WhatsApp");
+  // The same person interested on two channels is one person.
+  const twice = summariseTotals({
+    companies: 0,
+    people: 0,
+    leads: [lead("call", "a", { interested: true }), lead("whatsapp", "a", { interested: true })],
+    calls: [],
+    emailStatus: [],
+    whatsappSent: 0,
+  });
+  assert.equal(twice.interested, 1);
 });
 
 test("email line and call outcomes read as the tiles show them", () => {

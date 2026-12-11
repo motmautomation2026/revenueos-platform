@@ -12,7 +12,15 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
-import { loadCustomerTotals, loadDeliverability, loadEmailPlans, loadEmailStats, type Deliverability, type EmailStats } from "@/lib/brain/read";
+import {
+  loadCustomerTotals,
+  loadDeliverability,
+  loadEmailPlans,
+  loadEmailSafetyHold,
+  loadEmailStats,
+  type Deliverability,
+  type EmailStats,
+} from "@/lib/brain/read";
 import { emailLine } from "@/lib/brain/totals";
 import {
   EmptyTool,
@@ -109,12 +117,13 @@ export default async function EmailPage(props: ExecutionPageProps) {
   const report = buildEmailReport(rows);
   // What the email tool itself recorded after the Brain handed the campaign over (counts only),
   // and the campaign as the Brain handed it over (sequence, schedule, recipients).
-  const [stats, plans, imapAddedAt, deliverability, totals] = await Promise.all([
+  const [stats, plans, imapAddedAt, deliverability, totals, held] = await Promise.all([
     loadEmailStats(report.campaigns.map((c) => c.campaignId)),
     loadEmailPlans(report.campaigns.map((c) => c.taskRowId)),
     loadImapAddedAt(project.id),
     loadDeliverability(report.campaigns.map((c) => c.campaignId)),
     loadCustomerTotals(data.customer),
+    loadEmailSafetyHold(data.customer),
   ]);
   const now = Date.now();
   const dashboard = query.run ? `${base}?run=${encodeURIComponent(query.run)}` : base;
@@ -140,7 +149,7 @@ export default async function EmailPage(props: ExecutionPageProps) {
       {report.campaigns.map((campaign, index) => {
         const sending = stats.get(campaign.campaignId);
         const plan = plans.get(campaign.taskRowId) ?? null;
-        const progress = sending ? sendingProgress(sending, plan?.emails.length ?? null, now) : null;
+        const progress = sending ? sendingProgress(sending, now, held) : null;
         // The Brain's task is "done" once the campaign is handed over and started; sending goes on after that.
         const status =
           campaign.status === "done" && progress
@@ -497,7 +506,7 @@ function Sending({
       <SectionTitle aside={stats.status ? `Email tool: ${stats.status.toLowerCase()}` : undefined}>
         What happened after sending started
       </SectionTitle>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         <StatTile
           label="Emails sent"
           value={number.format(progress.sent)}
@@ -512,9 +521,11 @@ function Sending({
         <StatTile
           label="Still to send"
           value={number.format(progress.toSend)}
-          attention={!!progress.overdueSince}
+          attention={!!progress.overdueSince || progress.held}
           note={
-            progress.overdueSince
+            progress.held
+              ? "Paused (safety hold) on the sending mailbox"
+              : progress.overdueSince
               ? `Overdue since ${dateTime.format(new Date(progress.overdueSince))}`
               : progress.toSend > 0
                 ? stats.nextDueAt
@@ -524,10 +535,29 @@ function Sending({
           }
         />
         <StatTile
+          label="Unconfirmed"
+          value={number.format(stats.unconfirmed)}
+          attention={stats.unconfirmed > 0}
+          note={stats.unconfirmed > 0 ? "Handed to the email tool, which never confirmed they went out" : "Every send confirmed"}
+        />
+        <StatTile
+          label="Skipped (follow-ups cancelled)"
+          value={number.format(stats.skipped)}
+          // The tool's reasons cover skipped and failed together; they explain the skips when nothing failed.
+          note={
+            (!stats.failed && stats.failureReasons.map((r) => `${r.label}: ${number.format(r.count)}`).join(" · ")) ||
+            "Not sent, on purpose: e.g. after a bounce or a reply"
+          }
+        />
+        <StatTile
           label="Failed to send"
           value={number.format(stats.failed)}
           attention={stats.failed > 0}
-          note={stats.failureReasons.map((r) => `${r.label}: ${number.format(r.count)}`).join(" · ") || "No failures"}
+          note={
+            stats.failed
+              ? stats.failureReasons.map((r) => `${r.label}: ${number.format(r.count)}`).join(" · ") || "Status FAILED"
+              : "No failures"
+          }
         />
         <StatTile
           label="Replies received"
