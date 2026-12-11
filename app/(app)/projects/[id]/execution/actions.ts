@@ -146,6 +146,7 @@ const planAnswerSchema = requestSchema.extend({
   answer: z.enum(["yes", "override", "changes"]),
   note: z.string().max(MAX_ANSWER_TEXT),
   numbers: z.object({ target: monthNumber, leadBudget: monthNumber }).optional(),
+  retry: z.boolean().optional(),
 });
 
 /** A ready project the signed-in user owns, and the name the Brain records for what they do. */
@@ -192,6 +193,7 @@ export async function answerMonthPlan(input: unknown): Promise<RequestResult> {
       answer: parsed.data.answer,
       note: parsed.data.note,
       numbers: parsed.data.numbers,
+      retry: parsed.data.retry,
       answeredBy: name,
     })
   );

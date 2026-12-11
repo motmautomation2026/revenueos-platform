@@ -11,6 +11,7 @@ import {
   monthNumbersProblem,
   planAnswerProblem,
   readMonthPlan,
+  retryNote,
   type BrainRequestRow,
   type PlanAnswer,
   type RequestView,
@@ -31,7 +32,8 @@ export type RequestResult = { ok: true; message: string } | { ok: false; error: 
 export type RequestState = { available: boolean; view: RequestView };
 
 /** The project's latest request. `available` is false until the database update that adds the table is applied. */
-export const loadRequest = cache(async (projectId: string): Promise<RequestState> => {
+/** `admin` (the project's owner) also gets the plan's problems; see buildRequestView. */
+export const loadRequest = cache(async (projectId: string, admin = false): Promise<RequestState> => {
   try {
     const { data, error } = await createAdminClient()
       .from(TABLE)
@@ -41,7 +43,7 @@ export const loadRequest = cache(async (projectId: string): Promise<RequestState
       .limit(1)
       .maybeSingle<BrainRequestRow>();
     if (error) return { available: false, view: buildRequestView(null) };
-    return { available: true, view: buildRequestView(data ?? null) };
+    return { available: true, view: buildRequestView(data ?? null, Date.now(), admin) };
   } catch {
     return { available: false, view: buildRequestView(null) };
   }
@@ -169,6 +171,8 @@ export async function answerRequest(input: {
   answeredBy: string;
   /** The month numbers as the person left them (weekly mode); absent = the Brain's suggestion unchanged. */
   numbers?: { target: number; leadBudget: number };
+  /** "The plan needs another try": a change request whose note is built here from the plan's own problems. */
+  retry?: boolean;
 }): Promise<RequestResult> {
   const admin = createAdminClient();
   const { data: row } = await admin
@@ -192,16 +196,20 @@ export async function answerRequest(input: {
 
   const broken = Array.isArray(row.plan_errors) ? row.plan_errors.length : 0;
   const errors = Array.isArray(row.plan_errors) ? row.plan_errors.filter((e): e is string => typeof e === "string") : [];
-  const compulsory = compulsoryProblems(readMonthPlan(row.plan, row.revenue_analysis)?.tasks ?? [], errors);
-  const note = input.note.trim();
-  const problem = planAnswerProblem(input.answer, note, broken, compulsory.length);
+  const plan = readMonthPlan(row.plan, row.revenue_analysis);
+  const compulsory = compulsoryProblems(plan?.tasks ?? [], errors, plan?.channels);
+  if (input.retry && !(plan && (compulsory.length || errors.length))) {
+    return { ok: false, error: "This plan has nothing to retry. Approve it or ask for changes." };
+  }
+  const answer: PlanAnswer = input.retry ? "changes" : input.answer;
+  const note = input.retry && plan ? retryNote(plan, compulsory, errors) : input.note.trim();
+  const problem = planAnswerProblem(answer, note, broken, compulsory.length);
   if (problem) return { ok: false, error: problem };
 
   // Weekly mode: the approved month numbers are saved BEFORE the approval, so the Brain finds them when it loads the
   // run; if they cannot be saved, nothing is approved. shortcut: two people approving at once may leave the second
   // person's numbers (the first answer wins); fine while one person approves a plan.
-  const plan = readMonthPlan(row.plan, row.revenue_analysis);
-  if (input.answer !== "changes" && plan?.suggestedTarget != null) {
+  if (answer !== "changes" && plan?.suggestedTarget != null) {
     const target = input.numbers?.target ?? plan.suggestedTarget;
     const leadBudget = input.numbers?.leadBudget ?? plan.leadBudget ?? 0;
     const numbersProblem = monthNumbersProblem(target, leadBudget);
@@ -227,8 +235,8 @@ export async function answerRequest(input: {
   const { data: updated, error } = await admin
     .from(TABLE)
     .update({
-      answer: input.answer,
-      answer_text: input.answer === "yes" ? null : note,
+      answer,
+      answer_text: answer === "yes" ? null : note,
       answered_by: input.answeredBy.slice(0, APPROVER_MAX),
       answered_at: new Date().toISOString(),
     })
@@ -242,7 +250,9 @@ export async function answerRequest(input: {
   return {
     ok: true,
     message:
-      input.answer === "changes"
+      input.retry
+        ? "Sent back to the Brain. It will write the plan again and ask once more."
+        : answer === "changes"
         ? "Changes sent. The Brain will write the plan again and ask once more."
         : "Approval sent. The Brain will prepare the run and start.",
   };

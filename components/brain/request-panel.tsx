@@ -182,10 +182,12 @@ export function RequestPanel({
           plan={request.plan}
           errors={request.planErrors}
           compulsory={request.compulsory}
+          needsRetry={request.needsRetry}
           message={request.brainMessage}
           busy={busy}
           cancel={cancel}
           onAnswer={(answer, note, numbers) => void run(answer, () => answerMonthPlan({ ...ids, answer, note, numbers }))}
+          onRetry={() => void run("retry", () => answerMonthPlan({ ...ids, answer: "changes", note: "", retry: true }))}
         />
       )}
       {request.stage === "needs_approval" && !request.plan && (
@@ -320,19 +322,25 @@ function Approval({
   plan,
   errors,
   compulsory,
+  needsRetry,
   message,
   busy,
   cancel,
   onAnswer,
+  onRetry,
 }: {
   plan: MonthPlanView;
+  /** Broken plan rules; admin view only (empty for everyone else). */
   errors: string[];
-  /** Problems that stop this plan from being approved at all. */
+  /** Problems that stop this plan from being approved at all; admin view only. */
   compulsory: string[];
+  /** The plan cannot simply be approved; true for everyone, with or without the problems. */
+  needsRetry: boolean;
   message: string | null;
   busy: string | null;
   cancel: React.ReactNode;
   onAnswer: (answer: PlanAnswer, note: string, numbers?: { target: number; leadBudget: number }) => void;
+  onRetry: () => void;
 }) {
   const [note, setNote] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -340,6 +348,8 @@ function Approval({
   const [leadBudget, setLeadBudget] = useState(String(plan.leadBudget ?? ""));
   const hasNumbers = plan.suggestedTarget !== null;
   const broken = errors.length;
+  // Not the admin: the problems were left out on the server; this person can only send the plan back.
+  const customerRetry = needsRetry && broken === 0 && compulsory.length === 0;
   const weeks = [...new Set(plan.tasks.map((task) => task.week ?? 0))].sort((a, b) => a - b);
 
   const answer = (choice: PlanAnswer) => {
@@ -377,46 +387,64 @@ function Approval({
         </p>
       )}
 
-      {compulsory.length > 0 && (
-        <div className="grid gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm">
-          <p className="flex items-center gap-2 font-semibold text-destructive">
-            <TriangleAlert className="size-4" aria-hidden />
-            A compulsory step is missing, so this plan cannot be approved
-          </p>
-          <ul className="grid list-disc gap-1 pl-5 leading-relaxed">
-            {compulsory.map((problem, i) => (
-              <li key={i}>{problem}</li>
-            ))}
-          </ul>
-          <div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setNote(suggestedChange(plan.tasks));
-                setProblem(null);
-              }}
-            >
-              Use the suggested change
-            </Button>
-          </div>
+      {customerRetry && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/50 bg-amber-500/10 p-3 text-sm">
+          <TriangleAlert className="size-4 shrink-0 text-amber-900" aria-hidden />
+          <p className="flex-1 font-semibold text-amber-900">The plan needs another try.</p>
+          <Button size="sm" disabled={busy !== null} onClick={onRetry}>
+            {busy === "retry" && <Loader2 className="animate-spin" aria-hidden />}
+            Retry
+          </Button>
         </div>
       )}
 
-      {broken > 0 && compulsory.length === 0 && (
-        <div className="grid gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 p-3 text-sm">
-          <p className="flex items-center gap-2 font-semibold text-amber-900">
-            <TriangleAlert className="size-4" aria-hidden />
-            This plan still breaks {broken} rule{broken === 1 ? "" : "s"}
-          </p>
-          <ul className="grid list-disc gap-1 pl-5 leading-relaxed">
-            {errors.map((error, i) => (
-              <li key={i}>{error}</li>
-            ))}
-          </ul>
-          <p className="text-amber-900">Ask for changes that fix them, or approve anyway with a reason.</p>
-        </div>
+      {(compulsory.length > 0 || broken > 0) && (
+        <details className="grid gap-2 rounded-lg border p-3 text-sm" open>
+          <summary className="cursor-pointer font-medium">Details (admin only)</summary>
+          <div className="mt-2 grid gap-3">
+            {compulsory.length > 0 && (
+              <div className="grid gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm">
+                <p className="flex items-center gap-2 font-semibold text-destructive">
+                  <TriangleAlert className="size-4" aria-hidden />
+                  A compulsory step is missing, so this plan cannot be approved
+                </p>
+                <ul className="grid list-disc gap-1 pl-5 leading-relaxed">
+                  {compulsory.map((problem, i) => (
+                    <li key={i}>{problem}</li>
+                  ))}
+                </ul>
+                <div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setNote(suggestedChange(plan.tasks, plan.channels));
+                      setProblem(null);
+                    }}
+                  >
+                    Use the suggested change
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {broken > 0 && compulsory.length === 0 && (
+              <div className="grid gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 p-3 text-sm">
+                <p className="flex items-center gap-2 font-semibold text-amber-900">
+                  <TriangleAlert className="size-4" aria-hidden />
+                  This plan still breaks {broken} rule{broken === 1 ? "" : "s"}
+                </p>
+                <ul className="grid list-disc gap-1 pl-5 leading-relaxed">
+                  {errors.map((error, i) => (
+                    <li key={i}>{error}</li>
+                  ))}
+                </ul>
+                <p className="text-amber-900">Ask for changes that fix them, or approve anyway with a reason.</p>
+              </div>
+            )}
+          </div>
+        </details>
       )}
 
       {plan.objectives.length > 0 && <PlanList title="Objectives" items={plan.objectives} />}
@@ -538,7 +566,7 @@ function Approval({
           </p>
         )}
         <div className="flex flex-wrap gap-2">
-          {compulsory.length > 0 ? null : broken === 0 ? (
+          {compulsory.length > 0 || customerRetry ? null : broken === 0 ? (
             <Button disabled={busy !== null || note.trim() !== ""} onClick={() => answer("yes")}>
               {busy === "yes" && <Loader2 className="animate-spin" aria-hidden />}
               Approve month plan

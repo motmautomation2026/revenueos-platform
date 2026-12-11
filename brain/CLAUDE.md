@@ -2,10 +2,9 @@
 
 ## Scope
 
-We work only on brain logic and cost. We do NOT touch the platform connection or the platform
-developers' work: `run_for.py`, `platform_approval.py`, `install_worker.ps1`, the worker, live/test
-settings (`BRAIN_TEST_MODE`, staging limits, `REAL_CALLS_ENABLED`) or call/email go-live. Their code
-stays exactly as they wrote it; a problem in it is reported to them, never fixed here.
+Since 2026-12-09 we own all of `brain/`, including `run_for.py`, `platform_approval.py` and
+`install_worker.ps1`: edit them directly. Live/test settings (`BRAIN_TEST_MODE`, staging limits,
+`REAL_CALLS_ENABLED`) and call/email go-live still change only on the developer's explicit go.
 
 ## Commands that need explicit permission
 
@@ -72,10 +71,13 @@ SQLite (`STATE_BACKEND=sqlite`, the throwaway file the selftest makes), e.g.
   `orch/week.py` import it; check-imports enforces this.
   `python -m weekly selftest | rates | realism | plan [<customer>|--all] --dry [--today YYYY-MM-DD]`. Batch per version (`split`) and the 90-day cooldown live in
   `runner_kit.contacts_split`.
-- **Theirs, read-only (platform developers):** `run_for.py` (project choice, per-customer folders,
+- **Worker and approval (ours since 2026-12-09):** `run_for.py` (project choice, per-customer folders,
   the worker), `platform_approval.py` (plan approval in the platform), `install_worker.ps1`. See Scope.
 
-## Sync with the platform repo (brain/ in the platform repo)
+## Sync with the platform repo — RETIRED (2026-12-09)
+
+**RETIRED: there is no separate master-agent repo since 2026-12-09; `brain/` lives only in the platform repo
+and is edited there directly.** The rule below is kept for history only; `PLATFORM_SYNC.txt` gets no new lines.
 
 Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
 (`date | direction | platform commit | master-agent commit | note`).
@@ -282,6 +284,17 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
 - **Paid lookups follow the choice** (`runner_quickicp_contacts.lookup_kinds`): the planner stamps `channels` on the
   W contacts task too (only when narrowed); no email lookups when email is not chosen, no phone lookups when neither
   WhatsApp nor AI calls is. No stamp = both, as before. The lead budget logic is unchanged.
+
+## Compulsory steps follow the channels (R0, 2026-12-11)
+
+- `master_agent.main` publishes the ticked channels with the plan for approval: `plan.channels` (email / whatsapp /
+  call; no answer = all three). `platform_approval.compulsory_problems` and the platform's `compulsoryProblems`
+  (`lib/brain/requests.ts`) require accounts + contacts + one outreach step per channel in it (Email Agent emails,
+  Quickhowl calls, WhatsApp Agent messages) ONLY when `plan.channels_source` is "checklist" (an outreach channel was
+  ticked). No answer (`"default"`: all three are still planned) or an older plan = the old rule, email + calls: a
+  project without a connected WhatsApp phone plans 0 WhatsApp and must stay approvable. Email, calls AND WhatsApp
+  steps need a QuickICP contacts step before them (`NEEDS_PEOPLE`). A platform test keeps `REQUIRED_STEPS` /
+  `OUTREACH_STEPS` / `LEGACY_CHANNELS` / `NEEDS_PEOPLE` in step.
 
 ## Phase B round 3c (decisions, 2026-12-10)
 

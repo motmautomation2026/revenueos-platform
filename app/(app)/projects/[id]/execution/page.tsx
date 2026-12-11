@@ -56,7 +56,8 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
   const { user } = await requireUser();
   // Starting execution is asked for here and done by the Brain's worker; see lib/brain/requests.ts.
   const [request, gaps, channels] = await Promise.all([
-    loadRequest(project.id),
+    // Only the project's owner (the admin) sees why a plan cannot be approved.
+    loadRequest(project.id, project.owner_id === user.id),
     loadSetupGaps(project.id),
     loadChannels(project.id),
   ]);

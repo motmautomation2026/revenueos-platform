@@ -67,6 +67,11 @@ export type MonthPlanView = {
   /** Weekly mode: the Brain's suggestion (realism check). Null when the plan carries none (WEEKLY_MODE off). */
   suggestedTarget: number | null;
   leadBudget: number | null;
+  /**
+   * The outreach channels ticked on the checklist (email / whatsapp / call), which the compulsory check requires.
+   * Null: no answer (channels_source "default") or an older plan = the old rule, email + calls.
+   */
+  channels: string[] | null;
 };
 
 /** The largest month target / lead budget the screen accepts. */
@@ -124,6 +129,7 @@ export function readMonthPlan(plan: unknown, revenueAnalysis: unknown): MonthPla
     revenue: revenueFacts,
     suggestedTarget: wholeNumber(source.suggested_target),
     leadBudget: wholeNumber(source.suggested_target) === null ? null : wholeNumber(source.lead_budget),
+    channels: source.channels_source === "checklist" && Array.isArray(source.channels) ? list(source.channels) : null,
   };
 }
 
@@ -148,8 +154,10 @@ export type RequestView = {
   plan: MonthPlanView | null;
   /** Plan rules the month plan still breaks. A plain approval is refused while there are any. */
   planErrors: string[];
-  /** Problems that stop the plan from being approved at all (compulsoryProblems). */
+  /** Problems that stop the plan from being approved at all (compulsoryProblems). Admin view only. */
   compulsory: string[];
+  /** The plan cannot simply be approved (compulsory problems or broken rules). Shown to everyone, without the why. */
+  needsRetry: boolean;
   /** What the Brain last said, e.g. why an answer was refused. */
   brainMessage: string | null;
   approvedBy: string | null;
@@ -168,6 +176,7 @@ const EMPTY: RequestView = {
   plan: null,
   planErrors: [],
   compulsory: [],
+  needsRetry: false,
   brainMessage: null,
   approvedBy: null,
   failedStep: null,
@@ -175,8 +184,11 @@ const EMPTY: RequestView = {
   active: false,
 };
 
-/** What the Dashboard shows for a project's latest request. */
-export function buildRequestView(row: BrainRequestRow | null, now: number = Date.now()): RequestView {
+/**
+ * What the Dashboard shows for a project's latest request. `admin` (the project's owner) also gets the plan's
+ * broken rules and compulsory problems; everyone else only learns that the plan needs another try.
+ */
+export function buildRequestView(row: BrainRequestRow | null, now: number = Date.now(), admin = false): RequestView {
   if (!row) return EMPTY;
 
   let stage: RequestStage;
@@ -204,19 +216,23 @@ export function buildRequestView(row: BrainRequestRow | null, now: number = Date
       stage = "cancelled";
   }
 
+  const waiting = row.status === "awaiting_approval";
+  const plan = waiting ? readMonthPlan(row.plan, row.revenue_analysis) : null;
+  const planErrors = waiting ? list(row.plan_errors) : [];
+  const compulsory = plan ? compulsoryProblems(plan.tasks, planErrors, plan.channels) : [];
+  const needsRetry = planErrors.length > 0 || compulsory.length > 0;
   return {
     id: row.id,
     stage,
     month: row.month,
     testMode: row.test_mode,
     requestedBy: row.requested_by_name,
-    plan: row.status === "awaiting_approval" ? readMonthPlan(row.plan, row.revenue_analysis) : null,
-    planErrors: row.status === "awaiting_approval" ? list(row.plan_errors) : [],
-    compulsory:
-      row.status === "awaiting_approval"
-        ? compulsoryProblems(readMonthPlan(row.plan, row.revenue_analysis)?.tasks ?? [], list(row.plan_errors))
-        : [],
-    brainMessage: text(row.brain_message) || null,
+    plan,
+    planErrors: admin ? planErrors : [],
+    compulsory: admin ? compulsory : [],
+    needsRetry,
+    // The Brain's refusal message names the problems too.
+    brainMessage: admin || !needsRetry ? text(row.brain_message) || null : null,
     approvedBy: row.approved_by,
     failedStep: row.failed_step,
     error: row.error,
@@ -233,29 +249,51 @@ export function buildRequestView(row: BrainRequestRow | null, now: number = Date
  */
 // ----- Compulsory steps -----
 //
-// Every month plan must use all four connected tools, in this order:
+// Every month plan must, in this order:
 //   find companies (QuickICP accounts) -> find people with email and phone (QuickICP contacts)
-//   -> email campaign (Email Agent) and AI calls (Quickhowl)
+//   -> one outreach step per ticked channel (Email Agent / Quickhowl / WhatsApp Agent; the plan's `channels`)
 // and must not contain a task that could never run (a tool task with no number to aim for, a task
 // waiting on one that does not exist). Such a plan cannot be approved, not even "anyway"; only
 // changed. The Brain's worker applies the same rule (brain/platform_approval.py, compulsory_problems).
 
-/** The four tool steps every month plan must have, in this order. */
+/** The two data steps every month plan must have, in this order. */
 export const REQUIRED_STEPS = [
   { agent: "QuickICP", outputType: "accounts", words: "find companies (QuickICP)" },
   { agent: "QuickICP", outputType: "contacts", words: "find people with email and phone (QuickICP contacts)" },
-  { agent: "Email Agent", outputType: "emails", words: "an email campaign (Email Agent)" },
-  { agent: "Quickhowl", outputType: "calls", words: "AI calls (Quickhowl)" },
 ] as const;
+/** One outreach step per ticked channel (the Brain's channel names). */
+export const OUTREACH_STEPS = {
+  email: { agent: "Email Agent", outputType: "emails", words: "an email campaign (Email Agent)" },
+  call: { agent: "Quickhowl", outputType: "calls", words: "AI calls (Quickhowl)" },
+  whatsapp: { agent: "WhatsApp Agent", outputType: "messages", words: "WhatsApp messages (WhatsApp Agent)" },
+} as const;
+/** No channel ticked on the checklist (or an older plan): the old rule (email + AI calls). */
+export const LEGACY_CHANNELS = ["email", "call"] as const;
 
-/** Tools that email or call people, so they need a list of people found before them. */
-export const NEEDS_PEOPLE = ["Quickhowl", "Email Agent"];
+/** accounts + contacts + one outreach step per ticked channel; no known channel = the old rule. */
+export function requiredSteps(channels?: readonly string[] | null) {
+  const known = Object.keys(OUTREACH_STEPS) as (keyof typeof OUTREACH_STEPS)[];
+  const chosen = known.filter((c) => channels?.includes(c));
+  return [...REQUIRED_STEPS, ...(chosen.length ? chosen : LEGACY_CHANNELS).map((c) => OUTREACH_STEPS[c])];
+}
+
+/** Tools that email, call or message people, so they need a list of people found before them. */
+export const NEEDS_PEOPLE = ["Quickhowl", "Email Agent", "WhatsApp Agent"];
+const NEEDS_PEOPLE_WORDS: Record<string, string> = {
+  "Email Agent": "email campaign",
+  Quickhowl: "AI calls",
+  "WhatsApp Agent": "WhatsApp messages",
+};
 /** Rule errors from the Brain's own check that mean a task can never run. */
 export const COMPULSORY_ERRORS =
   /has no number\. Tool tasks run by a count|which does not exist|is not enabled for this customer|only has:/;
 
 /** Plain sentences, one per compulsory problem. Empty: the plan can be approved (perhaps "anyway"). */
-export function compulsoryProblems(tasks: Pick<PlanTask, "id" | "agent" | "outputType" | "dependsOn">[], planErrors: string[]): string[] {
+export function compulsoryProblems(
+  tasks: Pick<PlanTask, "id" | "agent" | "outputType" | "dependsOn">[],
+  planErrors: string[],
+  channels?: readonly string[] | null
+): string[] {
   const byId = new Map(tasks.map((task) => [task.id, task]));
   /** True when a task matching `test` comes earlier in this task's chain of "after". */
   const comesAfter = (task: (typeof tasks)[number], test: (before: (typeof tasks)[number]) => boolean): boolean => {
@@ -275,7 +313,7 @@ export function compulsoryProblems(tasks: Pick<PlanTask, "id" | "agent" | "outpu
   const findsPeopleBefore = (task: (typeof tasks)[number]) =>
     comesAfter(task, (before) => before.agent === "QuickICP" && before.outputType === "contacts");
 
-  const missingSteps = REQUIRED_STEPS.filter(
+  const missingSteps = requiredSteps(channels).filter(
     (step) => !tasks.some((task) => task.agent === step.agent && task.outputType === step.outputType)
   ).map((step) => `The plan has no step to ${step.words}. Every month plan must have it.`);
   const peopleBeforeCompanies = tasks
@@ -291,7 +329,7 @@ export function compulsoryProblems(tasks: Pick<PlanTask, "id" | "agent" | "outpu
     .filter((task) => NEEDS_PEOPLE.includes(task.agent) && !findsPeopleBefore(task))
     .map(
       (task) =>
-        `${task.id} (${task.agent === "Email Agent" ? "email campaign" : "AI calls"}) has no earlier step that finds people's ` +
+        `${task.id} (${NEEDS_PEOPLE_WORDS[task.agent]}) has no earlier step that finds people's ` +
         "email and phone. A QuickICP contacts task must come before it."
     );
   return [
@@ -303,18 +341,33 @@ export function compulsoryProblems(tasks: Pick<PlanTask, "id" | "agent" | "outpu
 }
 
 /** A change request the person can send as it is, when compulsory steps are missing. */
-export function suggestedChange(tasks: Pick<PlanTask, "id" | "agent" | "outputType" | "dependsOn">[]): string {
+export function suggestedChange(
+  tasks: Pick<PlanTask, "id" | "agent" | "outputType" | "dependsOn">[],
+  channels?: readonly string[] | null
+): string {
+  const outreach = requiredSteps(channels).slice(REQUIRED_STEPS.length);
+  const names = outreach.map((step) => `${/^[AEIOU]/.test(step.agent) ? "an" : "a"} ${step.agent} ${step.outputType} task`);
+  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
   return (
-    "plan: Every month plan must use all four tools in this order: 1) a QuickICP accounts task that finds " +
+    "plan: Every month plan must have these tools in this order: 1) a QuickICP accounts task that finds " +
     "companies, 2) a QuickICP contacts task after it that finds decision makers with email and phone, " +
-    "3) an Email Agent emails task and 4) a Quickhowl calls task, both after the contacts task. " +
+    `3) ${list}, after the contacts task. ` +
     // Same rule as the Brain's planner check (master_agent.contacts_dependency_errors).
-    "The emails task, the calls task and any CAM data approval task list the contacts task directly in " +
-    "depends_on. " +
-    "Give every tool task a number target: from the document, or for email and calls a share of the " +
+    "Every outreach task and any CAM data approval task list the contacts task directly in depends_on. " +
+    "Give every tool task a number target: from the document, or for outreach a share of the " +
     "contacts found, written like '100% of T2 contacts'." +
     (tasks.length ? ` Keep the other tasks (${tasks.map((task) => task.id).join(", ")}) where they fit.` : "")
   );
+}
+
+/**
+ * The change request "Retry" sends for someone who cannot see the plan's problems: built on the server from the
+ * plan's own compulsory problems and broken rules, so the Brain gets the exact fixes.
+ */
+export function retryNote(plan: MonthPlanView, compulsory: string[], planErrors: string[]): string {
+  const fixes = [...new Set([...compulsory, ...planErrors])];
+  const head = compulsory.length ? suggestedChange(plan.tasks, plan.channels) : "plan: Fix every problem below.";
+  return `${head} Fix: ${fixes.join(" ")}`.slice(0, MAX_ANSWER_TEXT);
 }
 
 export function planAnswerProblem(answer: string, note: string, brokenRules: number, compulsory = 0): string | null {
