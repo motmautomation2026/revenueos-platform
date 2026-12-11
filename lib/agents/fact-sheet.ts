@@ -2,6 +2,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { TABLES } from "@/lib/supabase/tables";
 import { trustOf } from "@/lib/files/rules";
+import { scrubSecrets } from "@/lib/checklist-secrets";
 import type { InputFile } from "./build-inputs";
 import { OPENAI_MODEL } from "./config";
 import { getOpenAI } from "./run-agent";
@@ -41,7 +42,7 @@ const needsSheet = (file: InputFile) =>
   trustOf(file.doc_type) === "customer" && (file.extracted_text?.length ?? 0) > FACT_SHEET_THRESHOLD;
 
 /** The fact sheet of one document, or null if the AI could not write one. */
-async function writeFactSheet(file: FileWithId): Promise<string | null> {
+async function writeFactSheet(file: FileWithId, secrets: readonly string[]): Promise<string | null> {
   try {
     const completion = await getOpenAI().chat.completions.create({
       model: OPENAI_MODEL,
@@ -49,7 +50,7 @@ async function writeFactSheet(file: FileWithId): Promise<string | null> {
       max_tokens: 4_000,
       messages: [
         { role: "system", content: INSTRUCTIONS },
-        { role: "user", content: `DOCUMENT: ${file.file_name}\n\n${file.extracted_text}` },
+        { role: "user", content: scrubSecrets(`DOCUMENT: ${file.file_name}\n\n${file.extracted_text}`, secrets) },
       ],
     });
     const text = completion.choices[0]?.message?.content?.trim() ?? "";
@@ -64,7 +65,12 @@ async function writeFactSheet(file: FileWithId): Promise<string | null> {
  * The files as the planning agents should read them: each large customer document with its fact
  * sheet attached (written now if missing or out of date, and saved), everything else unchanged.
  */
-export async function withFactSheets(client: SupabaseClient, files: FileWithId[]): Promise<InputFile[]> {
+export async function withFactSheets(
+  client: SupabaseClient,
+  files: FileWithId[],
+  /** Stored secret values (the mailbox password) to scrub from what the fact-sheet AI reads. */
+  secrets: readonly string[] = []
+): Promise<InputFile[]> {
   const wanted = files.filter(needsSheet);
   if (!wanted.length) return files;
 
@@ -83,7 +89,7 @@ export async function withFactSheets(client: SupabaseClient, files: FileWithId[]
     wanted.map(async (file) => {
       const row = saved?.find((s) => s.id === file.id);
       const current = row?.ai_summary && row.ai_summary_chars === file.extracted_text!.length ? row.ai_summary : null;
-      const sheet = current ?? (await writeFactSheet(file));
+      const sheet = current ?? (await writeFactSheet(file, secrets));
       if (!sheet) return;
       sheets.set(file.id, sheet);
       if (!current) {

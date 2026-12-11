@@ -36,7 +36,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { isSecretQuestion } from "@/lib/checklist-secrets";
+import { isSecretItem } from "@/lib/checklist-secrets";
 import {
   CHANNEL_OPTIONS,
   CHANNELS_CODE,
@@ -573,7 +573,7 @@ function QuestionRow({
   // An Excel import can bring in an answer that is not one of the options.
   const showOther = other || (hasOptions && !!value && !item.options.includes(value));
   const fieldId = `answer-${item.id}`;
-  const secret = isSecretQuestion(item.question);
+  const secret = isSecretItem(item.code, item.question);
   const [revealed, setRevealed] = useState(false);
   const prefilled = !secret && !!item.prefilled_answer && value === item.prefilled_answer;
   const sender = SENDER_CODES.includes(item.code);

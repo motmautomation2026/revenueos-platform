@@ -9,6 +9,8 @@ import {
   type InputProject,
   laterStepFiles,
 } from "@/lib/agents/build-inputs";
+import { CHANNELS_CODE, channelsRepairMessage } from "@/lib/checklist-channels";
+import { scrubSecrets, secretValues } from "@/lib/checklist-secrets";
 import { buildPlanDocument, type PlanInternal } from "@/lib/plan/document";
 import { renderPlanHtml } from "@/lib/plan/render-html";
 import {
@@ -331,18 +333,31 @@ async function loadInputs(admin: SupabaseClient, projectId: string) {
     .order("position", { ascending: true })
     .returns<InputChecklistItem[]>();
 
+  const secrets = secretValues(items ?? []);
   return {
     project,
+    channelsAnswer: items?.find((item) => item.code === CHANNELS_CODE)?.answer ?? null,
+    secrets,
     // Diagnosis reads every document (large customer documents as fact sheets); Strategy and
     // Execution read the agreed documents again, but not the customer's material (laterStepFiles).
     base: {
-      diagnosis: `${buildDocumentBlock(project, await withFactSheets(admin, files ?? []))}\n\n${buildFilledChecklistBlock(items ?? [])}`,
+      diagnosis: `${buildDocumentBlock(project, await withFactSheets(admin, files ?? [], secrets))}\n\n${buildFilledChecklistBlock(items ?? [])}`,
       later: `${buildDocumentBlock(project, laterStepFiles(files ?? []))}\n\n${buildFilledChecklistBlock(items ?? [])}`,
     },
   };
 }
 
-function userMessage(step: PlanStep, inputs: { diagnosis: string; later: string }, plan: PlanRow) {
+/** The step's input, with every stored secret value (the mailbox password) scrubbed from it. */
+export function userMessage(
+  step: PlanStep,
+  inputs: { diagnosis: string; later: string },
+  plan: Pick<PlanRow, "diagnosis" | "strategy">,
+  secrets: readonly string[] = []
+) {
+  return scrubSecrets(stepMessage(step, inputs, plan), secrets);
+}
+
+function stepMessage(step: PlanStep, inputs: { diagnosis: string; later: string }, plan: Pick<PlanRow, "diagnosis" | "strategy">) {
   const diagnosis = `=== DIAGNOSIS (Part 1, JSON) ===\n${JSON.stringify(plan.diagnosis)}`;
   const strategy = `=== STRATEGY (Part 2, JSON) ===\n${JSON.stringify(plan.strategy)}`;
   switch (step) {
@@ -387,19 +402,26 @@ export async function runPipeline(planId: string): Promise<void> {
       if (!claimed?.length) return;
     }
 
-    const { project, base } = await loadInputs(admin, plan.project_id);
+    const { project, base, channelsAnswer, secrets } = await loadInputs(admin, plan.project_id);
 
     for (const step of PLAN_STEPS) {
       if (plan[step]) continue;
       if (step !== firstStep) await update({ status: `${step}_running` });
 
-      const { data } = await runAgent<Record<string, unknown>>({
-        agent: step,
-        projectId: plan.project_id,
-        planId,
-        userMessage: userMessage(step, base, plan),
-        supabase: admin,
-      });
+      const input = { agent: step, projectId: plan.project_id, planId, userMessage: userMessage(step, base, plan, secrets), supabase: admin };
+      let { data, raw } = await runAgent<Record<string, unknown>>(input);
+      if (step === "execution") {
+        // Hard check: a plan that names an unticked tool channel, or misses a ticked one, is never saved.
+        const problem = channelsRepairMessage(data, channelsAnswer);
+        if (problem) {
+          ({ data, raw } = await runAgent<Record<string, unknown>>({ ...input, followUp: { previousOutput: raw, message: problem } }));
+          if (channelsRepairMessage(data, channelsAnswer)) {
+            throw new AgentError(
+              `The execution plan did not match the selected channels (${problem}), even after one correction. Try again.`
+            );
+          }
+        }
+      }
       plan[step] = data;
       const { error } = await update({ [step]: data });
       if (error) throw new AgentError(`Could not save the ${step} result.`);

@@ -26,7 +26,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
 
   // A secret answer (a mailbox password, say) is shown as provided, never written out.
   const workbook = await buildChecklistWorkbook(
-    (items ?? []).map((item) => ({ ...item, answer: answerForSharing(item.question, item.answer) }))
+    (items ?? []).map((item) => ({ ...item, answer: answerForSharing(item.code, item.question, item.answer) }))
   );
   const fileName = sanitizeFileName(`${project.customer_name} checklist.xlsx`);
 

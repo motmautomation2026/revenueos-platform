@@ -83,15 +83,13 @@ export function visibleItems<T extends { id: string; code: string }>(items: T[],
   return items.filter((item) => !SENDER_CODES.includes(item.code));
 }
 
-/** The line pinned above the filled checklist for the plan agents. */
+/**
+ * The line pinned above the filled checklist for the plan agents. It names only the ticked channels:
+ * a list of unticked ones was read by the model as channels to use.
+ */
 export function selectedChannelsLine(answer: string | null | undefined): string {
-  const picked = parseChannels(answer);
-  const off = CHANNEL_OPTIONS.filter((option) => !picked.includes(option));
-  return (
-    `SELECTED OUTREACH CHANNELS: ${picked.join(", ").replace(LANDING_CHANNEL, "Landing page + pSEO")}` +
-    (off.length ? ` (NOT selected, do not plan or mention them: ${off.join(", ").replace(LANDING_CHANNEL, "Landing page + pSEO")})` : "") +
-    ". Human tele-calling of hot leads always stays."
-  );
+  const picked = parseChannels(answer).map((c) => (c === LANDING_CHANNEL ? "Landing page + pSEO" : c));
+  return `SELECTED OUTREACH CHANNELS: ${picked.join(", ")}. Human tele-calling of hot leads always stays.`;
 }
 
 // How a plan names a tool channel. "AI calls" is Quickhowl only: plain tele-calling is human and stays.
@@ -105,27 +103,49 @@ const TEAM_LABEL = /done by your team/i;
 
 export type PlanMismatch = { unticked: Channel[]; missing: Channel[] };
 
+/** Every string inside a JSON value. */
+const strings = (value: unknown): string[] =>
+  typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(strings) : [];
+
 /**
- * How the GTM plan's channels list differs from the choice: unticked tool channels it still names, and
- * ticked ones it does not name. A channel labelled "done by your team" is the customer's own and is
- * skipped. Only checked once a channel is really ticked: an old checklist (nothing ticked) never mismatches.
+ * How the GTM plan differs from the choice: unticked tool channels it still names (in channels,
+ * roadmap, next_steps or prerequisites), and ticked ones its channels list does not name. Text
+ * labelled "done by your team" is the customer's own and is skipped. Only checked once a channel is
+ * really ticked: an old checklist (nothing ticked) never mismatches.
  */
 export function planMismatch(execution: unknown, answer: string | null | undefined): PlanMismatch {
   const none = { unticked: [], missing: [] };
-  const channels = (execution as { channels?: unknown } | null)?.channels;
-  if (!Array.isArray(channels) || !hasOutreach(pickedChannels(answer))) return none;
+  const plan = (execution ?? {}) as Record<string, unknown>;
+  if (!Array.isArray(plan.channels) || !hasOutreach(pickedChannels(answer))) return none;
   const picked = parseChannels(answer);
-  const texts = channels
+  const channelTexts = plan.channels
     .map((entry) => {
       const c = (entry ?? {}) as Record<string, unknown>;
       return [c.channel, c.scope_item].filter((v): v is string => typeof v === "string").join(" ");
     })
     .filter((text) => !TEAM_LABEL.test(text));
-  const named = (option: Channel) => texts.some((text) => MENTIONS[option].test(text));
+  const otherTexts = strings([plan.roadmap, plan.next_steps, plan.prerequisites]).filter((text) => !TEAM_LABEL.test(text));
+  const named = (option: Channel, texts: string[]) => texts.some((text) => MENTIONS[option].test(text));
   return {
-    unticked: CHANNEL_OPTIONS.filter((option) => !picked.includes(option) && named(option)),
-    missing: picked.filter((option) => !named(option)),
+    unticked: CHANNEL_OPTIONS.filter(
+      (option) => !picked.includes(option) && named(option, [...channelTexts, ...otherTexts])
+    ),
+    missing: picked.filter((option) => !named(option, channelTexts)),
   };
+}
+
+/** What the Execution agent is told when its plan does not match the choice, or null when it does. */
+export function channelsRepairMessage(execution: unknown, answer: string | null | undefined): string | null {
+  const { unticked, missing } = planMismatch(execution, answer);
+  if (!unticked.length && !missing.length) return null;
+  return [
+    `The customer selected ONLY these outreach channels: ${parseChannels(answer).join(", ")}.`,
+    ...(unticked.length
+      ? [`Your plan still names ${unticked.join(", ")}: remove every mention from channels, roadmap, next_steps and prerequisites (including numbers, lines or tools for them), whatever the signed scope or CAM notes say.`]
+      : []),
+    ...(missing.length ? [`Your channels list has no entry for ${missing.join(", ")}: add one.`] : []),
+    "Return the corrected full JSON.",
+  ].join(" ");
 }
 
 /** The plan note, or null when the plan matches the choice. */

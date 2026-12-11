@@ -58,7 +58,9 @@ test("secret questions are recognised by their wording, and their answers are ma
   for (const q of ["What is the SMTP host?", "What is the SMTP username?", "Who passes leads to sales?", "Sender email address"]) {
     assert.ok(!isSecretQuestion(q), q);
   }
-  assert.equal(answerForSharing("SMTP password?", "abc"), SECRET_PROVIDED);
-  assert.equal(answerForSharing("SMTP password?", "  "), null);
-  assert.equal(answerForSharing("SMTP host?", "smtp.example.com"), "smtp.example.com");
+  assert.equal(answerForSharing("Q-1", "SMTP password?", "abc"), SECRET_PROVIDED);
+  assert.equal(answerForSharing("Q-1", "SMTP password?", "  "), null);
+  assert.equal(answerForSharing("Q-1", "SMTP host?", "smtp.example.com"), "smtp.example.com");
+  // The export hides the mailbox password by its code too, whatever the question says.
+  assert.equal(answerForSharing("SENDER-SMTP-PASSWORD", "Mailbox app pwd?", "s3cret-pw"), SECRET_PROVIDED);
 });

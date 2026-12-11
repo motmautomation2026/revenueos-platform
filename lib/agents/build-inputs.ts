@@ -75,9 +75,13 @@ export function laterStepFiles<T extends InputFile>(files: T[]): T[] {
 }
 
 export function buildFilledChecklistBlock(items: InputChecklistItem[]): string {
-  const lines = items.map(
+  // The CHANNELS item is replaced by the pinned line (its question names every tool). The email sender
+  // details (SENDER-*) are left out: no plan needs a mailbox, and one of them is its password.
+  const lines = items
+    .filter((item) => item.code !== CHANNELS_CODE && !item.code.startsWith("SENDER-"))
+    .map(
     (item) =>
-      `${item.code} [${item.category}] ${item.question}\nAnswer: ${answerForSharing(item.question, item.answer)?.trim() || "(not answered)"}`
+      `${item.code} [${item.category}] ${item.question}\nAnswer: ${answerForSharing(item.code, item.question, item.answer)?.trim() || "(not answered)"}`
   );
   // Pinned by code, so the plan agents never miss which tool channels the customer chose.
   const channels = selectedChannelsLine(items.find((item) => item.code === CHANNELS_CODE)?.answer);

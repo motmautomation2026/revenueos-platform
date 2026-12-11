@@ -25,8 +25,20 @@ The Brain (`brain/`) has its own rules in `brain/CLAUDE.md`; changes there are s
 - **Unticked = no setup needed**: `loadSetupGaps` skips the sender check when Email is unticked and the
   calling-account check when AI calls is unticked; the checklist hides the SENDER-* questions while Email is unticked
   (answers kept).
-- The plan agents get a code-pinned first line in the filled checklist: `SELECTED OUTREACH CHANNELS: …`
-  (`buildFilledChecklistBlock`, used by `lib/agents/pipeline.ts`); `prompts/execution.md` rule 11 applies it.
-  Diagnosis and Strategy prompts unchanged.
+- The plan agents get a code-pinned first line in the filled checklist: `SELECTED OUTREACH CHANNELS: Email.` — ONLY the
+  ticked channels, never a list of unticked ones (the model read that list as channels to use; QuickICP, 2026-12-11).
+  The CHANNELS item's own line (its question names every tool) and all SENDER-* items are left out of agent inputs
+  (`buildFilledChecklistBlock`). Diagnosis, Strategy and Execution prompts all say the line is FINAL for tool channels
+  and overrides signed scope, CAM notes, known facts, documents and earlier agent outputs.
+- **Hard check after the Execution agent** (`lib/agents/pipeline.ts`, `channelsRepairMessage` → `planMismatch`):
+  an unticked tool named in channels/roadmap/next_steps/prerequisites, or a ticked one missing from channels, gets ONE
+  repair round; still wrong = the run fails with a clear error. A mismatched plan is never saved as ready.
 - Round 2 (Brain, done): the Brain reads `CHANNELS` (see `brain/CLAUDE.md`, "Channel choice"); a test keeps
   `CHANNEL_CODES` here and in `brain/intake_adapter.py` in step.
+
+## Checklist secrets
+
+- `SENDER-SMTP-PASSWORD` is stored as plain text in `revenueos_checklist_items.answer` (the Brain and the SMTP test
+  need it). It is hidden by code OR question wording (`isSecretItem`/`answerForSharing`, `lib/checklist-secrets.ts`)
+  in the Excel export and the checklist form, and its stored value is scrubbed to "(hidden)" from every plan-agent
+  input and fact-sheet input (uploaded file text included; `scrubSecrets`).

@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { buildFilledChecklistBlock } from "../lib/agents/build-inputs";
+import { buildDocumentBlock, buildFilledChecklistBlock } from "../lib/agents/build-inputs";
+import { userMessage } from "../lib/agents/pipeline";
+import { secretValues } from "../lib/checklist-secrets";
 import {
   CHANNELS_CODE,
+  CHANNELS_ITEM,
   channelsAnswerProblem,
+  channelsRepairMessage,
   channelsMismatchNote,
   formatChannels,
   parseChannels,
@@ -65,10 +69,40 @@ test("sender questions are hidden while Email is not ticked", () => {
   assert.equal(visibleItems(items.slice(1), {}).length, 2);
 });
 
-test("the plan agents get the selected channels pinned above the checklist", () => {
+test("the plan agents get only the selected channels pinned above the checklist", () => {
   const block = buildFilledChecklistBlock([{ code: CHANNELS_CODE, category: "Outreach channels", question: "Which?", answer: "Email" }]);
-  assert.match(block.split("\n")[1], /^SELECTED OUTREACH CHANNELS: Email \(NOT selected, do not plan or mention them: WhatsApp, AI calls, Landing page \+ pSEO\)/);
-  assert.match(buildFilledChecklistBlock([]).split("\n")[1], /^SELECTED OUTREACH CHANNELS: Email, WhatsApp, AI calls \(NOT selected, do not plan or mention them: Landing page \+ pSEO\)\. /);
+  assert.equal(block.split("\n")[1], "SELECTED OUTREACH CHANNELS: Email. Human tele-calling of hot leads always stays.");
+  assert.equal(buildFilledChecklistBlock([]).split("\n")[1], "SELECTED OUTREACH CHANNELS: Email, WhatsApp, AI calls. Human tele-calling of hot leads always stays.");
+  assert.match(buildFilledChecklistBlock([{ code: CHANNELS_CODE, category: "x", question: "x", answer: `WhatsApp, ${LANDING_CHANNEL}` }]), /CHANNELS: WhatsApp, Landing page \+ pSEO\. /);
+});
+
+test("Email-only: the execution input names no other tool, and no secret reaches it", () => {
+  const items = [
+    { code: CHANNELS_CODE, category: CHANNELS_ITEM.category, question: CHANNELS_ITEM.question, answer: "Email" },
+    { code: "Q-1", category: "Business basics", question: "Website?", answer: "quickicp.com" },
+    { code: "SENDER-SMTP-HOST", category: "Email sender setup", question: "SMTP host?", answer: "smtp.gmail.com" },
+    { code: "SENDER-SMTP-PASSWORD", category: "Email sender setup", question: "Mailbox app pwd?", answer: "s3cret-pw" },
+  ];
+  const files = [
+    { doc_type: "signed_scope" as const, file_name: "scope.pdf", extracted_text: "Email campaigns. SMTP login s3cret-pw" },
+  ];
+  const later = `${buildDocumentBlock({ customer_name: "QuickICP", engagement_type: "x" }, files)}\n\n${buildFilledChecklistBlock(items)}`;
+  const message = userMessage("execution", { diagnosis: later, later }, { diagnosis: {}, strategy: {} }, secretValues(items));
+  assert.match(message, /SELECTED OUTREACH CHANNELS: Email\./);
+  assert.doesNotMatch(message, /whats\s*app|ai calls|landing|pseo/i);
+  assert.doesNotMatch(message, /s3cret-pw/);
+  assert.doesNotMatch(message, /SENDER-|smtp\.gmail/);
+  assert.match(message, /SMTP login \(hidden\)/);
+});
+
+test("hard check: a CAM note's WhatsApp line in an Email-only plan is flagged, anywhere in the plan", () => {
+  const ok = { channels: [{ channel: "Email campaigns", scope_item: "Outbound" }], roadmap: [], next_steps: ["Warm up the mailbox"], prerequisites: {} };
+  assert.equal(channelsRepairMessage(ok, "Email"), null);
+  const camNote = { ...ok, prerequisites: { operational_support: ["WhatsApp number to link"] } };
+  assert.match(channelsRepairMessage(camNote, "Email") ?? "", /ONLY these outreach channels: Email\. Your plan still names WhatsApp/);
+  const quickicp = { channels: [{ channel: "WhatsApp" }, { channel: "AI calls" }, { channel: "Human tele-calling (done by your team)" }] };
+  assert.deepEqual(planMismatch(quickicp, "Email"), { unticked: ["WhatsApp", "AI calls"], missing: ["Email"] });
+  assert.match(channelsRepairMessage(quickicp, "Email") ?? "", /has no entry for Email/);
 });
 
 test("plan mismatch: unticked channels it still names, ticked ones it misses", () => {

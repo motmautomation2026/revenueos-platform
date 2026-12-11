@@ -104,8 +104,7 @@ test("agent inputs follow the document and checklist block formats", () => {
       { code: "Q-1", category: "Business basics", question: "Legal name?", answer: "Example Pvt Ltd" },
       { code: "Q-2", category: "Buyers", question: "Who decides?", answer: " " },
     ]),
-    "=== FILLED CHECKLIST ===\nSELECTED OUTREACH CHANNELS: Email, WhatsApp, AI calls " +
-      "(NOT selected, do not plan or mention them: Landing page + pSEO). Human tele-calling of hot leads always stays.\n" +
+    "=== FILLED CHECKLIST ===\nSELECTED OUTREACH CHANNELS: Email, WhatsApp, AI calls. Human tele-calling of hot leads always stays.\n" +
       "Q-1 [Business basics] Legal name?\nAnswer: Example Pvt Ltd\n" +
       "Q-2 [Buyers] Who decides?\nAnswer: (not answered)"
   );
