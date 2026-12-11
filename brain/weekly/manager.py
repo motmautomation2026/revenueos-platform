@@ -74,10 +74,11 @@ def answered_change(decisions: list[dict], channel: str, step: str) -> dict | No
     return found[-1] if found else None
 
 
-def channel_week(channel: str, last: dict, decisions: list[dict]) -> dict:
+def channel_week(channel: str, last: dict, decisions: list[dict], alone: bool = False) -> dict:
     """
     last: {'A': task, 'B': task} of last week (either may be missing). -> what W{n} does on this channel:
     {winner, why, content_from, state, challenge, timing, share, ask, notes}.
+    alone: the customer chose only this channel, so the shift rung (volume to the others) is skipped.
     """
     a, b = last.get("A"), last.get("B")
     state = dict(((a or b or {}).get("work_order") or {}).get("manager", {}).get("state")
@@ -92,7 +93,10 @@ def channel_week(channel: str, last: dict, decisions: list[dict]) -> dict:
     state["sent"], state["signal"] = state["sent"] + sent, state["signal"] + signal
     weak = (state["sent"] >= NO_SIGNAL_SENDS and state["signal"] == 0) or (
         state["sent"] >= WEAK_SENDS and state["signal"] <= WEAK_SIGNALS)
-    if weak and state["step"] < len(LADDER) - 1:
+    if weak and alone and state["step"] < len(LADDER) - 1 and LADDER[state["step"] + 1] == "shift":
+        out["notes"].append(f"{channel}: shift volume skipped (the only channel chosen); the offer rung stays")
+        state["sent"] = state["signal"] = 0
+    elif weak and state["step"] < len(LADDER) - 1:
         state["step"] += 1
         if LADDER[state["step"]] == "timing" and channel not in TIMING_CHANNELS:
             out["notes"].append(f"{channel}: timing skipped (the tool takes no send window from the brain)")
@@ -112,7 +116,7 @@ def channel_week(channel: str, last: dict, decisions: list[dict]) -> dict:
                             f"{answer['reason']}") if answer else CHALLENGE[None]
     if step == "timing":
         out["timing"] = TIMING_B
-    if step == "shift":
+    if step == "shift" and not alone:
         out["share"] = SHIFT_SHARE
     out["state"] = state
     return out

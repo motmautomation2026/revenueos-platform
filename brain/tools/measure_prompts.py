@@ -96,7 +96,7 @@ def measure(run_key: str) -> dict:
     ma.ask_llm, ma.ask_llm_batch = fake_ask, fake_batch
     try:
         state = {"document_path": "data/intake_document.txt",
-                 "engagement_settings": {"ai_calling_enabled": True, "calling_split": "x", "whatsapp_enabled": False,
+                 "engagement_settings": {"email_enabled": True, "ai_calling_enabled": True, "calling_split": "x", "whatsapp_enabled": False,
                                          "pseo_enabled": False}}
         state.update(ma.read_document(state))
         state.update(ma.understand_document(state))

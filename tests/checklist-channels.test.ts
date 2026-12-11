@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { buildFilledChecklistBlock } from "../lib/agents/build-inputs";
 import {
@@ -95,4 +96,15 @@ test("plan mismatch: unticked channels it still names, ticked ones it misses", (
     channelsMismatchNote(execution, "Email, AI calls"),
     "Plan doesn't match your channels — regenerate? It still has WhatsApp. It has no AI calls."
   );
+});
+
+test("the Brain reads the same channel labels and names (brain/intake_adapter.py CHANNEL_CODES)", () => {
+  const brain = readFileSync("brain/intake_adapter.py", "utf8");
+  const block = brain.match(/^CHANNEL_CODES = \{([\s\S]*?)^\}/m)?.[1] ?? "";
+  const pairs = Object.fromEntries([...block.matchAll(/"([^"]+)":\s*"([^"]+)"/g)].map((m) => [m[1], m[2]]));
+  assert.deepEqual(
+    pairs,
+    Object.fromEntries(Object.entries(CHANNEL_CODES).map(([label, code]) => [label.toLowerCase(), code]))
+  );
+  assert.match(brain, new RegExp(`^CHANNELS_CODE = "${CHANNELS_CODE}"$`, "m"));
 });

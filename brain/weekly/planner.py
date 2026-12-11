@@ -27,6 +27,7 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 
 from weekly import caps, manager, rates
+from weekly.facts import NOT_CHOSEN
 
 REPLACE_REASON = "replaced by weekly batches"
 PEOPLE_PER_COMPANY = 2        # shortcut: a guess used until this project has >= RATIO_MIN_ACCOUNTS done accounts
@@ -176,7 +177,7 @@ def template(tasks_by_run: list[list[dict]], agent: str, output: str) -> dict | 
 
 
 def work_order(base: dict, task_id: str, target: str, depends: list[str], week: int, monday: date, **extra) -> dict:
-    wo = {k: v for k, v in base.items() if k not in ("split", "variant", "week_start", *manager.MANAGER_KEYS)}
+    wo = {k: v for k, v in base.items() if k not in ("split", "variant", "week_start", "channels", *manager.MANAGER_KEYS)}
     return {**wo, "task_id": task_id, "work_order_id": f"WO-{task_id}", "target": target, "depends_on": depends,
             "week": week, "week_start": monday.isoformat(), **extra}
 
@@ -337,9 +338,11 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
     older = [reads.tasks(r["id"]) for r in reversed(runs) if r["id"] != run["id"] and not r.get("test_mode")]
     out.update(targets=targets, used=used, leads_cap=leads_cap, weeks=weeks_left, n=n, capacity=full,
                per_day=caps.per_day(facts), rates=reads.rates(customer))
-    if facts.get("calls_account") and not facts["calls_account"].get("caller_line") and not facts.get("calls_off"):
+    if facts.get("calls_account") and not facts["calls_account"].get("caller_line") and "call" not in (facts.get("off") or {}):
         out["notes"].append("calls: no own caller line set up; the tool dials from its default line")
 
+    unchosen = {c for c, why in (facts.get("off") or {}).items() if why == NOT_CHOSEN}
+    chosen = [c for c in OUTREACH.values() if c not in unchosen]
     channels, room = {}, left - leads_cap
     for (agent, output), channel in OUTREACH.items():
         base = capacity[channel]
@@ -354,10 +357,15 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
             channels[channel] = {"size": base + extra, "catch_up": extra, "behind": late, "work_order": source}
     acc, con = template([tasks] + older, "QuickICP", "accounts"), template([tasks] + older, "QuickICP", "contacts")
     if not channels or not (acc and con):
+        # The plan's never-started tasks of a channel the customer did not choose are replaced anyway (they pass on
+        # their own prerequisites), so they never run and never block the run.
+        dropped = [t for t in replaced if kind_of(t) in unchosen]
         out["notes"].append("no channel can send this week, or no QuickICP work order to copy: nothing added, "
-                            "nothing replaced")
+                            + (f"only the not-chosen channels' tasks replaced" if dropped else "nothing replaced"))
+        if dropped:
+            out["replace"] = replacement(reads, run, tasks, dropped, {})
         return out
-    out["ask"] = manage(out, channels, tasks, decisions, n, monday, capacity, full, room)
+    out["ask"] = manage(out, channels, tasks, decisions, n, monday, capacity, full, room, alone=len(chosen) == 1)
 
     ratio, ratio_note = people_per_company([tasks] + older)
     limits = staging()
@@ -382,7 +390,9 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
                 ids.setdefault(channel, []).append(task_id)
                 out["add"].append(work_order(c["work_order"], task_id, f"{count} {UNIT[channel]}", ids["con"],
                                              week, monday, split=[index, 2], variant=variant,
-                                             **c["versions"][variant]))
+                                             **c["versions"][variant],
+                                             # the choice, for the list clean; only when the customer narrowed it
+                                             **({"channels": chosen} if unchosen else {})))
     out["add"] += inherit_gates(out["add"], tasks, replaced, ids, n, week, monday)
     out["notes"].append(ratio_note)
     out["channels"] = channels
@@ -392,7 +402,7 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
 
 
 def manage(out: dict, channels: dict, tasks: list[dict], decisions: list[dict], n: int, monday: date,
-           capacity: dict, full: dict, room: int) -> list[dict]:
+           capacity: dict, full: dict, room: int, alone: bool = False) -> list[dict]:
     """
     The manager's rules (weekly/manager.py) on this week's channels: last week's winner -> A (its content copied),
     a challenger B, the change-approach ladder, then the early warning. Sets channels[ch]['versions'] and sizes;
@@ -408,7 +418,7 @@ def manage(out: dict, channels: dict, tasks: list[dict], decisions: list[dict], 
         last = {v: t for v, t in last.items() if t}
         a, b = {}, {"challenge": manager.CHALLENGE[None]}
         if last:
-            m = manager.channel_week(channel, last, decisions)
+            m = manager.channel_week(channel, last, decisions, alone=alone)
             state = {"state": m["state"], "winner": m["winner"], "why": m["why"]}
             a = {"manager": state, **({"content_from": m["content_from"]} if m["content_from"] else {}),
                  **({"approach": m["approach"]} if m["approach"] else {})}
@@ -465,13 +475,15 @@ def replacement(reads, run: dict, tasks: list[dict], replaced: list[dict], ids: 
 
 
 def why_zero(facts: dict, channel: str, leads_cap: int) -> str:
+    if (facts.get("off") or {}).get(channel) == NOT_CHOSEN:
+        return NOT_CHOSEN
     if leads_cap <= 0:
         return "lead budget used up"
     if channel == "email":
         return f"{len(facts.get('mailboxes') or [])} mailbox(es), none can send"
     if channel == "whatsapp":
         return f"{len(facts.get('phones') or [])} phone(s), none connected"
-    return facts.get("calls_off") or "calls off"
+    return (facts.get("off") or {}).get(channel) or "calls off"
 
 
 def guard_counts(reads, customer: str) -> dict:

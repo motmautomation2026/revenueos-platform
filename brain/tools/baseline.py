@@ -251,6 +251,7 @@ def check_imports() -> bool:
         "weekly": ({"quickicp": {"run_cli", "ToolError"}, "supabase_store": {"db", "crm_dnc"},   # FREE reads only
                     "state_store": {"get_runs", "get_tasks", "get_steps", "get_decisions", "target_number"},
                     "runner_kit": {"recently_contacted"},                   # the 90-day cooldown read
+                    "intake_adapter": {"CHANNELS_CODE", "channel_codes"},   # the customer's channel choice
                     "orch": {"write"}},                                     # brain_log.write
                    {"master_agent.py": {"month_plan_targets"}, "orch/load.py": {"plan_with_targets", "weekly_mode"},
                     "orch/answer.py": {"NUMBER_ANSWERS", "number_problem"},

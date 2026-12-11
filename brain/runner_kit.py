@@ -381,7 +381,8 @@ def target_titles(ctx) -> list[str]:
 def list_clean(ctx, channel: str, people: list[dict], mx=None) -> tuple[list[dict], dict]:
     """The automatic list clean (list_clean.py) before the do-not-contact filter: (kept, counts per reason)."""
     import list_clean as lc
-    kept, counts = lc.clean(people, channel, target_titles(ctx), mx or MX_LOOKUP)
+    chosen = (ctx.task.get("work_order") or {}).get("channels")      # the planner's stamp; none = all three
+    kept, counts = lc.clean(people, channel, target_titles(ctx), mx or MX_LOOKUP, channels=chosen)
     if counts["dropped"]:
         from orch import brain_log
         brain_log.write("INFO", f"list clean: {ctx.task['task_id']} ({channel}) kept {counts['kept']} of "

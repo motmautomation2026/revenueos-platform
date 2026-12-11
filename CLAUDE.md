@@ -28,4 +28,5 @@ The Brain (`brain/`) has its own rules in `brain/CLAUDE.md`; changes there are s
 - The plan agents get a code-pinned first line in the filled checklist: `SELECTED OUTREACH CHANNELS: …`
   (`buildFilledChecklistBlock`, used by `lib/agents/pipeline.ts`); `prompts/execution.md` rule 11 applies it.
   Diagnosis and Strategy prompts unchanged.
-- Round 2 (Brain): plan only ticked channels, content tasks per channel, list clean per ticked channel.
+- Round 2 (Brain, done): the Brain reads `CHANNELS` (see `brain/CLAUDE.md`, "Channel choice"); a test keeps
+  `CHANNEL_CODES` here and in `brain/intake_adapter.py` in step.

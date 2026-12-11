@@ -101,11 +101,11 @@ def selftest() -> bool:
         def table(self, name):
             raise OSError("view missing")
     read, problems = facts.read_facts("x", now, db=Broken())
-    expect("unreadable sources -> None + named (the CLI refuses to plan them blind)",
-           read == {"mailboxes": None, "phones": None, "calls": None, "calls_account": None} and len(problems) == 4
-           and "028" in problems[0])
+    expect("unreadable sources (the channel choice too) -> None + named (the CLI refuses to plan them blind)",
+           read == {"mailboxes": None, "phones": None, "calls": None, "calls_account": None, "channels": None, "off": {}}
+           and len(problems) == 5 and "028" in problems[0] and problems[4].startswith("channels:"))
     expect("calling account: created / reused = working; anything else or no row -> calls 0 with the reason",
-           caps.per_day({"calls_off": "calling account error"})["call"] == 0
+           caps.per_day({"off": {"call": "calling account error"}})["call"] == 0
            and facts.calls_account([{"calls_account_status": "reused", "calls_did": False}])
            == {"status": "reused", "caller_line": False} and facts.calls_account([])["status"] is None)
 
@@ -135,6 +135,7 @@ def selftest() -> bool:
            held["sends_per_week"]["email"] == 0 and held["sends_per_week"]["call"] >= 40)
 
     targets_and_planner(flat)
+    channel_choice()
     print(f"\nweekly SELFTEST: {'OK' if not failures else 'FAILED'} ({len(failures)} failed)")
     return not failures
 
@@ -162,6 +163,7 @@ class FakeReads:
         self.decision_rows = [{"id": 90, "kind": "call_start", "status": "open", "task_row_id": 13},
                               {"id": 91, "kind": "call_start", "status": "answered", "task_row_id": 13}]
         self.mailboxes, self.unreadable, self.account = [{"age_days": 60}, {"age_days": 60}], False, "reused"
+        self.channels, self.phones_paused = ["email", "whatsapp", "call"], False    # the checklist's choice
         self.test_run = {**self.run, "id": 2, "run_key": "acme-2026-12-r2", "test_mode": True}
         self.rate = 0.005
 
@@ -182,9 +184,10 @@ class FakeReads:
 
     def facts(self, customer):
         account = {"status": self.account, "caller_line": False}
-        found = {"mailboxes": self.mailboxes, "phones": [{"age_days": 30}], "calls": {}, "calls_account": account}
-        if self.account not in ("created", "reused"):
-            found["calls_off"] = f"calling account {self.account or 'not set up'}"
+        from weekly import facts
+        found = {"mailboxes": self.mailboxes, "phones": [{"age_days": 30, "paused": self.phones_paused}], "calls": {},
+                 "calls_account": account, "channels": self.channels}
+        found["off"] = facts.off_channels(found)
         if self.unreadable:
             return {**found, "mailboxes": None}, ["mailboxes: cannot read brain_email_mailboxes"]
         return found, []
@@ -351,6 +354,77 @@ def targets_and_planner(flat: dict) -> None:
            and nxt["used"] + max(c["size"] for c in nxt["channels"].values()) <= 400)
     manager_rules(reads, out)
 
+
+def channel_choice() -> None:
+    """The customer's channel choice (checklist CHANNELS): unticked channels send 0, their plan tasks are replaced."""
+    from datetime import date
+    from weekly import facts, manager, planner
+
+    day = date(2026, 12, 9)
+    base = planner.plan_customer("acme", FakeReads(), day)
+    legacy = FakeReads()
+    legacy.channels = None                                # facts without any choice = the shape before this change
+    old = planner.plan_customer("acme", legacy, day)
+    expect("no answer (email + whatsapp + call) -> the same W tasks, notes and replacements as before the choice",
+           base["add"] == old["add"] and base["notes"] == old["notes"]
+           and [t["task_id"] for t in base["replace"]["tasks"]] == [t["task_id"] for t in old["replace"]["tasks"]]
+           and not any("channels" in wo for wo in base["add"]))
+
+    reads = FakeReads()
+    reads.channels = ["email"]
+    only = planner.plan_customer("acme", reads, day)
+    ids = [wo["task_id"] for wo in only["add"]]
+    expect("email only -> W1 accounts, contacts, email A + B; no call or WhatsApp task",
+           ids == ["W1-ACC", "W1-CON", "W1-EMAIL-A", "W1-EMAIL-B"])
+    expect("email only -> call and WhatsApp capacity 0, each with 'not chosen on the checklist'",
+           only["capacity"]["call"] == 0 and only["capacity"]["whatsapp"] == 0 and only["capacity"]["email"] > 0
+           and sum("not chosen on the checklist" in n for n in only["notes"]) == 2)
+    expect("email only -> the plan's never-started Quickhowl (T4) and WhatsApp (T5) tasks are replaced; the email "
+           "work orders carry the choice for the list clean",
+           [t["task_id"] for t in only["replace"]["tasks"]] == ["T4", "T5"]
+           and all(wo.get("channels") == ["email"] for wo in only["add"] if "EMAIL" in wo["task_id"]))
+    off = {"off": {"call": facts.NOT_CHOSEN, "whatsapp": facts.NOT_CHOSEN}, "mailboxes": [{"age_days": 60}] * 2,
+           "phones": [{"age_days": 30}]}
+    flat = {c: {"rate": 0.005} for c in rates.CHANNELS}
+    got = rates.suggest(flat, caps.weekly_capacity(off), 400, 4)
+    expect("month suggestion: the whole budget goes to the chosen channel only, within its caps (0 call / WhatsApp)",
+           got["sends_per_week"]["call"] == 0 and got["sends_per_week"]["whatsapp"] == 0
+           and got["sends_per_week"]["email"] == 100 and got["suggested_target"] == int(100 * 0.005 * 4))
+    big = rates.realism(50, flat, {"email": 500, "whatsapp": 0, "call": 0})
+    expect("realism: 'add capacity on' names only channels that can send (not the unticked ones)",
+           any(o.startswith("add capacity on email ") for o in big["options"]))
+    expect("facts: off = not chosen first, then the calling account; no choice read = nothing off by choice",
+           facts.off_channels({"channels": ["call"], "calls_account": {"status": "error"}})
+           == {"email": facts.NOT_CHOSEN, "whatsapp": facts.NOT_CHOSEN, "call": "calling account error"}
+           and facts.off_channels({"channels": ["whatsapp"], "calls_account": None})["call"] == facts.NOT_CHOSEN
+           and facts.off_channels({"channels": None}) == {})
+
+    reads.mailboxes = [{"age_days": 60, "hold": True}]       # email (the only chosen channel) cannot send this week
+    zero = planner.plan_customer("acme", reads, day)
+    expect("a week where no chosen channel can send: nothing added, but the not-chosen channels' plan tasks are "
+           "still replaced (T4 calls, T5 WhatsApp) and the human task after T4 re-pointed, never blocked",
+           not zero["add"] and [t["task_id"] for t in zero["replace"]["tasks"]] == ["T4", "T5"]
+           and [(t["task_id"], new) for t, _, new in zero["replace"]["repoint"]] == [("T6", ["T2"])])
+    every = FakeReads()
+    every.mailboxes, every.account = [{"age_days": 60, "hold": True}], None
+    every.phones_paused = True
+    none = planner.plan_customer("acme", every, day)
+    expect("every channel chosen but none can send: nothing replaced (as before)", not none["add"] and "replace" not in none)
+
+    res = lambda sent: {"result": {"results": {"sent": sent, "replied": 0, "answered": 0, "interested": 0}, "labels": {}}}
+
+    def ladder(weeks, alone):
+        last = {}
+        for _ in range(weeks):
+            m = manager.channel_week("email", last, [], alone=alone)
+            wo = {"manager": {"state": m["state"]}, "challenge": m["challenge"]}
+            last = {"A": {"id": 1, **res(80), "work_order": wo}, "B": {"id": 2, **res(80), "work_order": wo}}
+        return manager.channel_week("email", last, [], alone=alone)
+    alone = ladder(20, True)
+    expect("one channel chosen: the shift-volume rung is skipped (the offer rung stays, full volume)",
+           manager.LADDER[alone["state"]["step"]] == "offer" and alone["share"] == 1.0
+           and any("shift volume skipped" in n for n in alone["notes"]))
+    expect("more channels: the shift rung still applies", ladder(20, False)["share"] < 1)
 
 def manager_rules(reads, w1: dict) -> None:
     """weekly/manager.py: winner pick, the change-approach ladder, the early warning, manager_change answers."""
