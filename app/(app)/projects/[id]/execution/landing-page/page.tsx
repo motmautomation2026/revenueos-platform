@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { LandingBuilder } from "./builder";
 import { PublishButton } from "./publish-button";
 import { PreviewButton } from "./preview-button";
+import { CustomDomains } from "./domains";
 
 export const metadata: Metadata = { title: "Landing Page" };
 
@@ -169,6 +170,13 @@ export default async function LandingPage({ params }: { params: Promise<{ id: st
                   </div>
                   {p.error && p.stageStatus === "failed" && (
                     <p className="text-xs text-destructive">{p.error}</p>
+                  )}
+                  {built && (
+                    <CustomDomains
+                      projectId={project.id}
+                      targetProjectId={p.id}
+                      domains={lp.domainsByProject[p.id] ?? []}
+                    />
                   )}
                 </div>
                 );

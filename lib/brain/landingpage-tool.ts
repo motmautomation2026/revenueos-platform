@@ -140,6 +140,57 @@ export async function lpPreview(clientRef: string, projectId: string): Promise<L
   };
 }
 
+export type LpDnsInstruction = { type: "A" | "CNAME"; name: string; value: string };
+export type LpDomainResult =
+  | { ok: true; instructions: LpDnsInstruction | null }
+  | { ok: false; error: string };
+
+/** Connect a custom domain to a page. Returns the DNS record the customer must set. */
+export async function lpAddDomain(
+  clientRef: string,
+  email: string,
+  password: string,
+  projectId: string,
+  domain: string
+): Promise<LpDomainResult> {
+  const r = await lpFetch<{ instructions?: LpDnsInstruction; error?: string }>(`/domains`, {
+    method: "POST",
+    body: JSON.stringify({ client_reference: clientRef, email, password, projectId, domain }),
+  });
+  if (r.ok) return { ok: true, instructions: r.data.instructions ?? null };
+  return { ok: false, error: r.data?.error ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't connect the domain") };
+}
+
+/** Run an immediate DNS check for one domain; on success the tool activates HTTPS. */
+export async function lpVerifyDomain(
+  clientRef: string,
+  email: string,
+  password: string,
+  domainId: string
+): Promise<{ ok: boolean; status?: string; error?: string }> {
+  const r = await lpFetch<{ domain?: { status?: string }; error?: string }>(
+    `/domains/${encodeURIComponent(domainId)}/verify`,
+    { method: "POST", body: JSON.stringify({ client_reference: clientRef, email, password }) }
+  );
+  if (r.ok) return { ok: true, status: r.data.domain?.status };
+  return { ok: false, error: r.data?.error ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't verify the domain") };
+}
+
+/** Disconnect a custom domain. */
+export async function lpDeleteDomain(
+  clientRef: string,
+  email: string,
+  password: string,
+  domainId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const r = await lpFetch<{ error?: string }>(`/domains/${encodeURIComponent(domainId)}`, {
+    method: "DELETE",
+    body: JSON.stringify({ client_reference: clientRef, email, password }),
+  });
+  if (r.ok) return { ok: true };
+  return { ok: false, error: r.data?.error ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't remove the domain") };
+}
+
 export type LpPublishResult = { ok: boolean; error?: string };
 
 /**

@@ -3,7 +3,17 @@
 import { requireProject } from "@/lib/auth";
 import { brainCustomerFor } from "@/lib/brain/read";
 import { loadLandingCredentials, loadLandingGeneration, type LpGenerationStatus } from "@/lib/brain/landingpage";
-import { lpEnsureAccount, lpGenerate, lpPreview, lpPublish, type LpAccount } from "@/lib/brain/landingpage-tool";
+import {
+  lpAddDomain,
+  lpDeleteDomain,
+  lpEnsureAccount,
+  lpGenerate,
+  lpPreview,
+  lpPublish,
+  lpVerifyDomain,
+  type LpAccount,
+  type LpDnsInstruction,
+} from "@/lib/brain/landingpage-tool";
 
 export type LpAccountResult = { ok: true; account: LpAccount } | { ok: false; error: string };
 
@@ -102,6 +112,66 @@ export async function previewLandingPage(input: unknown): Promise<LpPreviewActio
   const r = await lpPreview(ref, targetProjectId);
   if (!r.ok || !r.url) return { ok: false, error: r.error ?? "Couldn't open a preview." };
   return { ok: true, url: r.url, available: r.available };
+}
+
+export type LpAddDomainResult = { ok: true; instructions: LpDnsInstruction | null } | { ok: false; error: string };
+
+/** Owner-only: connect a custom domain to one landing page. Returns the DNS record to set. */
+export async function addCustomDomain(input: unknown): Promise<LpAddDomainResult> {
+  const { projectId, targetProjectId, domain } = (input ?? {}) as {
+    projectId?: string;
+    targetProjectId?: string;
+    domain?: string;
+  };
+  if (!projectId || !targetProjectId) return { ok: false, error: "Missing project or page." };
+  const cleanDomain = (domain ?? "").trim().toLowerCase();
+  if (!cleanDomain || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(cleanDomain)) {
+    return { ok: false, error: "Enter a valid domain, e.g. acme.com or www.acme.com." };
+  }
+  await requireProject(projectId);
+  const ref = await brainCustomerFor(projectId);
+  if (!ref) return { ok: false, error: "This project is not linked to a Brain account yet." };
+  const creds = await loadLandingCredentials(projectId);
+  if (!creds.email || !creds.password) {
+    return { ok: false, error: "This project has no email/password set yet — add them in Accounts first." };
+  }
+  const r = await lpAddDomain(ref, creds.email, creds.password, targetProjectId, cleanDomain);
+  if (!r.ok) return { ok: false, error: r.error };
+  return { ok: true, instructions: r.instructions };
+}
+
+export type LpSimpleResult = { ok: true; status?: string } | { ok: false; error: string };
+
+/** Owner-only: run a DNS check for one custom domain (activates HTTPS on success). */
+export async function verifyCustomDomain(input: unknown): Promise<LpSimpleResult> {
+  const { projectId, domainId } = (input ?? {}) as { projectId?: string; domainId?: string };
+  if (!projectId || !domainId) return { ok: false, error: "Missing project or domain." };
+  await requireProject(projectId);
+  const ref = await brainCustomerFor(projectId);
+  if (!ref) return { ok: false, error: "This project is not linked to a Brain account yet." };
+  const creds = await loadLandingCredentials(projectId);
+  if (!creds.email || !creds.password) {
+    return { ok: false, error: "This project has no email/password set yet — add them in Accounts first." };
+  }
+  const r = await lpVerifyDomain(ref, creds.email, creds.password, domainId);
+  if (!r.ok) return { ok: false, error: r.error ?? "Couldn't verify the domain." };
+  return { ok: true, status: r.status };
+}
+
+/** Owner-only: disconnect a custom domain. */
+export async function deleteCustomDomain(input: unknown): Promise<LpSimpleResult> {
+  const { projectId, domainId } = (input ?? {}) as { projectId?: string; domainId?: string };
+  if (!projectId || !domainId) return { ok: false, error: "Missing project or domain." };
+  await requireProject(projectId);
+  const ref = await brainCustomerFor(projectId);
+  if (!ref) return { ok: false, error: "This project is not linked to a Brain account yet." };
+  const creds = await loadLandingCredentials(projectId);
+  if (!creds.email || !creds.password) {
+    return { ok: false, error: "This project has no email/password set yet — add them in Accounts first." };
+  }
+  const r = await lpDeleteDomain(ref, creds.email, creds.password, domainId);
+  if (!r.ok) return { ok: false, error: r.error ?? "Couldn't remove the domain." };
+  return { ok: true };
 }
 
 export type LpStatusResult = { ok: true; status: LpGenerationStatus } | { ok: false; error: string };

@@ -51,6 +51,20 @@ export type LpLead = {
   createdAt: string | null;
 };
 
+export type LpDomain = {
+  id: string;
+  /** The landing-page project (page) this domain is attached to. */
+  projectId: string | null;
+  domain: string;
+  /** pending | dns_verified | active | failed */
+  status: string;
+  isApex: boolean;
+  dnsTarget: string | null;
+  verifiedAt: string | null;
+  lastCheckedAt: string | null;
+  createdAt: string | null;
+};
+
 export type LandingPageView = {
   /** The project is linked to a Brain customer key (so landing-page data can exist for it). */
   available: boolean;
@@ -60,6 +74,8 @@ export type LandingPageView = {
   accountEmail: string | null;
   projects: LpProject[];
   leads: LpLead[];
+  /** Custom domains keyed by the landing-page project (page) id. */
+  domainsByProject: Record<string, LpDomain[]>;
   totals: { pages: number; live: number; leads: number };
 };
 
@@ -70,6 +86,7 @@ const EMPTY: LandingPageView = {
   accountEmail: null,
   projects: [],
   leads: [],
+  domainsByProject: {},
   totals: { pages: 0, live: 0, leads: 0 },
 };
 
@@ -138,6 +155,29 @@ export async function loadLandingPage(projectId: string): Promise<LandingPageVie
       }));
     }
 
+    // Custom domains for the account, grouped by the page they belong to.
+    const domainsByProject: Record<string, LpDomain[]> = {};
+    const { data: domainRows } = await db
+      .from("landingpage_custom_domains")
+      .select("id, project_id, domain, status, is_apex, dns_target, verified_at, last_checked_at, created_at")
+      .eq("user_id", acct.user_id)
+      .order("created_at", { ascending: false });
+    for (const d of domainRows ?? []) {
+      const pid = String(d.project_id ?? "");
+      if (!pid) continue;
+      (domainsByProject[pid] ??= []).push({
+        id: String(d.id),
+        projectId: pid,
+        domain: (d.domain as string) ?? "",
+        status: (d.status as string) ?? "pending",
+        isApex: Boolean(d.is_apex),
+        dnsTarget: (d.dns_target as string) ?? null,
+        verifiedAt: (d.verified_at as string) ?? null,
+        lastCheckedAt: (d.last_checked_at as string) ?? null,
+        createdAt: (d.created_at as string) ?? null,
+      });
+    }
+
     return {
       available: true,
       clientReference: ref,
@@ -145,6 +185,7 @@ export async function loadLandingPage(projectId: string): Promise<LandingPageVie
       accountEmail: acct.email ?? null,
       projects,
       leads,
+      domainsByProject,
       totals: { pages: projects.length, live: projects.filter((p) => !!p.liveUrl).length, leads: leads.length },
     };
   } catch {
