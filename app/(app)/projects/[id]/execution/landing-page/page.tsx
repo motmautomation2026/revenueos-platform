@@ -40,19 +40,17 @@ export default async function LandingPage({ params }: { params: Promise<{ id: st
   }
 
   const header = (
-    <div className="grid gap-2">
+    <div className="grid gap-1">
       <h2 className="text-xl font-semibold tracking-tight">Landing Page</h2>
-      <p className="max-w-3xl text-sm text-muted-foreground">
-        Generate a live landing-page site for this customer. Describe it (and optionally a website to match), and the
-        tool builds and publishes it — hero, sections, images, and a contact form whose{" "}
-        <span className="font-medium text-foreground">leads appear below</span>. It uses the project&apos;s own email
-        &amp; password, the same as Email and Calls.
+      <p className="max-w-2xl text-sm text-muted-foreground">
+        Build and publish a landing-page site from a prompt — optionally matched to a website — with a contact form whose{" "}
+        <span className="font-medium text-foreground">leads land below</span>.
       </p>
     </div>
   );
 
   return (
-    <div className="grid gap-6">
+    <div className="grid min-w-0 gap-6">
       {header}
 
       <LandingBuilder
@@ -70,54 +68,64 @@ export default async function LandingPage({ params }: { params: Promise<{ id: st
         )
       ) : (
         <>
-          <SectionTitle>What happened</SectionTitle>
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid min-w-0 gap-3 sm:grid-cols-3">
             <StatTile label="Landing pages" value={number.format(lp.totals.pages)} />
             <StatTile label="Live" value={number.format(lp.totals.live)} note="Published and responding" />
             <StatTile label="Leads" value={number.format(lp.totals.leads)} note="From the pages' contact forms" />
           </div>
 
           {defaultPreview && (
-            <div className="grid gap-3">
-              <SectionTitle
-                aside={
-                  defaultPreview.url ? (
-                    <a href={defaultPreview.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">
+            <div className="grid min-w-0 gap-3">
+              <SectionTitle>Preview{defaultPreview.companyName ? ` · ${defaultPreview.companyName}` : ""}</SectionTitle>
+              <div className="min-w-0 overflow-hidden rounded-xl border bg-card shadow-sm">
+                {/* Browser-chrome header so the embed reads as a real page, not a bare frame. */}
+                <div className="flex items-center gap-3 border-b bg-muted/40 px-3 py-2">
+                  <span className="flex gap-1.5" aria-hidden>
+                    <span className="size-2.5 rounded-full bg-red-400/70" />
+                    <span className="size-2.5 rounded-full bg-amber-400/70" />
+                    <span className="size-2.5 rounded-full bg-emerald-400/70" />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                    Live preview — not published yet
+                  </span>
+                  {defaultPreview.url && (
+                    <a
+                      href={defaultPreview.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-primary hover:underline"
+                    >
                       Open full <ExternalLink className="size-3.5" aria-hidden />
                     </a>
-                  ) : undefined
-                }
-              >
-                Preview{defaultPreview.companyName ? ` · ${defaultPreview.companyName}` : ""}
-              </SectionTitle>
-              {defaultPreview.url ? (
-                <div className="overflow-hidden rounded-xl border bg-background">
+                  )}
+                </div>
+                {defaultPreview.url ? (
                   <iframe
                     src={defaultPreview.url}
                     title="Landing page preview"
-                    className="h-[70vh] w-full"
+                    className="h-[72vh] w-full bg-white"
                     sandbox="allow-scripts allow-same-origin allow-popups"
                   />
-                </div>
-              ) : (
-                <EmptyTool>
-                  {defaultPreview.available
-                    ? "Couldn't open the preview just now — try the Preview button below, or reload."
-                    : "The built page isn't on the tool server yet. Rebuild it, or wait for the current build to finish."}
-                </EmptyTool>
-              )}
+                ) : (
+                  <p className="px-6 py-16 text-center text-sm text-muted-foreground">
+                    {defaultPreview.available
+                      ? "Couldn't open the preview just now — try the Preview button below, or reload."
+                      : "The built page isn't on the tool server yet. Rebuild it, or wait for the current build to finish."}
+                  </p>
+                )}
+              </div>
             </div>
           )}
 
-          <div className="grid gap-3">
+          <div className="grid min-w-0 gap-3">
             <SectionTitle>Pages</SectionTitle>
             <div className="grid gap-2">
               {lp.projects.map((p) => {
                 const built = reachedStage(p.stage, "preview_ready") && p.stageStatus !== "failed";
                 return (
-                <div key={p.id} className="grid gap-2 rounded-xl border p-3">
+                <div key={p.id} className="grid min-w-0 gap-2 rounded-xl border bg-card p-3 transition-colors hover:border-foreground/20">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate font-medium">{p.companyName || p.id}</span>
+                    <span className="min-w-0 truncate font-medium">{p.companyName || p.id}</span>
                     <StageBadge stage={p.stage} status={p.stageStatus} live={!!p.liveUrl} />
                     {p.createdAt && (
                       <span className="ml-auto text-xs whitespace-nowrap text-muted-foreground">
@@ -125,15 +133,16 @@ export default async function LandingPage({ params }: { params: Promise<{ id: st
                       </span>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
                     {p.liveUrl ? (
                       <a
                         href={p.liveUrl}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 font-medium text-primary hover:underline"
+                        className="inline-flex min-w-0 items-center gap-1.5 font-medium text-primary hover:underline"
                       >
-                        {p.liveUrl.replace(/^https?:\/\//, "")} <ExternalLink className="size-3.5" aria-hidden />
+                        <span className="truncate">{p.liveUrl.replace(/^https?:\/\//, "")}</span>
+                        <ExternalLink className="size-3.5 shrink-0" aria-hidden />
                       </a>
                     ) : (
                       <span className="text-muted-foreground">
@@ -141,20 +150,22 @@ export default async function LandingPage({ params }: { params: Promise<{ id: st
                         {p.stage ? ` · ${p.stage.replace(/_/g, " ")}` : ""}
                       </span>
                     )}
-                    {built && <PreviewButton projectId={project.id} targetProjectId={p.id} />}
-                    {!p.liveUrl && p.latestGenerationId && p.stageStatus !== "running" && (
-                      <PublishButton projectId={project.id} generationId={p.latestGenerationId} />
-                    )}
                     {p.githubRepo && (
                       <a
                         href={`https://github.com/${p.githubRepo}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+                        className="max-w-[16rem] truncate text-xs text-muted-foreground hover:text-foreground hover:underline"
                       >
                         {p.githubRepo}
                       </a>
                     )}
+                    <span className="ml-auto flex flex-wrap items-center gap-2">
+                      {built && <PreviewButton projectId={project.id} targetProjectId={p.id} />}
+                      {!p.liveUrl && p.latestGenerationId && p.stageStatus !== "running" && (
+                        <PublishButton projectId={project.id} generationId={p.latestGenerationId} />
+                      )}
+                    </span>
                   </div>
                   {p.error && p.stageStatus === "failed" && (
                     <p className="text-xs text-destructive">{p.error}</p>
@@ -166,9 +177,9 @@ export default async function LandingPage({ params }: { params: Promise<{ id: st
           </div>
 
           {lp.leads.length > 0 && (
-            <div className="grid gap-3">
+            <div className="grid min-w-0 gap-3">
               <SectionTitle aside={`${number.format(lp.totals.leads)} total`}>Leads</SectionTitle>
-              <div className="overflow-x-auto rounded-xl border">
+              <div className="min-w-0 overflow-x-auto rounded-xl border">
                 <table className="w-full min-w-[640px] text-left text-sm">
                   <thead className="bg-muted/50 text-xs text-muted-foreground">
                     <tr>
@@ -207,11 +218,23 @@ export default async function LandingPage({ params }: { params: Promise<{ id: st
 function StageBadge({ stage, status, live }: { stage: string | null; status: string | null; live: boolean }) {
   const label = live ? "Live" : status === "failed" ? "Failed" : stage ? stage.replace(/_/g, " ") : "Draft";
   const tone = live
-    ? "bg-emerald-500/15 text-emerald-700"
+    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
     : status === "failed"
       ? "bg-destructive/15 text-destructive"
       : status === "running"
         ? "bg-primary/10 text-primary"
         : "bg-muted text-muted-foreground";
-  return <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium capitalize", tone)}>{label}</span>;
+  const dot = live
+    ? "bg-emerald-500"
+    : status === "failed"
+      ? "bg-destructive"
+      : status === "running"
+        ? "bg-primary animate-pulse"
+        : "bg-muted-foreground/50";
+  return (
+    <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium capitalize", tone)}>
+      <span className={cn("size-1.5 rounded-full", dot)} aria-hidden />
+      {label}
+    </span>
+  );
 }
