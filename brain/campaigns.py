@@ -136,17 +136,21 @@ def build_facts(raw: dict) -> dict:
     # connected; realism then says wont_fit with the option to connect one.
     budget = month_cap or rate_math.MIN_WEEK * len(starts)
     account = sending.get("calls_account") or {}
-    mailboxes = sending.get("mailboxes") or []
+    mailboxes, phones = sending.get("mailboxes") or [], sending.get("phones") or []
     project_type = raw.get("project_type") if raw.get("project_type") in PROJECT_TYPES else "client"
     return {
         "channels": channels, "project_type": project_type, "signup_url": raw.get("signup_url") or "",
         "weeks": len(starts), "week_starts": [m.isoformat() for m in starts],
         "capacity": capacity, "off": {c: off[c] for c in OUTREACH_CHANNELS if c in off},
-        "senders": {"mailboxes": len(mailboxes), "mailboxes_sending": len([m for m in mailboxes if not m.get("hold")]),
+        "senders": {"mailboxes": len([m for m in mailboxes if not m.get("new")]),
+                    "mailboxes_new": len([m for m in mailboxes if m.get("new")]),
+                    "mailboxes_sending": len([m for m in mailboxes if not m.get("hold") and not m.get("new")]),
                     "mailboxes_counted": len(one_mailbox(mailboxes)),
-                    "phones": len(sending.get("phones") or []),
-                    "phones_connected": len([p for p in sending.get("phones") or [] if not p.get("paused")]),
-                    "call_account": account.get("status") or "not set up",
+                    "phones": len([p for p in phones if not p.get("new")]),
+                    "phones_new": len([p for p in phones if p.get("new")]),
+                    "phones_connected": len([p for p in phones if not p.get("paused") and not p.get("new")]),
+                    "call_account": account.get("status") or ("configured, not set up yet (counted as new)"
+                                                              if account.get("configured") else "not set up"),
                     "caller_line": bool(account.get("caller_line"))},
         "rates": {c: {"sent": got.get("sent", 0), "interested": got.get("interested", 0),
                       "rate": got.get("rate", rate_math.DEFAULTS[c])}
@@ -197,11 +201,13 @@ def facts_text(facts: dict) -> str:
                      f"{cap['per_day']}, per week {cap['per_week']}"
                      + (f" -- 0 because: {facts['off'][c]}" if c in facts["off"] else ""))
     if "email" in facts["channels"]:
-        lines.append(f"- Mailboxes: {s['mailboxes']} connected, {s['mailboxes_sending']} may send; "
+        lines.append(f"- Mailboxes: {s['mailboxes']} in the email tool, {s['mailboxes_sending']} may send; "
+                     f"{s['mailboxes_new']} configured but not set up yet (counted as NEW, warming up from week 1); "
                      f"{s['mailboxes_counted']} counted (the email tool sends a campaign from one mailbox). "
                      "One email per person: no follow-up sequences.")
     if "whatsapp" in facts["channels"]:
-        lines.append(f"- WhatsApp phones: {s['phones']} linked, {s['phones_connected']} connected.")
+        lines.append(f"- WhatsApp phones: {s['phones']} linked, {s['phones_connected']} connected; {s['phones_new']} "
+                     "configured but not connected yet (counted as NEW, warming up from week 1).")
     if "call" in facts["channels"]:
         lines.append(f"- Calling account: {s['call_account']}; own caller line: {'yes' if s['caller_line'] else 'no'}.")
     lines.append("- Measured rates (goal units per send; prior of "
@@ -278,7 +284,7 @@ def check_campaigns(plan: dict, facts: dict) -> list[str]:
             elif whole(leads.get("contacts")) and sum(sends) > leads["contacts"]:
                 problems.append(f"{cid} {name} sends {sum(sends)} but has {leads['contacts']} contacts: one send per "
                                 "person at most.")
-            if not whole(ch.get("max_per_day")):
+            if not whole(ch.get("max_per_day"), 1 if max(cap[name]["per_day"], default=0) else 0):
                 problems.append(f"{cid} {name} max_per_day must be a whole number greater than 0.")
         angles = [((c.get("messages") or {}).get(v) or {}) for v in ("A", "B")]
         if not all((m.get("angle") or "").strip() for m in angles):
@@ -300,7 +306,7 @@ def check_campaigns(plan: dict, facts: dict) -> list[str]:
             if total > cap[name]["per_week"][w]:
                 problems.append(f"Week {w + 1}: {name} sends {total} in all campaigns, above that week's capacity "
                                 f"{cap[name]['per_week'][w]}.")
-        day = sum(ch["max_per_day"] for ch in rows if whole(ch.get("max_per_day")))
+        day = sum(ch["max_per_day"] for ch in rows if whole(ch.get("max_per_day"), 0))
         if day > max(cap[name]["per_day"], default=0):
             problems.append(f"{name} max_per_day adds up to {day} in all campaigns, above the daily cap "
                             f"{max(cap[name]['per_day'], default=0)}.")
@@ -353,7 +359,7 @@ def shrink(plan: dict, facts: dict) -> dict:
         days = scale([ch["max_per_day"] if whole(ch.get("max_per_day")) else 1 for ch in rows],
                      max(facts["capacity"][name]["per_day"], default=0))
         for ch, n in zip(rows, days):
-            ch["max_per_day"] = max(1, n)
+            ch["max_per_day"] = max(1, n) if max(facts["capacity"][name]["per_day"], default=0) else 0   # cap 0 -> 0
     for c in campaigns:
         for ch in c["channels"]:
             weekly = scale(ch["weekly_sends"], c["leads"]["contacts"])
@@ -392,11 +398,16 @@ def realism(plan: dict, facts: dict) -> dict:
         if "email" in rate and rate["email"] > 0:
             per_box = new_mailbox_month(facts["weeks"])
             boxes = math.ceil(missing / rate["email"] / per_box) if per_box else 0
-            options.append(f"connect {boxes} more mailbox{'es' if boxes != 1 else ''} (a new one sends about {per_box} "
-                           "emails this month while it warms up); the email tool must first send one campaign from "
-                           "several mailboxes")
+            more = "more " if facts["senders"]["mailboxes_counted"] else ""
+            options.append(f"connect {boxes} {more}mailbox{'es' if boxes != 1 else ''} (each adds about "
+                           f"{per_box * rate['email']:.1f} {plan['goal']['unit']} this month: it sends about {per_box} "
+                           "emails while it warms up)"
+                           + ("; the email tool must first send one campaign from several mailboxes" if more else ""))
         if "whatsapp" in rate and rate["whatsapp"] > 0:
-            options.append("link more WhatsApp phones (each warms up over 3 weeks)")
+            options.append(("link more WhatsApp phones" if month["whatsapp"] else "link a WhatsApp phone")
+                           + " (each warms up over 3 weeks)")
+        if "call" in rate and not month["call"]:
+            options.append(f"set up the calling account ({facts['off'].get('call') or 'calls capacity 0'})")
         if any(month[c] > facts["lead_budget"] for c in rate):
             options.append(f"raise the lead budget above {facts['lead_budget']} people")
         options.append(f"set the target to {math.floor(full * rate_math.FITS)} "
@@ -553,6 +564,28 @@ def selftest() -> bool:
            real["verdict"] == "wont_fit" and real["full_capacity"] == 1.7
            and any(o.startswith("connect ") and "mailboxes" in o for o in real["options"])
            and any(o.startswith("set the target to 1 ") for o in real["options"]))
+    # Live 11 Dec: QuickICP had no mailbox row yet (sender only in the SENDER-* answers) -> capacity 0 -> plan failed.
+    import master_agent
+    new_box = build_facts({**quickicp_raw, "sending": {**quickicp_raw["sending"], "mailboxes": [
+        {"age_days": 0, "hold": False, "why": None, "new": True}]}})
+    made = master_agent.validate_plan({"facts": new_box, "month_plan": replay,
+                                       "plan_attempts": master_agent.MAX_PLAN_ROUNDS - 1})["month_plan"]
+    expect("QuickICP replay, 0 connected + 1 configured mailbox: counted as NEW (warms up from week 1), plan made, "
+           "~1.7 sign-ups at full capacity, wont_fit + options; the FACTS say which mailbox is which",
+           new_box["capacity"]["email"]["per_week"][0] > 0 and new_box["senders"]["mailboxes_new"] == 1
+           and made.get("format") == "campaigns" and made["realism"]["full_capacity"] == 1.7
+           and made["realism"]["verdict"] in ("wont_fit", "stretch") and made["realism"]["options"]
+           and "0 in the email tool" in facts_text(new_box) and "1 configured but not set up yet" in facts_text(new_box))
+    zero = build_facts({**quickicp_raw, "sending": {**quickicp_raw["sending"], "mailboxes": []}})
+    nothing = master_agent.validate_plan({"facts": zero, "month_plan": replay,
+                                          "plan_attempts": master_agent.MAX_PLAN_ROUNDS - 1})["month_plan"]
+    expect("QuickICP replay, nothing configured: never fails; plan made with email at 0 sends, wont_fit, option "
+           "'connect N mailboxes (each adds ~X sign-ups)'; shrink passes its own check",
+           zero["capacity"]["email"]["per_week"] == [0, 0, 0, 0] and check_campaigns(shrink(replay, zero), zero) == []
+           and nothing["realism"]["verdict"] == "wont_fit"
+           and all(sum(ch["weekly_sends"]) == 0 for c in nothing["campaigns"] for ch in c["channels"])
+           and any(o.startswith("connect ") and "mailbox" in o and "signups this month" in o
+                   for o in nothing["realism"]["options"]))
     fits = build_facts({**quickicp_raw, "rates": {"email": {"rate": 0.02, "sent": 500, "interested": 10}}})
     expect("a stronger measured rate: 575 x 2% = 11.5 -> target 10 is a stretch (> 80%)",
            realism(shrink(replay, fits), fits)["verdict"] == "stretch")

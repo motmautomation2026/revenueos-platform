@@ -93,6 +93,18 @@ def selftest() -> bool:
     expect("phones: linked 4 days ago -> 10/day; not connected = paused",
            phones[0] == {"age_days": 4, "paused": False, "why": None} and phones[1]["paused"]
            and caps.whatsapp_per_day(phones) == 10)
+    expect("configured, not connected: a pending / connecting phone = NEW (age 0, warms up); the sender answers with "
+           "no mailbox row yet = one NEW mailbox; once a mailbox row exists, none is added",
+           facts.phone_facts([{"status": "pending", "created_at": "2026-01-01T00:00:00+00:00"}], now)
+           == [{"age_days": 0, "paused": False, "why": None, "new": True}]
+           and facts.configured_mailboxes(["SENDER-EMAIL", "SENDER-SMTP-PASSWORD"], []) == [
+               {"age_days": 0, "hold": False, "why": None, "new": True}]
+           and facts.configured_mailboxes(["SENDER-EMAIL"], []) == []
+           and facts.configured_mailboxes(["SENDER-EMAIL", "SENDER-SMTP-PASSWORD"], got) == [])
+    saved = facts.calls_account([{"calls_account_status": None, "configured": True}])
+    expect("calling account: credentials saved, no status yet = configured (counted); an error stays off",
+           "call" not in facts.off_channels({"channels": None, "calls_account": saved})
+           and "call" in facts.off_channels({"channels": None, "calls_account": {**saved, "status": "error"}}))
     expect("call pace: measured attempt + gap; none measured -> {} (defaults)",
            facts.call_facts([{"attempts": 322, "avg_attempt_seconds": 156, "avg_gap_seconds": 86}])
            == {"call_attempt_seconds": 156, "call_attempts": 322, "call_gap_seconds": 86} and facts.call_facts([]) == {})
@@ -107,7 +119,7 @@ def selftest() -> bool:
     expect("calling account: created / reused = working; anything else or no row -> calls 0 with the reason",
            caps.per_day({"off": {"call": "calling account error"}})["call"] == 0
            and facts.calls_account([{"calls_account_status": "reused", "calls_did": False}])
-           == {"status": "reused", "caller_line": False} and facts.calls_account([])["status"] is None)
+           == {"status": "reused", "caller_line": False, "configured": False} and facts.calls_account([])["status"] is None)
 
     # spread: even, catch-up at most +30%, never above the daily cap
     expect("spread 52 over 5 days = 11,11,10,10,10", caps.spread(52, 50) == [11, 11, 10, 10, 10])

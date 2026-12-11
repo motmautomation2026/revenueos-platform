@@ -5,12 +5,16 @@ weekly/facts.py  -  the sending facts caps.py needs, read automatically (READ-ON
               A mailbox sends 0 (hold) unless it is CONNECTED, policy ENABLED, circuit not OPEN, not blocked_until a
               later time, has no ACTIVE safety hold, and its workspace is ACTIVE with no sending restriction.
               age_days = days since the mailbox was created (warm-up).
+              No mailbox row yet but the sender is CONFIGURED (SENDER-EMAIL + SENDER-SMTP-PASSWORD answered) -> one NEW
+              mailbox (new=True, age 0) that warms up from week 1: it is provisioned when the run loads.
     whatsapp  public.whatsapp_devices (client_reference = customer): status 'connected' sends; anything else = paused.
               age_days = days since the phone was linked (created_at).
+              'pending' / 'connecting' = configured, not connected yet -> a NEW phone (new=True, age 0, warms up).
     calls     view brain_call_pace (028): the real average attempt (ended - started = ring + talk) and the gap after a
               call, from voice.calls of the brain's own campaigns. No calls yet -> caps.py's defaults.
     calls_account the project's calling account (revenueos_brain_accounts.calls_account_status, set by the platform):
-              created / reused = set up and working; anything else -> off['call'] (calls capacity 0, with the reason).
+              created / reused = set up and working; credentials saved but no status yet = configured (counted, new);
+              anything else -> off['call'] (calls capacity 0, with the reason).
     channels  the customer's choice (the active checklist's CHANNELS answer, intake_adapter.channel_codes): a channel
               not chosen -> off[channel] = NOT_CHOSEN (capacity 0). No answer = email + whatsapp + call (as before);
               unreadable = None (never planned blind).
@@ -65,9 +69,28 @@ def mailbox_facts(rows: list[dict], now: datetime) -> list[dict]:
     return out
 
 
+PHONE_CONFIGURED = {"pending", "connecting"}               # linked in the tool, not connected yet: warms up once it is
+
+
 def phone_facts(rows: list[dict], now: datetime) -> list[dict]:
-    return [{"age_days": _age(r.get("created_at"), now), "paused": r.get("status") != "connected",
-             "why": None if r.get("status") == "connected" else f"status {r.get('status')}"} for r in rows]
+    out = []
+    for r in rows:
+        if r.get("status") in PHONE_CONFIGURED:
+            out.append({"age_days": 0, "paused": False, "why": None, "new": True})
+        else:
+            out.append({"age_days": _age(r.get("created_at"), now), "paused": r.get("status") != "connected",
+                        "why": None if r.get("status") == "connected" else f"status {r.get('status')}"})
+    return out
+
+
+SENDER_NEEDED = ("SENDER-EMAIL", "SENDER-SMTP-PASSWORD")
+
+
+def configured_mailboxes(sender_codes: list[str], mailboxes: list[dict] | None) -> list[dict]:
+    """The configured sender as one NEW mailbox, only while the customer has no mailbox row (not provisioned yet)."""
+    if mailboxes or not all(code in sender_codes for code in SENDER_NEEDED):
+        return []
+    return [{"age_days": 0, "hold": False, "why": None, "new": True}]
 
 
 def call_facts(rows: list[dict]) -> dict:
@@ -88,25 +111,39 @@ CALLS_WORKING = {"created", "reused"}
 def calls_account(rows: list[dict]) -> dict:
     """The project's calling account -> {'status', 'caller_line'}; no project / no account row = not set up."""
     row = rows[0] if rows else {}
-    return {"status": row.get("calls_account_status"), "caller_line": bool(row.get("calls_did"))}
+    return {"status": row.get("calls_account_status"), "caller_line": bool(row.get("calls_did")),
+            "configured": bool(row.get("configured"))}
 
 
 NOT_CHOSEN = "not chosen on the checklist"
 OUTREACH_CHANNELS = ("email", "whatsapp", "call")
 
 
-def channel_rows(db, customer: str) -> list[dict]:
-    """The project's active checklist's CHANNELS answer row ([] = no project / checklist / answer)."""
-    from intake_adapter import CHANNELS_CODE
+def checklist_items(db, customer: str, columns: str):
+    """A select on the project's active checklist's items, or None (no project / active checklist)."""
     projects = db.table("revenueos_projects").select("id").eq("brain_customer_key", customer).execute().data or []
     if not projects:
-        return []
+        return None
     checklists = (db.table("revenueos_checklists").select("id").eq("project_id", projects[0]["id"])
                     .eq("is_active", True).execute().data) or []
     if not checklists:
+        return None
+    return db.table("revenueos_checklist_items").select(columns).eq("checklist_id", checklists[0]["id"])
+
+
+def channel_rows(db, customer: str) -> list[dict]:
+    """The project's active checklist's CHANNELS answer row ([] = no project / checklist / answer)."""
+    from intake_adapter import CHANNELS_CODE
+    items = checklist_items(db, customer, "answer")
+    return (items.eq("code", CHANNELS_CODE).execute().data or []) if items is not None else []
+
+
+def sender_codes(db, customer: str) -> list[str]:
+    """Which sender answers are filled in (codes only: an answer, e.g. the password, is never read)."""
+    items = checklist_items(db, customer, "code")
+    if items is None:
         return []
-    return (db.table("revenueos_checklist_items").select("answer").eq("checklist_id", checklists[0]["id"])
-              .eq("code", CHANNELS_CODE).execute().data) or []
+    return [r["code"] for r in items.in_("code", list(SENDER_NEEDED)).neq("answer", "").execute().data or []]
 
 
 def chosen_channels(rows: list[dict]) -> list[str]:
@@ -118,7 +155,8 @@ def off_channels(facts: dict) -> dict:
     """{channel: why it sends 0}: not chosen on the checklist first, then a calling account not working."""
     off = {c: NOT_CHOSEN for c in OUTREACH_CHANNELS if facts.get("channels") is not None and c not in facts["channels"]}
     account = facts.get("calls_account")
-    if "call" not in off and account and account["status"] not in CALLS_WORKING:
+    configured = account and account.get("configured") and not account["status"]    # saved, not made yet: counted
+    if "call" not in off and account and account["status"] not in CALLS_WORKING and not configured:
         off["call"] = f"calling account {account['status'] or 'not set up'}"
     return off
 
@@ -128,9 +166,11 @@ def account_rows(db, customer: str) -> list[dict]:
     projects = db.table("revenueos_projects").select("id").eq("brain_customer_key", customer).execute().data or []
     if not projects:
         return []
-    rows = (db.table("revenueos_brain_accounts").select("calls_account_status, calls_did")
+    rows = (db.table("revenueos_brain_accounts").select("calls_account_status, calls_did, calls_user_email, "
+                                                         "calls_client_reference")
               .eq("project_id", projects[0]["id"]).execute().data) or []
-    return [{"calls_account_status": r.get("calls_account_status"), "calls_did": bool(r.get("calls_did"))} for r in rows]
+    return [{"calls_account_status": r.get("calls_account_status"), "calls_did": bool(r.get("calls_did")),
+             "configured": bool(r.get("calls_user_email") or r.get("calls_client_reference"))} for r in rows]
 
 
 def read_facts(customer: str, now: datetime | None = None, db=None) -> tuple[dict, list[str]]:
@@ -158,5 +198,10 @@ def read_facts(customer: str, now: datetime | None = None, db=None) -> tuple[dic
         except Exception as error:                               # noqa: BLE001 -- unreadable = not planned blind
             facts[key] = None
             problems.append(f"{key}: cannot read {source} ({type(error).__name__})")
+    try:                                                         # extra capacity only: unreadable = not counted
+        if facts["mailboxes"] is not None:
+            facts["mailboxes"] += configured_mailboxes(sender_codes(db, customer), facts["mailboxes"])
+    except Exception as error:                                   # noqa: BLE001
+        problems.append(f"sender: cannot read the checklist's sender answers ({type(error).__name__})")
     facts["off"] = off_channels(facts)
     return facts, problems

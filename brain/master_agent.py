@@ -573,6 +573,7 @@ def validate_plan(state: MasterState) -> dict:
             from orch.brain_log import write
             text = f"month plan failed after {attempts} rounds + shrink: " + " | ".join(left)
             write("ERROR", text)
+            print("Plan failed after shrink (admin log only):\n  - " + "\n  - ".join(left))
             report_event("plan_failed", text, "error", customer=(os.getenv("CUSTOMER_KEY") or "").strip())
             raise ToolError(PLAN_FAILED)
         print("Numbers scaled down by code to the caps and the lead budget (realism below).")

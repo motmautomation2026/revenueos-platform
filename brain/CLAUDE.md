@@ -323,6 +323,15 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   campaign_monitor, brain_memory, platform UI, CRM hot-lead label keys).
 - **Human steps are shown, not tasks**: the client's list approval is not a gate task (the approval decisions of each
   email / call / WhatsApp launch still ask a person).
+- **Configured = counted (fix 2026-12-11, QuickICP)**: a ticked channel's capacity counts what is CONNECTED plus what is
+  CONFIGURED but not provisioned yet, as NEW senders warming up from week 1 (`weekly/facts.py`): the SENDER-EMAIL +
+  SENDER-SMTP-PASSWORD answers with no mailbox row yet = 1 new mailbox (codes read only, never the password); a
+  `pending` / `connecting` WhatsApp phone; calls credentials saved with no account status yet. The FACTS block names
+  which is which. Still 0 = never a failure: the plan is made with 0 sends (max_per_day 0 is allowed only when the
+  daily cap is 0), realism wont_fit, options "connect N mailboxes (each adds about X <unit>)" / link a phone / set up
+  the calling account. A plan that still fails prints its last problems to the worker log + brain_log ERROR.
+  Note: an email-ticked plan with 0 email sends has no C{k}-EMAIL task, so the compulsory check blocks approval
+  until a mailbox can send.
 - `python campaigns.py selftest` (no LLM): QuickICP replay (email only, own product, target 10, 1 mailbox -> wont_fit
   + options), every rule, shrink, tasks (counts + deps + compulsory check), human steps, no secret, the weekly merge.
 
