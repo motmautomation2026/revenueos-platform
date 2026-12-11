@@ -56,14 +56,21 @@ APPROVER_MAX = 80                    # same limit as plan_approval.APPROVER_MAX
 # customer ticked (the published plan's `channels`, from master_agent); and no task may be one that can never
 # run. Such a plan is never approved, not even with "override". The platform's lib/brain/requests.ts
 # (compulsoryProblems) has the same rule; a platform test keeps the two in step.
-NEEDS_PEOPLE = ("Quickhowl", "Email Agent")
+NEEDS_PEOPLE = ("Quickhowl", "Email Agent", "WhatsApp Agent")
 REQUIRED_STEPS = (("QuickICP", "accounts", "find companies (QuickICP)"),
                   ("QuickICP", "contacts", "find people with email and phone (QuickICP contacts)"))
 OUTREACH_STEPS = {"email": ("Email Agent", "emails", "an email campaign (Email Agent)"),
                   "call": ("Quickhowl", "calls", "AI calls (Quickhowl)"),
                   "whatsapp": ("WhatsApp Agent", "messages", "WhatsApp messages (WhatsApp Agent)")}
-# A plan published before `channels` existed: exactly the old rule (email + AI calls).
+# No channel ticked on the checklist (channels_source not "checklist", or an older plan): the old rule.
 LEGACY_CHANNELS = ("email", "call")
+NEEDS_PEOPLE_WORDS = {"Email Agent": "email campaign", "Quickhowl": "AI calls", "WhatsApp Agent": "WhatsApp messages"}
+
+
+def required_channels(plan: dict | None):
+    """The channels the check requires: plan.channels only when they were ticked on the checklist."""
+    plan = plan or {}
+    return plan.get("channels") if plan.get("channels_source") == "checklist" else None
 
 
 def required_steps(channels) -> tuple:
@@ -100,13 +107,13 @@ def compulsory_problems(plan: dict | None, errors: list[str]) -> list[str]:
         return any(t.get("agent") == agent and t.get("output_type") == output_type for t in tasks.values())
 
     steps = [f"The plan has no step to {words}. Every month plan must have it."
-             for agent, output_type, words in required_steps((plan or {}).get("channels"))
+             for agent, output_type, words in required_steps(required_channels(plan))
              if not has(agent, output_type)]
     order = [f"{task_id} (find people) must come after the step that finds companies."
              for task_id, task in tasks.items()
              if task.get("agent") == "QuickICP" and task.get("output_type") == "contacts"
              and has("QuickICP", "accounts") and not comes_after(task, "QuickICP", "accounts")]
-    missing = [f"{task_id} ({'email campaign' if task.get('agent') == 'Email Agent' else 'AI calls'}) has no earlier "
+    missing = [f"{task_id} ({NEEDS_PEOPLE_WORDS[task.get('agent')]}) has no earlier "
                "step that finds people's email and phone. A QuickICP contacts task must come before it."
                for task_id, task in tasks.items() if task.get("agent") in NEEDS_PEOPLE and not finds_people_before(task)]
     return steps + order + missing + [error for error in errors or [] if COMPULSORY_ERRORS.search(error)]
@@ -500,17 +507,27 @@ def selftest() -> None:
                                            {"task_id": "T6", "agent": "Email Agent", "output_type": "emails", "depends_on": ["T2"]}]}
     expect("all four tools, in order, means nothing is compulsory", compulsory_problems(fixed, []) == [])
     # The ticked channels (published as plan.channels) decide the outreach steps; no channels = the old rule.
-    email_only = {"channels": ["email"], "tasks": [t for t in fixed["tasks"] if t["agent"] != "Quickhowl"]}
+    ticked = lambda *channels: {"channels": list(channels), "channels_source": "checklist"}
+    email_only = {**ticked("email"), "tasks": [t for t in fixed["tasks"] if t["agent"] != "Quickhowl"]}
     expect("an email-only plan without AI calls passes", compulsory_problems(email_only, []) == [])
     expect("email-only still needs its email step",
-           any("an email campaign" in p for p in compulsory_problems(
-               {"channels": ["email"], "tasks": fixed["tasks"][:2]}, [])))
-    all_three = {**fixed, "channels": ["email", "whatsapp", "call"]}
-    expect("no answer (all three ticked) also requires WhatsApp",
-           [p for p in compulsory_problems(all_three, []) if "Every month plan" in p]
+           any("an email campaign" in p for p in compulsory_problems({**ticked("email"), "tasks": fixed["tasks"][:2]}, [])))
+    no_answer = {**fixed, "channels": ["email", "whatsapp", "call"], "channels_source": "default"}
+    expect("no answer: all three planned, but only email + calls required (no WhatsApp step needed)",
+           compulsory_problems(no_answer, []) == [])
+    expect("no answer still requires AI calls",
+           any("AI calls (Quickhowl)" in p for p in compulsory_problems(
+               {**no_answer, "tasks": [t for t in fixed["tasks"] if t["agent"] != "Quickhowl"]}, [])))
+    expect("WhatsApp ticked and no WhatsApp step fails",
+           [p for p in compulsory_problems({**fixed, **ticked("email", "whatsapp", "call")}, []) if "Every month plan" in p]
            == ["The plan has no step to WhatsApp messages (WhatsApp Agent). Every month plan must have it."])
+    whatsapp_loose = {**ticked("whatsapp"), "tasks": fixed["tasks"][:2] + [
+        {"task_id": "T7", "agent": "WhatsApp Agent", "output_type": "messages", "depends_on": ["T1"]}]}
+    expect("a WhatsApp step without a contacts step before it fails",
+           compulsory_problems(whatsapp_loose, []) == ["T7 (WhatsApp messages) has no earlier step that finds people's "
+                                                       "email and phone. A QuickICP contacts task must come before it."])
     expect("an older plan with no channels keeps the old four steps",
-           compulsory_problems(fixed, []) == [] and compulsory_problems({**fixed, "channels": []}, []) == [])
+           compulsory_problems(fixed, []) == [] and compulsory_problems({**fixed, "channels": ["email"]}, []) == [])
     loose = {"tasks": [{**t, "depends_on": []} if t["task_id"] == "T2" else t for t in fixed["tasks"]]}
     expect("people found before the companies are a compulsory problem",
            compulsory_problems(loose, []) == ["T2 (find people) must come after the step that finds companies."])

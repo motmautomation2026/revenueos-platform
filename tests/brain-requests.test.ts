@@ -239,7 +239,7 @@ test("a plan whose email or calls have no people-search step before them can nev
 
   // The Brain's worker applies exactly the same rule.
   const brain = readFileSync("brain/platform_approval.py", "utf8");
-  assert.match(brain, /^NEEDS_PEOPLE = \("Quickhowl", "Email Agent"\)/m);
+  assert.match(brain, /^NEEDS_PEOPLE = \("Quickhowl", "Email Agent", "WhatsApp Agent"\)/m);
   assert.match(brain, /has no number\\\. Tool tasks run by a count\|which does not exist\|"\s*\n\s*r"is not enabled for this customer\|only has:/);
 });
 
@@ -270,15 +270,28 @@ test("compulsory steps follow the ticked channels; the Brain's worker has the sa
   // QuickICP, 2026-12-11: Email ticked only, no AI calls in the plan -> nothing compulsory.
   assert.deepEqual(compulsoryProblems(base, [], ["email"]), []);
   assert.ok(compulsoryProblems(base.slice(0, 2), [], ["email"]).some((p) => /an email campaign/.test(p)));
-  // No answer = all three ticked (master_agent publishes all three) -> calls AND WhatsApp required.
+  // All three ticked on the checklist -> calls AND WhatsApp required.
   const missing = compulsoryProblems(base, [], ["email", "whatsapp", "call"]).filter((p) => /Every month plan/.test(p));
   assert.equal(missing.length, 2);
   assert.ok(missing.some((p) => /AI calls \(Quickhowl\)/.test(p)) && missing.some((p) => /WhatsApp messages/.test(p)));
+  // No answer: master_agent plans all three (channels_source "default"), but only email + calls are required.
+  const published = (extra: Record<string, unknown>) =>
+    readMonthPlan({ ...(PLAN as Record<string, unknown>), channels: ["email", "whatsapp", "call"], ...extra }, null)!.channels;
+  const withCalls = [...base, { id: "T4", agent: "Quickhowl", outputType: "calls", dependsOn: ["T2"] }];
+  assert.deepEqual(compulsoryProblems(withCalls, [], published({ channels_source: "default" })), [], "no WhatsApp step needed");
+  assert.ok(compulsoryProblems(base, [], published({ channels_source: "default" })).some((p) => /AI calls/.test(p)));
+  assert.equal(compulsoryProblems(withCalls, [], published({ channels_source: "checklist" })).length, 1, "ticked WhatsApp is required");
+  // A WhatsApp step needs the contacts step before it, like email and calls.
+  const loose = [...base.slice(0, 2), { id: "T7", agent: "WhatsApp Agent", outputType: "messages", dependsOn: ["T1"] }];
+  assert.deepEqual(compulsoryProblems(loose, [], ["whatsapp"]), [
+    "T7 (WhatsApp messages) has no earlier step that finds people's email and phone. A QuickICP contacts task must come before it.",
+  ]);
   // An older plan with no channels: exactly the old four steps.
   assert.deepEqual(requiredSteps(null).map((s) => s.agent), ["QuickICP", "QuickICP", "Email Agent", "Quickhowl"]);
   assert.deepEqual(requiredSteps([]), requiredSteps(undefined));
   // The plan's channels are read from the published plan.
-  assert.deepEqual(readMonthPlan({ ...(PLAN as Record<string, unknown>), channels: ["email"] }, null)?.channels, ["email"]);
+  assert.deepEqual(readMonthPlan({ ...(PLAN as Record<string, unknown>), channels: ["email"], channels_source: "checklist" }, null)?.channels, ["email"]);
+  assert.equal(readMonthPlan({ ...(PLAN as Record<string, unknown>), channels: ["email"] }, null)?.channels, null, "no source = old rule");
   assert.equal(readMonthPlan(PLAN, null)?.channels, null);
 
   // Parity with brain/platform_approval.py: the same steps, channel names and legacy rule.
@@ -293,7 +306,11 @@ test("compulsory steps follow the ticked channels; the Brain's worker has the sa
   assert.equal(brainOutreach.match(/"\w+": \(/g)?.length, Object.keys(OUTREACH_STEPS).length, "no extra Brain outreach step");
   assert.ok(brain.includes(`LEGACY_CHANNELS = (${LEGACY_CHANNELS.map((c) => `"${c}"`).join(", ")})`));
   // master_agent publishes the ticked channels with the plan.
-  assert.match(readFileSync("brain/master_agent.py", "utf8"), /"channels": chosen_channels\(state\["engagement_settings"\]\)/);
+  const agent = readFileSync("brain/master_agent.py", "utf8");
+  assert.match(agent, /"channels": chosen_channels\(state\["engagement_settings"\]\)/);
+  assert.match(agent, /"channels_source": channels_source/);
+  assert.match(agent, /channels_source = "checklist" if .* else "default"/);
+  assert.match(brain, /plan\.get\("channels_source"\) == "checklist"/, "the Brain's check reads the same flag");
 });
 
 test("customers never see the plan's problems: only 'needs another try'", async () => {
@@ -313,7 +330,7 @@ test("customers never see the plan's problems: only 'needs another try'", async 
   const admin = buildRequestView(waiting, NOW, true);
   assert.deepEqual(admin.planErrors, ["T10 is a recurring review; it must start in week 1."]);
   assert.ok(admin.compulsory.length > 0 && admin.brainMessage);
-  const clean = buildRequestView(row({ status: "awaiting_approval", plan: { ...(PLAN as Record<string, unknown>), channels: ["email"],
+  const clean = buildRequestView(row({ status: "awaiting_approval", plan: { ...(PLAN as Record<string, unknown>), channels: ["email"], channels_source: "checklist",
     tasks: [{ task_id: "T1", agent: "QuickICP", output_type: "accounts", depends_on: [] },
       { task_id: "T2", agent: "QuickICP", output_type: "contacts", depends_on: ["T1"] },
       { task_id: "T3", agent: "Email Agent", output_type: "emails", depends_on: ["T2"] }] } }), NOW);

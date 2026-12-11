@@ -67,7 +67,10 @@ export type MonthPlanView = {
   /** Weekly mode: the Brain's suggestion (realism check). Null when the plan carries none (WEEKLY_MODE off). */
   suggestedTarget: number | null;
   leadBudget: number | null;
-  /** The ticked outreach channels the Brain planned for (email / whatsapp / call). Null: an older plan. */
+  /**
+   * The outreach channels ticked on the checklist (email / whatsapp / call), which the compulsory check requires.
+   * Null: no answer (channels_source "default") or an older plan = the old rule, email + calls.
+   */
   channels: string[] | null;
 };
 
@@ -126,7 +129,7 @@ export function readMonthPlan(plan: unknown, revenueAnalysis: unknown): MonthPla
     revenue: revenueFacts,
     suggestedTarget: wholeNumber(source.suggested_target),
     leadBudget: wholeNumber(source.suggested_target) === null ? null : wholeNumber(source.lead_budget),
-    channels: Array.isArray(source.channels) ? list(source.channels) : null,
+    channels: source.channels_source === "checklist" && Array.isArray(source.channels) ? list(source.channels) : null,
   };
 }
 
@@ -264,7 +267,7 @@ export const OUTREACH_STEPS = {
   call: { agent: "Quickhowl", outputType: "calls", words: "AI calls (Quickhowl)" },
   whatsapp: { agent: "WhatsApp Agent", outputType: "messages", words: "WhatsApp messages (WhatsApp Agent)" },
 } as const;
-/** A plan published before `channels` existed: exactly the old rule (email + AI calls). */
+/** No channel ticked on the checklist (or an older plan): the old rule (email + AI calls). */
 export const LEGACY_CHANNELS = ["email", "call"] as const;
 
 /** accounts + contacts + one outreach step per ticked channel; no known channel = the old rule. */
@@ -274,8 +277,13 @@ export function requiredSteps(channels?: readonly string[] | null) {
   return [...REQUIRED_STEPS, ...(chosen.length ? chosen : LEGACY_CHANNELS).map((c) => OUTREACH_STEPS[c])];
 }
 
-/** Tools that email or call people, so they need a list of people found before them. */
-export const NEEDS_PEOPLE = ["Quickhowl", "Email Agent"];
+/** Tools that email, call or message people, so they need a list of people found before them. */
+export const NEEDS_PEOPLE = ["Quickhowl", "Email Agent", "WhatsApp Agent"];
+const NEEDS_PEOPLE_WORDS: Record<string, string> = {
+  "Email Agent": "email campaign",
+  Quickhowl: "AI calls",
+  "WhatsApp Agent": "WhatsApp messages",
+};
 /** Rule errors from the Brain's own check that mean a task can never run. */
 export const COMPULSORY_ERRORS =
   /has no number\. Tool tasks run by a count|which does not exist|is not enabled for this customer|only has:/;
@@ -321,7 +329,7 @@ export function compulsoryProblems(
     .filter((task) => NEEDS_PEOPLE.includes(task.agent) && !findsPeopleBefore(task))
     .map(
       (task) =>
-        `${task.id} (${task.agent === "Email Agent" ? "email campaign" : "AI calls"}) has no earlier step that finds people's ` +
+        `${task.id} (${NEEDS_PEOPLE_WORDS[task.agent]}) has no earlier step that finds people's ` +
         "email and phone. A QuickICP contacts task must come before it."
     );
   return [

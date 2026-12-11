@@ -39,8 +39,8 @@ repo, no patch sync): edit it directly.
 
 ## Month plan approval: who sees what (R0, 2026-12-11)
 
-- Compulsory steps follow the ticked channels (`plan.channels`, see `brain/CLAUDE.md`): an Email-only plan needs no
-  Quickhowl step.
+- Compulsory steps follow the ticked channels (`plan.channels` when `channels_source` = "checklist", see
+  `brain/CLAUDE.md`): an Email-only plan needs no Quickhowl step; no answer = email + calls (never WhatsApp).
 - `plan_errors`, compulsory problems and the Brain's refusal message reach only the project's owner (the admin:
   `loadRequest(id, owner)` → `buildRequestView(..., admin)`), in a "Details (admin only)" section. Everyone else gets
   `needsRetry` only: "The plan needs another try — Retry". Retry sends a change request whose note the server builds

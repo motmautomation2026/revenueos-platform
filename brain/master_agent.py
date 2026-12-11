@@ -1138,9 +1138,13 @@ def main(document_path: str = "data/extracted.txt") -> None:
 
     config = {"configurable": {"thread_id": "month-1-run"}}
 
+    ticked = intake_channels(document_path)
+    # "checklist" = the customer ticked an outreach channel; "default" = no answer (all three are planned, but the
+    # compulsory check keeps the old rule: email + calls, since a project may have no WhatsApp phone).
+    channels_source = "checklist" if any(c in OUTREACH_CHANNELS for c in ticked or ()) else "default"
     state = graph.invoke({
         "document_path": document_path,
-        "engagement_settings": engagement_settings(intake_channels(document_path)),   # the customer's chosen channels
+        "engagement_settings": engagement_settings(ticked),   # the customer's chosen channels
     }, config)
 
     approval, errors_at_approval = None, []
@@ -1164,7 +1168,8 @@ def main(document_path: str = "data/extracted.txt") -> None:
         if platform:
             # plan.channels: the ticked channels, so the platform and compulsory_problems require the same steps.
             shown = {**state, "month_plan": {**state["month_plan"].model_dump(mode="json"), **targets,
-                                             "channels": chosen_channels(state["engagement_settings"])}}
+                                             "channels": chosen_channels(state["engagement_settings"]),
+                                             "channels_source": channels_source}}
             reader = platform.reader(shown, errors)
             approval, errors_at_approval = ask_approval(errors, read=reader), errors
             approver = reader.approved_by or approver

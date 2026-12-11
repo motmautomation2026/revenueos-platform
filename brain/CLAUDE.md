@@ -290,8 +290,11 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
 - `master_agent.main` publishes the ticked channels with the plan for approval: `plan.channels` (email / whatsapp /
   call; no answer = all three). `platform_approval.compulsory_problems` and the platform's `compulsoryProblems`
   (`lib/brain/requests.ts`) require accounts + contacts + one outreach step per channel in it (Email Agent emails,
-  Quickhowl calls, WhatsApp Agent messages). A plan published without `channels` keeps the old rule (email + calls).
-  A platform test keeps `REQUIRED_STEPS` / `OUTREACH_STEPS` / `LEGACY_CHANNELS` in step.
+  Quickhowl calls, WhatsApp Agent messages) ONLY when `plan.channels_source` is "checklist" (an outreach channel was
+  ticked). No answer (`"default"`: all three are still planned) or an older plan = the old rule, email + calls: a
+  project without a connected WhatsApp phone plans 0 WhatsApp and must stay approvable. Email, calls AND WhatsApp
+  steps need a QuickICP contacts step before them (`NEEDS_PEOPLE`). A platform test keeps `REQUIRED_STEPS` /
+  `OUTREACH_STEPS` / `LEGACY_CHANNELS` / `NEEDS_PEOPLE` in step.
 
 ## Phase B round 3c (decisions, 2026-12-10)
 
