@@ -1,0 +1,32 @@
+name: Deploy to VPS
+
+on:
+  push:
+    branches:
+      - main
+
+# Only one deploy at a time; a newer push supersedes an in-flight one.
+concurrency:
+  group: deploy-vps
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to VPS via SSH
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script_stop: true
+          # VPS_PLATFORM_DIR secret overrides the default path if the repo
+          # lives elsewhere on the VPS.
+          script: |
+            set -e
+            cd "${{ secrets.VPS_PLATFORM_DIR }}" 2>/dev/null || cd /opt/revenueos-platform
+            ./deploy/deploy.sh
+
+      - name: Report success
+        run: echo "✅ Deployed RevenueOS platform to the VPS"
