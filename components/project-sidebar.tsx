@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
   Activity,
+  FileSearch,
   FileText,
   FileUp,
   LayoutDashboard,
@@ -183,6 +184,14 @@ export function ProjectSidebar({
           label: "Landing Page",
           hint: "Landing page tool",
           icon: LayoutTemplate,
+          state: execution,
+        },
+        {
+          key: "seo-pages",
+          href: `${base}/execution/seo-pages${runQuery}`,
+          label: "SEO Pages",
+          hint: "Programmatic SEO pages",
+          icon: FileSearch,
           state: execution,
         },
         {
