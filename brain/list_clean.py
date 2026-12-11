@@ -3,7 +3,9 @@ list_clean.py  -  the automatic list clean before every outreach launch (no huma
 
 runner_kit.list_clean() runs it on the people an outreach task picked, before the do-not-contact filter. Every channel:
     duplicate        the same person, email (lowercase) or phone (last 10 digits) already kept     -> dropped
-    no_contact       no email AND no phone                                                       -> dropped
+    no_contact       no address on ANY chosen channel (email for email; phone for WhatsApp / calls) -> dropped
+                     (the customer's choice from the W task's work order 'channels'; none = all three:
+                     no email AND no phone, as before)
     title_mismatch   job title shares no key word with the contacts task's target titles         -> dropped
                      (no target titles, or a title with no key word, cannot be judged: kept)
 Email only (the person stays in the batch for calls / WhatsApp, which are their own tasks):
@@ -79,8 +81,15 @@ def mx_lookup(domain: str) -> bool | None:
     return any(str(r.exchange) not in (".", "") for r in answer)
 
 
-def clean(people: list[dict], channel: str, target_titles=(), mx=None) -> tuple[list[dict], dict]:
-    """people (QuickICP rows: email, phone_number, job_position, company.website) -> (kept, counts per reason)."""
+def reachable(email: str, phone: str, channels=None) -> bool:
+    """An address on at least one chosen channel. channels None = email + whatsapp + call."""
+    chosen = set(channels or ("email", "whatsapp", "call"))
+    return bool(email and "email" in chosen) or bool(phone and chosen & {"whatsapp", "call"})
+
+
+def clean(people: list[dict], channel: str, target_titles=(), mx=None, channels=None) -> tuple[list[dict], dict]:
+    """people (QuickICP rows: email, phone_number, job_position, company.website) -> (kept, counts per reason).
+    channels: the customer's chosen channels (None = all three)."""
     mx = mx or mx_lookup
     targets = set().union(*(key_words(t) for t in target_titles)) if target_titles else set()
     seen_ids, seen_emails, seen_phones, cache = set(), set(), set(), {}
@@ -98,7 +107,7 @@ def clean(people: list[dict], channel: str, target_titles=(), mx=None) -> tuple[
         seen_ids.add(p.get("id"))
         seen_emails.add(email) if email else None
         seen_phones.add(phone) if phone else None
-        if not email and not phone:
+        if not reachable(email, phone, channels):
             drop("no_contact")
             continue
         if not title_fits(p.get("job_position") or p.get("title"), targets):
@@ -182,6 +191,18 @@ def selftest() -> bool:
         dns.resolver.resolve = real_resolve
     expect("mx_lookup (system resolver): MX -> True; null MX, NXDOMAIN, no MX -> False; timeout / no resolver -> None",
            got, [True, False, False, False, None, None])
+
+    # The customer's chosen channels: no address on ANY chosen channel = dropped (email for email; phone for WhatsApp /
+    # calls). None = all three = the old rule (no email AND no phone).
+    folks = [{"id": 1, "email": "a@acme.com"}, {"id": 2, "phone_number": "+919811300501"},
+             {"id": 3, "email": "b@acme.com", "phone_number": "+919811300502"}, {"id": 4}]
+    ids = lambda chosen: [p["id"] for p in clean(folks, "whatsapp", channels=chosen)[0]]
+    expect("only WhatsApp chosen: people without a phone dropped (no_contact)", ids(["whatsapp"]), [2, 3])
+    expect("only email chosen: people without an email dropped", ids(["email"]), [1, 3])
+    expect("no choice (None) or all three: only people with neither are dropped, as before",
+           (ids(None), ids(["email", "whatsapp", "call"])), ([1, 2, 3], [1, 2, 3]))
+    expect("reachable: counts per reason say how many were left out",
+           clean(folks, "whatsapp", channels=["whatsapp"])[1]["dropped"], {"no_contact": 2})
     return ok
 
 

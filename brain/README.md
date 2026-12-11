@@ -59,6 +59,12 @@ We also find four answers in the checklist by `category` + words in `question`: 
 the engagement period, the sales cycle and the company size. The categories we look for are
 "numbers for targets" and "ideal customers".
 
+**The customer's channels** come from the checklist item with code `CHANNELS` (checkboxes in the platform:
+Email, WhatsApp, AI calls, "Landing page + pSEO (in development)"). We read its `answer` by code, at intake
+(`intake_source.json` `channels`) and every Monday (`weekly/facts.py`: `revenueos_projects.id` by
+`brain_customer_key`, its active checklist, the `CHANNELS` item). No answer = email + WhatsApp + AI calls. Please
+keep the code and the four labels as they are (a platform test checks they match `intake_adapter.CHANNEL_CODES`).
+
 ## Please tell us BEFORE you
 
 - rename or remove any of the tables, columns or JSON keys above, change `status = 'ready'` /

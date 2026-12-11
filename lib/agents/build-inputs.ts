@@ -1,5 +1,6 @@
 // User messages are always built from database rows. No customer-specific text lives in code.
 
+import { CHANNELS_CODE, selectedChannelsLine } from "@/lib/checklist-channels";
 import { answerForSharing } from "@/lib/checklist-secrets";
 import { TRUST, trustOf, type DocType } from "@/lib/files/rules";
 
@@ -78,7 +79,9 @@ export function buildFilledChecklistBlock(items: InputChecklistItem[]): string {
     (item) =>
       `${item.code} [${item.category}] ${item.question}\nAnswer: ${answerForSharing(item.question, item.answer)?.trim() || "(not answered)"}`
   );
-  return ["=== FILLED CHECKLIST ===", ...lines].join("\n");
+  // Pinned by code, so the plan agents never miss which tool channels the customer chose.
+  const channels = selectedChannelsLine(items.find((item) => item.code === CHANNELS_CODE)?.answer);
+  return ["=== FILLED CHECKLIST ===", channels, ...lines].join("\n");
 }
 
 export function buildChecklistMessage(project: InputProject, files: InputFile[]) {

@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { buildFilledChecklistBlock } from "../lib/agents/build-inputs";
+import {
+  CHANNELS_CODE,
+  channelsAnswerProblem,
+  channelsMismatchNote,
+  formatChannels,
+  parseChannels,
+  pickedChannels,
+  CHANNEL_CODES,
+  CHANNEL_OPTIONS,
+  LANDING_CHANNEL,
+  planMismatch,
+  visibleItems,
+  withFixedQuestions,
+} from "../lib/checklist-channels";
+import { SENDER_CATEGORY, SENDER_CODES } from "../lib/checklist-sender";
+
+const question = (category: string, text: string) => ({ category, question: text, options: [] as string[], prefilled_answer: null, reason: null });
+
+test("parseChannels: ticked ones in order; nothing ticked = the 3 outreach channels, landing page only when ticked", () => {
+  assert.deepEqual(parseChannels("WhatsApp, Email"), ["Email", "WhatsApp"]);
+  assert.deepEqual(parseChannels("AI calls"), ["AI calls"]);
+  assert.deepEqual(parseChannels("email and whatsapp"), ["Email", "WhatsApp"]);
+  assert.deepEqual(parseChannels(`Email, ${LANDING_CHANNEL}`), ["Email", LANDING_CHANNEL]);
+  for (const nothing of [null, undefined, "", "  ", "Fax, LinkedIn"]) {
+    assert.deepEqual(parseChannels(nothing), ["Email", "WhatsApp", "AI calls"]);
+  }
+  // Landing page alone is not enough to submit; read, it keeps the outreach defaults beside it.
+  assert.deepEqual(parseChannels(LANDING_CHANNEL), ["Email", "WhatsApp", "AI calls", LANDING_CHANNEL]);
+  assert.deepEqual(pickedChannels("Fax"), []);
+  assert.equal(formatChannels(["AI calls", "Email", "Fax"]), "Email, AI calls");
+  assert.deepEqual(Object.keys(CHANNEL_CODES), [...CHANNEL_OPTIONS]);
+  assert.deepEqual(Object.values(CHANNEL_CODES), ["email", "whatsapp", "call", "landing_pseo"]);
+});
+
+test("at least one OUTREACH channel is required (landing page alone is not enough)", () => {
+  assert.match(channelsAnswerProblem("") ?? "", /at least one/);
+  assert.match(channelsAnswerProblem("LinkedIn") ?? "", /at least one/);
+  assert.match(channelsAnswerProblem(LANDING_CHANNEL) ?? "", /at least one/);
+  assert.equal(channelsAnswerProblem("Email"), null);
+  assert.equal(channelsAnswerProblem(`WhatsApp, ${LANDING_CHANNEL}`), null);
+});
+
+test("the channels question is always added first, with fixed code and options", () => {
+  const plain = withFixedQuestions([question("Business basics", "Website?"), question("Outreach channels", "Which channels?")]);
+  assert.deepEqual(plain.map((q) => q.code), [CHANNELS_CODE, "Q-1"]);
+  assert.deepEqual(plain[0].options, ["Email", "WhatsApp", "AI calls", LANDING_CHANNEL]);
+
+  const withSender = withFixedQuestions([question("Business basics", "Website?"), question(SENDER_CATEGORY, "Mailbox?")]);
+  assert.deepEqual(withSender.map((q) => q.code), [CHANNELS_CODE, "Q-1", ...SENDER_CODES]);
+});
+
+test("sender questions are hidden while Email is not ticked", () => {
+  const items = [
+    { id: "c", code: CHANNELS_CODE },
+    { id: "q", code: "Q-1" },
+    { id: "s", code: "SENDER-NAME" },
+  ];
+  assert.deepEqual(visibleItems(items, { c: "WhatsApp" }).map((i) => i.id), ["c", "q"]);
+  assert.deepEqual(visibleItems(items, { c: "Email" }).map((i) => i.id), ["c", "q", "s"]);
+  assert.deepEqual(visibleItems(items, { c: "" }).map((i) => i.id), ["c", "q", "s"]);
+  assert.equal(visibleItems(items.slice(1), {}).length, 2);
+});
+
+test("the plan agents get the selected channels pinned above the checklist", () => {
+  const block = buildFilledChecklistBlock([{ code: CHANNELS_CODE, category: "Outreach channels", question: "Which?", answer: "Email" }]);
+  assert.match(block.split("\n")[1], /^SELECTED OUTREACH CHANNELS: Email \(NOT selected, do not plan or mention them: WhatsApp, AI calls, Landing page \+ pSEO\)/);
+  assert.match(buildFilledChecklistBlock([]).split("\n")[1], /^SELECTED OUTREACH CHANNELS: Email, WhatsApp, AI calls \(NOT selected, do not plan or mention them: Landing page \+ pSEO\)\. /);
+});
+
+test("plan mismatch: unticked channels it still names, ticked ones it misses", () => {
+  const execution = {
+    channels: [
+      { channel: "Email campaigns", scope_item: "Outbound" },
+      { channel: "WhatsApp follow-up", scope_item: "Outbound" },
+      { channel: "Tele-calling of hot leads", scope_item: "Qualification" },
+      { channel: "Field visits (done by your team)", scope_item: "WhatsApp invites before visits" },
+    ],
+  };
+  const none = { unticked: [], missing: [] };
+  assert.deepEqual(planMismatch(execution, "Email, WhatsApp"), none);
+  assert.deepEqual(planMismatch(execution, "Email"), { unticked: ["WhatsApp"], missing: [] });
+  assert.deepEqual(planMismatch(execution, "Email, WhatsApp, AI calls"), { unticked: [], missing: ["AI calls"] });
+  assert.deepEqual(planMismatch(execution, `Email, WhatsApp, ${LANDING_CHANNEL}`), { unticked: [], missing: [LANDING_CHANNEL] });
+  // Old checklists (nothing ticked) never mismatch, whatever the plan has.
+  assert.deepEqual(planMismatch(execution, ""), none);
+  assert.deepEqual(planMismatch({ channels: [{ channel: "Quickhowl AI calls" }, { channel: "Email" }] }, "Email"), { unticked: ["AI calls"], missing: [] });
+  assert.deepEqual(planMismatch({ channels: [{ channel: "Email" }, { channel: "pSEO pages" }] }, "Email"), { unticked: [LANDING_CHANNEL], missing: [] });
+  assert.deepEqual(planMismatch(null, "Email"), none);
+
+  assert.equal(channelsMismatchNote(execution, "Email, WhatsApp"), null);
+  assert.equal(
+    channelsMismatchNote(execution, "Email, AI calls"),
+    "Plan doesn't match your channels — regenerate? It still has WhatsApp. It has no AI calls."
+  );
+});
+
+test("the Brain reads the same channel labels and names (brain/intake_adapter.py CHANNEL_CODES)", () => {
+  const brain = readFileSync("brain/intake_adapter.py", "utf8");
+  const block = brain.match(/^CHANNEL_CODES = \{([\s\S]*?)^\}/m)?.[1] ?? "";
+  const pairs = Object.fromEntries([...block.matchAll(/"([^"]+)":\s*"([^"]+)"/g)].map((m) => [m[1], m[2]]));
+  assert.deepEqual(
+    pairs,
+    Object.fromEntries(Object.entries(CHANNEL_CODES).map(([label, code]) => [label.toLowerCase(), code]))
+  );
+  assert.match(brain, new RegExp(`^CHANNELS_CODE = "${CHANNELS_CODE}"$`, "m"));
+});

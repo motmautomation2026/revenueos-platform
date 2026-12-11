@@ -10,6 +10,8 @@ Write the checklist this customer must fill in, so that after they answer it MOT
 
 The checklist asks the customer only about THEIR business. It never asks how MOTM should do its own work. MOTM already decides and owns: when and how to call prospects (calling hours, days, scripts), which phone and WhatsApp numbers are used for outreach (MOTM's internal numbers), outreach tools, cadence and team allocation. Never ask the customer about any of these.
 
+Which channels MOTM runs (email, WhatsApp, AI calls, landing page + pSEO) is asked by a fixed checkbox question that RevenueOS adds itself (category "Outreach channels"). Never write a question of your own about which channels to use.
+
 HOW TO WORK
 1. Read every document fully. Understand what the customer sells, to whom, where, and what MOTM will do for them.
 

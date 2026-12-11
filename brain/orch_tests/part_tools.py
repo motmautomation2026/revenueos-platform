@@ -251,11 +251,14 @@ def selftest_contacts() -> bool:
         return [{"id": i, "customer": customer, "website": f"c{i}.test", "linkedin": None,
                  "company_name": f"C{i}", "industry": "x"} for i in range(first_id, first_id + n)]
 
-    def new_run(month: str, target: str, fake: FakeContactsTools, company_ids: list[int]) -> dict:
-        def wo(task_id, output, deps, tgt):
+    def new_run(month: str, target: str, fake: FakeContactsTools, company_ids: list[int], channels=None) -> dict:
+        def wo(task_id, output, deps, tgt, **extra):
             return {"work_order_id": f"WO-{task_id}", "task_id": task_id, "agent": "QuickICP", "output_type": output,
-                    "task_type": "data_build", "week": 1, "depends_on": deps, "target": tgt, "instructions": ["test"]}
-        run, _ = load_run(customer, month, [wo("T1", "accounts", [], "40 accounts"), wo("T2", "contacts", ["T1"], target)],
+                    "task_type": "data_build", "week": 1, "depends_on": deps, "target": tgt, "instructions": ["test"],
+                    **extra}
+        chosen = {"channels": channels} if channels else {}       # the planner's stamp (customer narrowed the choice)
+        run, _ = load_run(customer, month, [wo("T1", "accounts", [], "40 accounts"),
+                                            wo("T2", "contacts", ["T1"], target, **chosen)],
                           {"month": "Month 1", "revenue_analysis": {}}, {}, True, proof)
         runs.append(run)
         t1 = [t for t in get_tasks(run["id"]) if t["task_id"] == "T1"][0]
@@ -310,6 +313,23 @@ def selftest_contacts() -> bool:
                len(out["people_ids"]) == 12 and out["with_email"] == 12 and out["with_phone"] == 12
                and out["mobile"] + out["landline"] == 12 and out["landline"] >= 1
                and out["customer"] == customer and out["run_key"] == run["run_key"])
+
+        # K1w / K1e. the customer's chosen channels decide the paid lookups (no choice = both, K1 above)
+        fake = FakeContactsTools(cs, existing=existing)
+        new_run("2028-11", "10 contacts", fake, [11, 12, 13], channels=["whatsapp"])
+        cmd_run(customer, "2028-11")
+        expect("K1w only WhatsApp chosen: 0 paid email lookups; the phone finder still gets the 3 without phone",
+               fake.calls["emails"] == 0 and fake.sent["emails"] == [] and len(fake.sent["phones"]) == 3)
+        fake = FakeContactsTools(cs, existing=existing)
+        new_run("2028-12", "10 contacts", fake, [11, 12, 13], channels=["email"])
+        cmd_run(customer, "2028-12")
+        expect("K1e only Email chosen: 0 paid phone lookups; the email finder still gets the 2 without email",
+               fake.calls["phones"] == 0 and fake.sent["phones"] == [] and len(fake.sent["emails"]) == 2)
+        from runner_quickicp_contacts import lookup_kinds
+        expect("lookups: no choice = both (as before); email + call = both; only calls = phones only",
+               lookup_kinds({}) == ("emails", "phones") and lookup_kinds(None) == ("emails", "phones")
+               and lookup_kinds({"channels": ["email", "call"]}) == ("emails", "phones")
+               and lookup_kinds({"channels": ["call"]}) == ("phones",))
         expect("K1 brain review 'done' recorded", kinds(run, "brain_review")[-1]["answer"] == "done")
 
         # K2. shortfall only, best companies first, another customer's company ignored, known person not recounted

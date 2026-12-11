@@ -4,6 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { generateChecklist, type GenerateChecklistResult } from "@/lib/agents/checklist";
 import { requireProject } from "@/lib/auth";
+import { CHANNELS_CODE, channelsAnswerProblem, formatChannels, pickedChannels } from "@/lib/checklist-channels";
 import { SECRET_PROVIDED } from "@/lib/checklist-secrets";
 import { ExcelFormatError, parseChecklistWorkbook } from "@/lib/files/excel";
 import { TABLES } from "@/lib/supabase/tables";
@@ -47,7 +48,15 @@ export async function saveAnswer(input: unknown): Promise<Result> {
   if (!checklist) return { ok: false, error: "Checklist not found." };
   if (checklist.status !== "draft") return LOCKED;
 
-  const answer = parsed.data.answer.trim();
+  let answer = parsed.data.answer.trim();
+  const { data: item } = await supabase
+    .from(TABLES.checklistItems)
+    .select("code")
+    .eq("id", parsed.data.itemId)
+    .eq("checklist_id", checklist.id)
+    .maybeSingle<{ code: string }>();
+  // The channels answer is stored only in its fixed form; none ticked is saved as empty (submit refuses it).
+  if (item?.code === CHANNELS_CODE) answer = formatChannels(pickedChannels(answer));
   const { data, error } = await supabase
     .from(TABLES.checklistItems)
     .update({
@@ -71,6 +80,15 @@ export async function submitChecklist(projectId: unknown): Promise<Result> {
   if (!checklist || project.status !== "checklist_ready") {
     return { ok: false, error: "This checklist cannot be submitted right now." };
   }
+
+  const { data: channels } = await supabase
+    .from(TABLES.checklistItems)
+    .select("answer")
+    .eq("checklist_id", checklist.id)
+    .eq("code", CHANNELS_CODE)
+    .maybeSingle<{ answer: string | null }>();
+  const channelsProblem = channels ? channelsAnswerProblem(channels.answer) : null;
+  if (channelsProblem) return { ok: false, error: channelsProblem };
 
   const { error } = await supabase
     .from(TABLES.checklists)

@@ -19,12 +19,18 @@ WHAT IT CHECKS
                    QUICKHOWL_DND_HANDLED=true (DND handled by the Quickhowl platform) (no live call)
     Also: duplicate keys in .env (names only, never values)
 
+    The customer's chosen channels (data/intake_source.json 'channels', written by intake_adapter.py; no file or no
+    'channels' = email + whatsapp + call, the same checks as before): the email tool settings (EMAIL_TOOL_URL / _KEY /
+    _USER_EMAIL, CLIENT_REFERENCE; used only by the email tool) are required only when email is chosen, Quickhowl's
+    only when AI calls are; CUSTOMER_DISPLAY_NAME when either is. A skipped check prints one PASS line saying why.
+
     The QuickICP webhooks are not called here (every call uses credits).
     They are tested by running the pipeline.
 
 RUN
 ---
     python check_system.py
+    python check_system.py selftest      the channel rules on fake settings (no network, no LLM)
 
 RESULT
 ------
@@ -33,6 +39,7 @@ RESULT
     FAIL  must be fixed before a real run
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -66,7 +73,24 @@ SKIP_FOLDERS = {".venv", ".git", "__pycache__", "node_modules"}
 # (run_for.py: customers/<key>/), where that customer's data/ is; .env is not copied there.
 ENV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 
+EMAIL_KEYS = ("EMAIL_TOOL_URL", "EMAIL_TOOL_KEY", "EMAIL_TOOL_USER_EMAIL", "CLIENT_REFERENCE")   # the email tool only
+ALL_CHANNELS = ["email", "whatsapp", "call"]
 results = []
+
+
+def chosen_channels(path: str = os.path.join("data", "intake_source.json")) -> list[str]:
+    """The customer's chosen channels (intake_adapter.py); no file / no 'channels' = all three (as before)."""
+    try:
+        with open(path, encoding="utf-8") as file:
+            channels = json.load(file).get("channels")
+    except (OSError, ValueError):
+        return list(ALL_CHANNELS)
+    return [c for c in ALL_CHANNELS if c in (channels or ALL_CHANNELS)] or list(ALL_CHANNELS)
+
+
+def required_keys(channels: list[str]) -> list[str]:
+    """REQUIRED, without the email tool settings when email is not chosen (same list, same order otherwise)."""
+    return [key for key in REQUIRED if "email" in channels or key not in EMAIL_KEYS]
 
 
 def report(status: str, name: str, detail: str = "") -> None:
@@ -76,12 +100,13 @@ def report(status: str, name: str, detail: str = "") -> None:
 
 # ================= 1. .env =================
 
-def check_env() -> None:
-    missing = [key for key in REQUIRED if not os.getenv(key)]
+def check_env(channels: list[str] | None = None) -> None:
+    required = required_keys(channels or ALL_CHANNELS)
+    missing = [key for key in required if not os.getenv(key)]
     if missing:
         report("FAIL", ".env required settings", "missing: " + ", ".join(missing))
     else:
-        report("PASS", ".env required settings", f"all {len(REQUIRED)} present")
+        report("PASS", ".env required settings", f"all {len(required)} present")
 
     # The same key twice: only the LAST value is used, which is easy to get wrong. Names only, never values.
     keys = [line.split("=", 1)[0].strip() for line in open(ENV_FILE, encoding="utf-8")
@@ -268,6 +293,12 @@ def check_quickhowl() -> None:
     if vobiz and len(vobiz) != len(VOBIZ_KEYS):
         report("WARN", "Quickhowl phone number (Vobiz)", "set all three or none: "
                                                          + ", ".join(k for k in VOBIZ_KEYS if k not in vobiz) + " missing")
+    check_display_name()
+    quickhowl_numbers()
+
+
+def check_display_name() -> None:
+    """The name the caller says and the email signature use (email or AI calls chosen)."""
     if not os.getenv("CUSTOMER_DISPLAY_NAME"):
         report("FAIL", "CUSTOMER_DISPLAY_NAME", "missing: the name the caller says and the email signature use")
     else:
@@ -278,6 +309,9 @@ def check_quickhowl() -> None:
     else:
         report("PASS", "CUSTOMER_LONG_NAMES", os.getenv("CUSTOMER_LONG_NAMES"))
 
+
+def quickhowl_numbers() -> None:
+    """Test numbers, real calls, DND (AI calls chosen)."""
     try:
         import quickhowl
         if quickhowl.TEST_MODE:
@@ -296,6 +330,71 @@ def check_quickhowl() -> None:
         report("FAIL", "Quickhowl test numbers", failure_text(error))
 
 
+def check_channels(channels: list[str]) -> None:
+    """The email tool and Quickhowl checks, only for the channels the customer chose (all = as before)."""
+    if "email" in channels:
+        check_email_tool()
+    else:
+        report("PASS", "Email tool config", "not checked: email not chosen on the checklist")
+    if "call" in channels:
+        check_quickhowl()
+    else:
+        report("PASS", "Quickhowl", "not checked: AI calls not chosen on the checklist")
+        if "email" in channels:
+            check_display_name()
+
+
+def selftest() -> bool:
+    """The channel rules on fake settings: no network, no LLM, a throwaway folder."""
+    import tempfile
+    ok = True
+
+    def expect(label, condition):
+        nonlocal ok
+        ok &= bool(condition)
+        print(f"  {'PASS' if condition else 'FAIL'}  {label}")
+
+    folder = tempfile.mkdtemp(prefix="check_system_selftest_")
+    path = os.path.join(folder, "intake_source.json")
+    expect("no intake file / no 'channels' = all three (the same checks as before)",
+           chosen_channels(path) == ALL_CHANNELS and required_keys(ALL_CHANNELS) == REQUIRED)
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump({"channels": ["whatsapp", "landing_pseo"]}, file)
+    expect("only WhatsApp chosen: the email tool settings are not required",
+           chosen_channels(path) == ["whatsapp"] and not set(EMAIL_KEYS) & set(required_keys(["whatsapp"])))
+
+    global ENV_FILE
+    saved_env, saved_file = dict(os.environ), ENV_FILE
+    ENV_FILE = os.path.join(folder, ".env")
+    open(ENV_FILE, "w", encoding="utf-8").close()
+    try:
+        os.environ.clear()
+        os.environ.update({key: "x" for key in REQUIRED if key not in EMAIL_KEYS})
+        import contextlib
+        import io
+
+        def run(check, *args):
+            results.clear()
+            with contextlib.redirect_stdout(io.StringIO()):
+                check(*args)
+            return list(results)
+        expect("email unticked: .env check passes without EMAIL_TOOL_* / CLIENT_REFERENCE",
+               run(check_env, ["whatsapp", "call"]) == ["PASS", "PASS", "PASS"])
+        expect("email ticked (or no answer): the same settings are still required",
+               run(check_env, ["email"])[0] == "FAIL" and run(check_env, None)[0] == "FAIL")
+        expect("only WhatsApp: no email tool or Quickhowl check fails (both skipped, said so)",
+               run(check_channels, ["whatsapp"]) == ["PASS", "PASS"])
+        expect("email without AI calls: Quickhowl skipped, the display name still required",
+               run(check_channels, ["email"]).count("FAIL") == 2)
+    finally:
+        os.environ.clear()
+        os.environ.update(saved_env)
+        ENV_FILE = saved_file
+        results.clear()
+    print(f"check_system SELFTEST: {'OK' if ok else 'FAILED'}")
+    return ok
+
+
 # ================= RUN =================
 
 if __name__ == "__main__":
@@ -304,15 +403,15 @@ if __name__ == "__main__":
     def cli() -> None:
         """The command line; run_cli turns a network drop into one STOPPED line (--debug: traceback)."""
         print("MOTM Revenue OS - system check\n")
-        check_env()
+        channels = chosen_channels()
+        check_env(channels)
         check_git()
         check_secret_leaks()
         check_files()
         check_openai()
         check_prospeo()
         check_supabase()
-        check_email_tool()
-        check_quickhowl()
+        check_channels(channels)
 
         fails, warns = results.count("FAIL"), results.count("WARN")
         print(f"\nResult: {results.count('PASS')} pass, {warns} warn, {fails} fail")
@@ -321,4 +420,6 @@ if __name__ == "__main__":
             sys.exit(1)
         print("System is ready." + (" Clean up the WARN items when you can." if warns else ""))
 
+    if sys.argv[1:] == ["selftest"]:
+        sys.exit(0 if selftest() else 1)
     run_cli(cli)

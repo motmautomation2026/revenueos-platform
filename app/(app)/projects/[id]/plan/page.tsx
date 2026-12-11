@@ -5,6 +5,7 @@ import { PlanReview } from "@/components/plan/plan-review";
 import { PlanRunner } from "@/components/plan/plan-runner";
 import { getPlan, getPlanProgress, loadPlanInternal, planFooter } from "@/lib/agents/pipeline";
 import { requireProject } from "@/lib/auth";
+import { loadChannels } from "@/lib/brain/channels-store";
 import { buildPlanDocument } from "@/lib/plan/document";
 import type { PlanStatus } from "@/lib/plan/types";
 import { currentStep, reachedStep } from "@/lib/projects";
@@ -65,6 +66,8 @@ export default async function PlanPage({
           internal,
         })}
         footer={planFooter(plan, model)}
+        // Only the latest plan is checked: older versions are history.
+        channelsNote={plan.id === latest.id ? (await loadChannels(project.id)).planNote : null}
       />
     );
   }

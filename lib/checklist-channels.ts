@@ -1,0 +1,140 @@
+// The channels the customer chose: one fixed checklist question, ticked as checkboxes.
+//
+// Three OUTREACH tool channels (email tool, WhatsApp tool, Quickhowl AI calls) plus the Landing page +
+// pSEO channel (in development; its tool is the landing page tool). Human tele-calling of hot leads
+// always stays, and non-tool channels (field visits, LinkedIn, the customer's own calling) are not part
+// of this choice. The Brain reads the answer by CHANNELS_CODE and maps labels with CHANNEL_CODES.
+//
+// Stored as the checked labels joined by ", " (e.g. "Email, WhatsApp"). An answer with no outreach
+// channel ticked (empty, unknown, an older checklist) means Email + WhatsApp + AI calls, never the
+// landing page, so existing projects behave exactly as before.
+
+import { SENDER_CODES, withFixedSenderQuestions } from "./checklist-sender";
+
+export const CHANNELS_CODE = "CHANNELS";
+export const CHANNELS_CATEGORY = "Outreach channels";
+export const LANDING_CHANNEL = "Landing page + pSEO (in development)";
+export const OUTREACH_CHANNELS = ["Email", "WhatsApp", "AI calls"] as const;
+export const CHANNEL_OPTIONS = [...OUTREACH_CHANNELS, LANDING_CHANNEL] as const;
+export type Channel = (typeof CHANNEL_OPTIONS)[number];
+
+/** Label -> the channel name the Brain uses (its weekly planner says email / whatsapp / call). Read in round 2. */
+export const CHANNEL_CODES: Record<Channel, string> = {
+  Email: "email",
+  WhatsApp: "whatsapp",
+  "AI calls": "call",
+  [LANDING_CHANNEL]: "landing_pseo",
+};
+
+export const CHANNELS_ITEM = {
+  code: CHANNELS_CODE,
+  category: CHANNELS_CATEGORY,
+  question: "Which channels should MOTM run for you? Tick at least one of Email, WhatsApp or AI calls.",
+  options: [...CHANNEL_OPTIONS] as string[],
+  reason: "Decides which tool channels the plan and the Brain use.",
+};
+
+export const CHANNELS_HINT =
+  "Changes apply from the next weekly batch; running campaigns continue. A newly ticked channel may start next " +
+  "month. Unticking may lower what the month target can reach.";
+
+type Question = Parameters<typeof withFixedSenderQuestions>[0][number];
+
+/** Every question to store: the channels question first (always asked), then the agent's and the sender ones. */
+export function withFixedQuestions<T extends Question>(questions: T[]) {
+  // The agent is told not to ask about channels; a stray question of its own in this section is dropped.
+  const own = questions.filter((q) => q.category.trim().toLowerCase() !== CHANNELS_CATEGORY.toLowerCase());
+  return [{ ...CHANNELS_ITEM, options: [...CHANNELS_ITEM.options], prefilled_answer: null }, ...withFixedSenderQuestions(own)];
+}
+
+/** Only the channels really ticked, in option order; [] when none (used to validate). */
+export function pickedChannels(answer: string | null | undefined): Channel[] {
+  // An Excel import may say "Email and WhatsApp" or use ; or new lines.
+  const words = (answer ?? "").split(/[,;/\n]|\band\b|&/i).map((part) => part.trim().toLowerCase());
+  return CHANNEL_OPTIONS.filter((option) =>
+    option === LANDING_CHANNEL
+      ? words.some((word) => word.startsWith("landing page"))
+      : words.includes(option.toLowerCase())
+  );
+}
+
+const hasOutreach = (channels: readonly Channel[]) => channels.some((c) => c !== LANDING_CHANNEL);
+
+/** The channels to use: the ticked ones; with no outreach channel ticked, the three outreach ones are added. */
+export function parseChannels(answer: string | null | undefined): Channel[] {
+  const picked = pickedChannels(answer);
+  return hasOutreach(picked) ? picked : CHANNEL_OPTIONS.filter((c) => c !== LANDING_CHANNEL || picked.includes(c));
+}
+
+/** Why a channels answer cannot be submitted or saved, or null. At least one outreach channel is required. */
+export function channelsAnswerProblem(answer: string | null | undefined): string | null {
+  return hasOutreach(pickedChannels(answer)) ? null : "Tick at least one of Email, WhatsApp or AI calls.";
+}
+
+/** The stored form of a set of ticked channels. */
+export function formatChannels(channels: readonly string[]): string {
+  return CHANNEL_OPTIONS.filter((option) => channels.includes(option)).join(", ");
+}
+
+/** The questions to show: the email sender ones are hidden while Email is not ticked. */
+export function visibleItems<T extends { id: string; code: string }>(items: T[], answers: Record<string, string>): T[] {
+  const channels = items.find((item) => item.code === CHANNELS_CODE);
+  if (!channels || parseChannels(answers[channels.id]).includes("Email")) return items;
+  return items.filter((item) => !SENDER_CODES.includes(item.code));
+}
+
+/** The line pinned above the filled checklist for the plan agents. */
+export function selectedChannelsLine(answer: string | null | undefined): string {
+  const picked = parseChannels(answer);
+  const off = CHANNEL_OPTIONS.filter((option) => !picked.includes(option));
+  return (
+    `SELECTED OUTREACH CHANNELS: ${picked.join(", ").replace(LANDING_CHANNEL, "Landing page + pSEO")}` +
+    (off.length ? ` (NOT selected, do not plan or mention them: ${off.join(", ").replace(LANDING_CHANNEL, "Landing page + pSEO")})` : "") +
+    ". Human tele-calling of hot leads always stays."
+  );
+}
+
+// How a plan names a tool channel. "AI calls" is Quickhowl only: plain tele-calling is human and stays.
+const MENTIONS: Record<Channel, RegExp> = {
+  Email: /\be-?mail/i,
+  WhatsApp: /whats\s*app/i,
+  "AI calls": /quickhowl|\b(ai|automated|voice[- ]?bot|robo)[- ]?(call|calling|caller|voice)/i,
+  [LANDING_CHANNEL]: /landing[- ]page|\bpseo\b|programmatic seo/i,
+};
+const TEAM_LABEL = /done by your team/i;
+
+export type PlanMismatch = { unticked: Channel[]; missing: Channel[] };
+
+/**
+ * How the GTM plan's channels list differs from the choice: unticked tool channels it still names, and
+ * ticked ones it does not name. A channel labelled "done by your team" is the customer's own and is
+ * skipped. Only checked once a channel is really ticked: an old checklist (nothing ticked) never mismatches.
+ */
+export function planMismatch(execution: unknown, answer: string | null | undefined): PlanMismatch {
+  const none = { unticked: [], missing: [] };
+  const channels = (execution as { channels?: unknown } | null)?.channels;
+  if (!Array.isArray(channels) || !hasOutreach(pickedChannels(answer))) return none;
+  const picked = parseChannels(answer);
+  const texts = channels
+    .map((entry) => {
+      const c = (entry ?? {}) as Record<string, unknown>;
+      return [c.channel, c.scope_item].filter((v): v is string => typeof v === "string").join(" ");
+    })
+    .filter((text) => !TEAM_LABEL.test(text));
+  const named = (option: Channel) => texts.some((text) => MENTIONS[option].test(text));
+  return {
+    unticked: CHANNEL_OPTIONS.filter((option) => !picked.includes(option) && named(option)),
+    missing: picked.filter((option) => !named(option)),
+  };
+}
+
+/** The plan note, or null when the plan matches the choice. */
+export function channelsMismatchNote(execution: unknown, answer: string | null | undefined): string | null {
+  const { unticked, missing } = planMismatch(execution, answer);
+  if (!unticked.length && !missing.length) return null;
+  const parts = [
+    ...(unticked.length ? [`It still has ${unticked.join(", ")}.`] : []),
+    ...(missing.length ? [`It has no ${missing.join(", ")}.`] : []),
+  ];
+  return `Plan doesn't match your channels — regenerate? ${parts.join(" ")}`;
+}

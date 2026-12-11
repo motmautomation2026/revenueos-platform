@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Download, Eye, EyeOff, Loader2, Lock, Printer, RefreshCw } from "lucide-react";
+import { AlertTriangle, Download, Eye, EyeOff, Loader2, Lock, Printer, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -33,6 +33,7 @@ export function PlanReview({
   versions,
   doc,
   footer,
+  channelsNote = null,
 }: {
   projectId: string;
   planId: string;
@@ -42,6 +43,8 @@ export function PlanReview({
   /** Includes the internal part; it is only shown when toggled on. */
   doc: PlanDocument;
   footer: string;
+  /** Set when the plan still names a tool channel the customer has unticked. */
+  channelsNote?: string | null;
 }) {
   const router = useRouter();
   const [showInternal, setShowInternal] = useState(false);
@@ -149,6 +152,17 @@ export function PlanReview({
           </div>
         </div>
       </header>
+
+      {channelsNote && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm print:hidden">
+          <AlertTriangle className="size-4 shrink-0 text-amber-700" aria-hidden />
+          <span className="min-w-0 flex-1">{channelsNote}</span>
+          <Button variant="outline" size="sm" disabled={starting} onClick={() => setConfirmRerun(true)}>
+            <RefreshCw aria-hidden />
+            Regenerate plan
+          </Button>
+        </div>
+      )}
 
       {/* One part at a time, so the page is a third as long and has a single navigation. */}
       <div className="sticky top-14 z-20 -mx-4 border-b bg-background/95 px-4 py-2 backdrop-blur sm:-mx-6 sm:px-6 xl:-mx-8 xl:px-8 print:hidden">

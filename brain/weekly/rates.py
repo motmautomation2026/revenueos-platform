@@ -75,7 +75,7 @@ def realism(target: int, channel_rates: dict, capacity: dict, weeks: int = 4) ->
     verdict = "fits" if need <= FITS else "stretch" if need <= STRETCH else "wont_fit"
     options = []
     if verdict != "fits":
-        full_channels = [c for c in CHANNELS if sends[c] >= capacity[c]]
+        full_channels = [c for c in CHANNELS if capacity[c] > 0 and sends[c] >= capacity[c]]   # 0 = off / not chosen
         if full_channels:
             options.append(f"add capacity on {', '.join(full_channels)} (more mailboxes / phones; a new one warms up "
                            "over 3 weeks) or raise the lead budget")

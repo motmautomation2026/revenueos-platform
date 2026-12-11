@@ -250,6 +250,39 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   customer with the same test mode, never a `campaign_health` on it -> the brain answers 'yes' itself. Only for the
   first question of a task (never after a feedback round).
 
+## Channel choice (decisions, 2026-12-11)
+
+- **The customer chooses the tool channels** on the platform checklist (fixed item `CHANNELS`: Email, WhatsApp,
+  AI calls, "Landing page + pSEO (in development)"; editable later on the Execution page). Labels -> brain names in
+  `intake_adapter.CHANNEL_CODES` / `channel_codes()` (email / whatsapp / call / landing_pseo; a platform test keeps
+  them in step). **No answer, or no outreach channel ticked = email + whatsapp + call** (today's behaviour).
+  `landing_pseo` is read and ignored: no brain tasks yet (its tool is in development). "AI calls" = Quickhowl only;
+  Human Tele Calling always stays.
+- **Read**: at intake (`intake_source.json` `channels` -> `master_agent.intake_channels`) and every Monday
+  (`weekly/facts.py read_facts`: `channels`, then `off[channel]`). Unreadable = None + a problem: never planned
+  blind (the tick retries; at load W1 = STOPPED, as for any unreadable fact).
+- **Month plan**: `engagement_settings` comes from the choice (not hardcoded); the Email Agent needs `email_enabled`;
+  an unticked tool agent is "not enabled"; the lead-engine check skips unticked email / WhatsApp (calls: Human Tele
+  Calling still counts); the prompt names `channels_not_chosen`; a Content & Training task naming an unticked
+  channel's content is rejected (`content_channel_errors`). No unticked channel = the prompt line exactly as before.
+- **Caps**: `off[channel]` (replaces `calls_off`): "not chosen on the checklist" first, then a calling account not
+  working -> 0 a day. So `rates.suggest` spreads the whole budget over the chosen channels within their caps;
+  realism never suggests "add capacity" on a capacity-0 channel.
+- **Weekly planner**: an unticked channel gets no W task (note "not chosen on the checklist"); its never-started plan
+  tasks are replaced, EVEN in a week where no chosen channel can send (only those; they pass on their own
+  prerequisites). The shift-volume rung is skipped when only one channel is chosen (offer stays, full volume).
+  Chosen channels go on W outreach work orders as `channels` (only when the customer narrowed the choice).
+- **List clean**: `no_contact` = no address on ANY chosen channel (email for email; phone for WhatsApp / calls), the
+  choice from the W task's `channels`; none = all three = the old rule.
+- **check_system.py follows the choice** (`data/intake_source.json` `channels`; no file / no answer = all three =
+  the same checks as before): the email tool settings (`EMAIL_TOOL_URL` / `_KEY` / `_USER_EMAIL`, `CLIENT_REFERENCE`;
+  only the email tool uses them) only when email is chosen; the Quickhowl checks only when AI calls are;
+  `CUSTOMER_DISPLAY_NAME` when either is. A skipped check prints one PASS line saying why.
+  `python check_system.py selftest`. run_for.py needed no change (it has no account checks of its own).
+- **Paid lookups follow the choice** (`runner_quickicp_contacts.lookup_kinds`): the planner stamps `channels` on the
+  W contacts task too (only when narrowed); no email lookups when email is not chosen, no phone lookups when neither
+  WhatsApp nor AI calls is. No stamp = both, as before. The lead budget logic is unchanged.
+
 ## Phase B round 3c (decisions, 2026-12-10)
 
 - **Hot leads go to the CRM by a view, never a write**: CRM migration 030 `brain_hot_leads` reads campaign_monitor's

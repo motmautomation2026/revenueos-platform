@@ -108,6 +108,28 @@ MISSING_FIELDS = {
 }
 
 
+# The customer's channel choice: the platform's fixed checklist item CHANNELS (lib/checklist-channels.ts; a
+# platform test keeps these labels in step). Labels -> the brain's channel names. landing_pseo has no brain tasks
+# yet (its tool is in development): it is read and passed on, nothing plans it.
+CHANNELS_CODE = "CHANNELS"
+CHANNEL_CODES = {
+    "email": "email",
+    "whatsapp": "whatsapp",
+    "ai calls": "call",
+    "landing page + pseo (in development)": "landing_pseo",
+}
+OUTREACH = ("email", "whatsapp", "call")
+
+
+def channel_codes(answer) -> list[str]:
+    """The CHANNELS answer -> ['email', 'call', ...]. No outreach channel ticked (empty, unknown, an older
+    checklist) = email + whatsapp + call, today's behaviour; landing_pseo only when ticked."""
+    parts = [p.strip().lower() for p in re.split(r"[,;/\n]|\band\b|&", str(answer or ""), flags=re.IGNORECASE)]
+    picked = [code for label, code in CHANNEL_CODES.items()
+              if (label in parts if code != "landing_pseo" else any(p.startswith("landing page") for p in parts))]
+    return picked if set(picked) & set(OUTREACH) else [*OUTREACH, *(["landing_pseo"] if "landing_pseo" in picked else [])]
+
+
 # ================= READ-ONLY ACCESS =================
 
 class ReadOnly:
@@ -422,6 +444,7 @@ def run_intake(reader: ReadOnly, project: str, customer_key: str, data_dir: str 
         "fields_missing": [k for k, f in fields.items() if f["source"] == "missing"],
         "document_sha256": hashlib.sha256(document.encode("utf-8")).hexdigest(),
         "revenue_numbers_from_plan": sorted(numbers["sources"]),
+        "channels": channel_codes(next((i.get("answer") for i in data["items"] if i.get("code") == CHANNELS_CODE), None)),
     }
     archived = archive_old(data_dir)
     os.makedirs(data_dir, exist_ok=True)
@@ -987,6 +1010,48 @@ def selftest() -> bool:
                r6_errors[0] in checked["plan_errors"] and r6_errors[1] in checked["plan_errors"]
                and r6_errors[0] in retry and r6_errors[1] in retry
                and "Quickhowl calls tasks list the QuickICP contacts task directly in depends_on" in prompts[0])
+
+        # The customer's channel choice (checklist CHANNELS): parsed by code, then the month plan follows it
+        expect("CHANNELS answer -> brain channels; no outreach ticked (empty, unknown, landing page only) = all three",
+               channel_codes(None) == channel_codes("") == channel_codes("Fax") == ["email", "whatsapp", "call"]
+               and channel_codes("WhatsApp, Email") == ["email", "whatsapp"]
+               and channel_codes("email and AI calls") == ["email", "call"]
+               and channel_codes("Email, Landing page + pSEO (in development)") == ["email", "landing_pseo"]
+               and channel_codes("Landing page + pSEO (in development)") == ["email", "whatsapp", "call", "landing_pseo"])
+        everything = master_agent.engagement_settings(None)
+        email_only = master_agent.engagement_settings(["email", "landing_pseo"])
+        expect("no choice -> every tool agent enabled, no 'channels_not_chosen'; email only -> WhatsApp Agent and "
+               "Quickhowl disabled, Human Tele Calling kept",
+               {"Email Agent", "WhatsApp Agent", "Quickhowl", "Human Tele Calling"} <= set(master_agent.enabled_agents(everything))
+               and "channels_not_chosen" not in everything
+               and {"Email Agent", "Human Tele Calling"} <= set(master_agent.enabled_agents(email_only))
+               and not {"WhatsApp Agent", "Quickhowl"} & set(master_agent.enabled_agents(email_only)))
+        content = [SimpleNamespace(task_id="T2", agent="Content & Training", task="Write the email sequence and the "
+                                   "WhatsApp templates", target="no numeric target"),
+                   SimpleNamespace(task_id="T9", agent="Content & Training", task="Train and assess the callers",
+                                   target="no numeric target")]
+        content_errors = master_agent.content_channel_errors(content, email_only)
+        expect("email only: a Content & Training task with WhatsApp templates is rejected (no WA scripts); caller "
+               "training stays; with every channel chosen nothing is rejected",
+               len(content_errors) == 1 and content_errors[0].startswith("T2 (Content & Training)")
+               and "WhatsApp" in content_errors[0] and master_agent.content_channel_errors(content, everything) == [])
+        wa_plan = [*r6, SimpleNamespace(task_id="T8", agent="WhatsApp Agent", output_type="messages", task_types=["outreach"],
+                                        depends_on=["T4"], week=2, target="Messages to 250 contacts", task="WhatsApp")]
+        unticked = {**state, "month_plan": SimpleNamespace(tasks=wa_plan), "engagement_settings": email_only,
+                    "understanding": SimpleNamespace(motm_channels=["email", "whatsapp", "calls"],
+                                                     model_dump_json=lambda indent=2: "{}")}
+        with contextlib.redirect_stdout(io.StringIO()):
+            found = master_agent.validate_plan(unticked)["plan_errors"]
+        expect("email only: a WhatsApp Agent / Quickhowl task is 'not enabled'; the lead engine's WhatsApp is not "
+               "required (calls still are: Human Tele Calling counts)",
+               "T8 uses WhatsApp Agent, which is not enabled for this customer." in found
+               and "T6 uses Quickhowl, which is not enabled for this customer." in found
+               and not any("includes 'whatsapp'" in e for e in found))
+        with open(os.path.join(folder, "intake_source.json"), "w", encoding="utf-8") as file:
+            json.dump({"channels": ["whatsapp"]}, file)
+        expect("master_agent reads the choice from intake_source.json next to the intake document; none elsewhere",
+               master_agent.intake_channels(os.path.join(folder, "intake_document.txt")) == ["whatsapp"]
+               and master_agent.intake_channels("data/extracted.txt") is None)
 
         # Approved memory (brain_memory): none -> both prompts exactly as before; approved -> the section in both
         class Sent(Exception):

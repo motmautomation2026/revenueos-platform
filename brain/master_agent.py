@@ -247,6 +247,73 @@ def plan_numbers(document_path: str) -> dict | None:
         return json.load(file)
 
 
+def intake_channels(document_path: str) -> list[str] | None:
+    """The customer's chosen channels from data/intake_source.json next to the intake document (intake_adapter
+    'channels'); None without one (the scraped-document fallback, or an older intake) = every channel."""
+    if not document_path.endswith("intake_document.txt"):
+        return None
+    path = os.path.join(os.path.dirname(document_path), "intake_source.json")
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as file:
+        return json.load(file).get("channels")
+
+
+OUTREACH_CHANNELS = ("email", "whatsapp", "call")
+CHANNEL_NAMES = {"email": "email campaigns (Email Agent)", "whatsapp": "WhatsApp (WhatsApp Agent)",
+                 "call": "AI calls (Quickhowl)"}
+
+
+def engagement_settings(channels: list[str] | None) -> dict:
+    """The settings the plan follows, from the customer's chosen channels (None / no outreach channel = all three).
+    Human Tele Calling always stays: it handles interested, callback and technical conversations."""
+    chosen = [c for c in OUTREACH_CHANNELS if c in (channels or ())] or list(OUTREACH_CHANNELS)
+    settings = {
+        "email_enabled": "email" in chosen,
+        "ai_calling_enabled": "call" in chosen,
+        "calling_split": "Quickhowl makes first-touch calls to the full database; "
+                         "Human Tele Calling handles interested, callback and technical conversations"
+                         if "call" in chosen else
+                         "No AI calls (not chosen by the customer); Human Tele Calling handles interested, callback "
+                         "and technical conversations",
+        "whatsapp_enabled": "whatsapp" in chosen,
+        "pseo_enabled": False,
+    }
+    off = [c for c in OUTREACH_CHANNELS if c not in chosen]
+    if off:
+        settings["channels_not_chosen"] = [CHANNEL_NAMES[c] for c in off]
+    return settings
+
+
+def chosen_channels(settings: dict) -> list[str]:
+    """The outreach channels the customer chose (a missing key: an older state, that channel allowed)."""
+    return [c for c, key in (("email", "email_enabled"), ("whatsapp", "whatsapp_enabled"), ("call", "ai_calling_enabled"))
+            if settings.get(key, True)]
+
+
+# How a Content & Training task names a tool channel's content (scripts, templates, sequences, AI calling flows).
+CONTENT_MENTIONS = {
+    "email": re.compile(r"\be-?mails?\b", re.IGNORECASE),
+    "whatsapp": re.compile(r"whats\s*app", re.IGNORECASE),
+    "call": re.compile(r"quickhowl|\bai[- ]?call|calling flow|voice agent", re.IGNORECASE),
+}
+
+
+def content_channel_errors(tasks, settings: dict) -> list[str]:
+    """Content & Training tasks that prepare content for a channel the customer did not choose (code, not LLM)."""
+    off = [c for c in OUTREACH_CHANNELS if c not in chosen_channels(settings)]
+    errors = []
+    for task in tasks:
+        if task.agent != "Content & Training":
+            continue
+        text = f"{getattr(task, 'task', '')} {getattr(task, 'target', '')}"
+        named = [c for c in off if CONTENT_MENTIONS[c].search(text)]
+        if named:
+            errors.append(f"{task.task_id} (Content & Training) prepares content for {', '.join(CHANNEL_NAMES[c] for c in named)}, "
+                          "which the customer did not choose. Remove that channel's content from the task.")
+    return errors
+
+
 def squash(text: str | None) -> str:
     """Lowercase, single spaces: a quote matches the document regardless of line breaks or case."""
     return " ".join((text or "").lower().split())
@@ -389,7 +456,7 @@ AGENT_CATALOG = {
         },
     },
     "Email Agent": {
-        "requires": None,
+        "requires": "email_enabled",
         "does": "Email campaigns and follow-up sequences",
         "outputs": {
             "emails": ["message_id", "contact_name", "email", "sent_at", "delivery_status (delivered/bounced)",
@@ -655,8 +722,12 @@ def plan_month(state: MasterState) -> dict:
         "exactly one output type name of that agent (e.g. 'coordination', not 'coordination: summary').\n"
         "- Each task has exactly one output type. If work produces two kinds of output (e.g. accounts and "
         "contacts), split it into two tasks.\n"
-        "- Use every channel in the customer's lead engine unless the user removes one.\n"
-        "- Include team allocation, and a readiness check of callers before human qualification.\n"
+        + ("- Use every channel in the customer's lead engine unless the user removes one.\n"
+           if not settings.get("channels_not_chosen") else
+           "- Use every channel in the customer's lead engine unless the user removes one, EXCEPT the channels the "
+           "customer did not choose (engagement settings: channels_not_chosen): never plan those, and never plan "
+           "content, scripts or training for them. Human Tele Calling always stays.\n")
+        + "- Include team allocation, and a readiness check of callers before human qualification.\n"
         "- Follow MOTM's process order from the operating context.\n"
         "- A task can never be in an earlier week than any task it depends on.\n"
         "- Every task must state its revenue_link. Prioritise the revenue levers from the revenue analysis.\n"
@@ -840,11 +911,16 @@ def validate_plan(state: MasterState) -> dict:
 
     errors += target_number_errors(plan.tasks)
     errors += contacts_dependency_errors(plan.tasks)
+    errors += content_channel_errors(plan.tasks, state["engagement_settings"])
 
     planned_agents = {task.agent for task in plan.tasks}
     lead_engine = " ".join(state["understanding"].motm_channels).lower()
     feedback = state.get("plan_feedback", "").lower()
+    chosen = chosen_channels(state["engagement_settings"])
     for keyword, agents in CHANNEL_AGENTS.items():
+        # A tool channel the customer did not choose is never required (calls: Human Tele Calling still counts).
+        if keyword in ("email", "whatsapp") and keyword not in chosen:
+            continue
         if keyword in lead_engine and not (agents & planned_agents) and keyword not in feedback:
             errors.append(f"The lead engine includes '{keyword}' but no task uses {', '.join(sorted(agents))}.")
 
@@ -1064,13 +1140,7 @@ def main(document_path: str = "data/extracted.txt") -> None:
 
     state = graph.invoke({
         "document_path": document_path,
-        "engagement_settings": {
-            "ai_calling_enabled": True,
-            "calling_split": "Quickhowl makes first-touch calls to the full database; "
-                             "Human Tele Calling handles interested, callback and technical conversations",
-            "whatsapp_enabled": True,
-            "pseo_enabled": False,
-        },
+        "engagement_settings": engagement_settings(intake_channels(document_path)),   # the customer's chosen channels
     }, config)
 
     approval, errors_at_approval = None, []

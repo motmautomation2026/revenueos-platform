@@ -10,7 +10,10 @@ weekly/facts.py  -  the sending facts caps.py needs, read automatically (READ-ON
     calls     view brain_call_pace (028): the real average attempt (ended - started = ring + talk) and the gap after a
               call, from voice.calls of the brain's own campaigns. No calls yet -> caps.py's defaults.
     calls_account the project's calling account (revenueos_brain_accounts.calls_account_status, set by the platform):
-              created / reused = set up and working; anything else -> calls_off (calls capacity 0, with the reason).
+              created / reused = set up and working; anything else -> off['call'] (calls capacity 0, with the reason).
+    channels  the customer's choice (the active checklist's CHANNELS answer, intake_adapter.channel_codes): a channel
+              not chosen -> off[channel] = NOT_CHOSEN (capacity 0). No answer = email + whatsapp + call (as before);
+              unreadable = None (never planned blind).
               No own caller line (calls_did) is only noted: the tool then dials from its default line.
 
 read_facts(customer) -> (facts, problems). A source that cannot be read is None in facts and named in problems (the
@@ -88,6 +91,38 @@ def calls_account(rows: list[dict]) -> dict:
     return {"status": row.get("calls_account_status"), "caller_line": bool(row.get("calls_did"))}
 
 
+NOT_CHOSEN = "not chosen on the checklist"
+OUTREACH_CHANNELS = ("email", "whatsapp", "call")
+
+
+def channel_rows(db, customer: str) -> list[dict]:
+    """The project's active checklist's CHANNELS answer row ([] = no project / checklist / answer)."""
+    from intake_adapter import CHANNELS_CODE
+    projects = db.table("revenueos_projects").select("id").eq("brain_customer_key", customer).execute().data or []
+    if not projects:
+        return []
+    checklists = (db.table("revenueos_checklists").select("id").eq("project_id", projects[0]["id"])
+                    .eq("is_active", True).execute().data) or []
+    if not checklists:
+        return []
+    return (db.table("revenueos_checklist_items").select("answer").eq("checklist_id", checklists[0]["id"])
+              .eq("code", CHANNELS_CODE).execute().data) or []
+
+
+def chosen_channels(rows: list[dict]) -> list[str]:
+    from intake_adapter import channel_codes
+    return channel_codes(rows[0].get("answer") if rows else None)
+
+
+def off_channels(facts: dict) -> dict:
+    """{channel: why it sends 0}: not chosen on the checklist first, then a calling account not working."""
+    off = {c: NOT_CHOSEN for c in OUTREACH_CHANNELS if facts.get("channels") is not None and c not in facts["channels"]}
+    account = facts.get("calls_account")
+    if "call" not in off and account and account["status"] not in CALLS_WORKING:
+        off["call"] = f"calling account {account['status'] or 'not set up'}"
+    return off
+
+
 def account_rows(db, customer: str) -> list[dict]:
     """The calling account's status + whether it has its own caller line (never the line itself or any secret)."""
     projects = db.table("revenueos_projects").select("id").eq("brain_customer_key", customer).execute().data or []
@@ -115,6 +150,7 @@ def read_facts(customer: str, now: datetime | None = None, db=None) -> tuple[dic
         "calls": (lambda: db.table("brain_call_pace").select("attempts, avg_attempt_seconds, avg_gap_seconds")
                   .eq("customer", customer).execute().data, call_facts, "brain_call_pace (CRM migration 028)"),
         "calls_account": (lambda: account_rows(db, customer), calls_account, "revenueos_brain_accounts"),
+        "channels": (lambda: channel_rows(db, customer), chosen_channels, "the checklist's CHANNELS answer"),
     }
     for key, (fetch, shape, source) in reads.items():
         try:
@@ -122,7 +158,5 @@ def read_facts(customer: str, now: datetime | None = None, db=None) -> tuple[dic
         except Exception as error:                               # noqa: BLE001 -- unreadable = not planned blind
             facts[key] = None
             problems.append(f"{key}: cannot read {source} ({type(error).__name__})")
-    account = facts.get("calls_account")
-    if account and account["status"] not in CALLS_WORKING:
-        facts["calls_off"] = f"calling account {account['status'] or 'not set up'}"
+    facts["off"] = off_channels(facts)
     return facts, problems

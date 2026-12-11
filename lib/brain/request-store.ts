@@ -56,7 +56,8 @@ export async function createRequest(input: {
   const customer = await brainCustomerFor(input.projectId);
   if (!customer) return { ok: false, error: "This project has no Brain key yet." };
 
-  // The Brain's setup check needs this customer's own email and calling accounts.
+  // The Brain's setup check needs this customer's own email and calling accounts, for ticked channels only
+  // (loadSetupGaps skips a channel the customer did not tick).
   const gaps = await loadSetupGaps(input.projectId);
   if (gaps.email) return { ok: false, error: "Add this customer's sender details first (Tools > Email)." };
   if (gaps.calls) return { ok: false, error: "Choose this customer's calling account first (Tools > Calls)." };

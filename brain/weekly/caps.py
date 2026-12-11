@@ -60,13 +60,14 @@ def calls_per_day(attempt_seconds: int = CALL_ATTEMPT_SECONDS, gap_seconds: int 
 
 def per_day(facts: dict) -> dict:
     """facts: mailboxes, phones, calls {call_attempt_seconds?, call_gap_seconds?} (weekly/facts.py), versions?,
-    calls_max_per_day?, calls_off?"""
-    calls = facts.get("calls") or {}
-    return {"email": email_per_day(facts.get("mailboxes") or [], facts.get("email_window_hours", EMAIL_WINDOW_HOURS)),
+    calls_max_per_day?, off? {channel: why it sends 0} (not chosen on the checklist, calling account not working)"""
+    calls, off = facts.get("calls") or {}, facts.get("off") or {}
+    caps = {"email": email_per_day(facts.get("mailboxes") or [], facts.get("email_window_hours", EMAIL_WINDOW_HOURS)),
             "whatsapp": whatsapp_per_day(facts.get("phones") or [], facts.get("versions", VERSIONS)),
-            "call": 0 if facts.get("calls_off") else calls_per_day(
+            "call": calls_per_day(
                 calls.get("call_attempt_seconds", CALL_ATTEMPT_SECONDS), calls.get("call_gap_seconds", CALL_GAP_SECONDS),
                 max_per_day=facts.get("calls_max_per_day", CALLS_MAX_PER_DAY))}
+    return {channel: 0 if channel in off else cap for channel, cap in caps.items()}
 
 
 def weekly_capacity(facts: dict) -> dict:
