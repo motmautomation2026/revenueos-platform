@@ -334,11 +334,25 @@ def read_staging(client, project_id: str) -> dict | None:
             "people": row.get("staging_people")}
 
 
+def read_project_type(client, project_id: str) -> dict | None:
+    """
+    The project type ('client' | 'own_product') and its sign-up URL, or None before
+    supabase/migrations/0021_project_type.sql is applied (the Brain then plans a client project). Select only.
+    """
+    try:
+        rows = (client.table(PROJECTS).select("project_type, signup_url").eq("id", project_id).execute().data) or []
+    except Exception:
+        return None
+    if not rows or "project_type" not in rows[0]:
+        return None
+    return {"project_type": rows[0].get("project_type") or "client", "signup_url": (rows[0].get("signup_url") or "").strip()}
+
+
 def read_setup(client, project_id: str) -> dict:
     """Everything the tools need about ONE customer's accounts, as keyword arguments for environment_for."""
     return {"accounts": read_accounts(client, project_id), "sender": read_sender(client, project_id),
             "customer_email": read_customer_email(client, project_id), "staging": read_staging(client, project_id),
-            "caller_line": read_caller_line(client, project_id)}
+            "caller_line": read_caller_line(client, project_id), "project": read_project_type(client, project_id)}
 
 
 def read_accounts(client, project_id: str) -> dict | None:
@@ -456,7 +470,7 @@ def prepare_workspace(folder: str, brain_dir: str = BRAIN_DIR) -> str:
 def environment_for(selection: dict, dotenv_customer_key: str | None, accounts: dict | None = None,
                     sender: dict | None = None, customer_email: str | None = None,
                     staging: dict | None = None, test_mode: bool | None = None,
-                    caller_line: dict | None = None) -> dict:
+                    caller_line: dict | None = None, project: dict | None = None) -> dict:
     """
     The values the scripts read, for the chosen project. The customer's naming settings in .env
     are kept only when .env was written for this same customer; for any other customer they are
@@ -518,6 +532,11 @@ def environment_for(selection: dict, dotenv_customer_key: str | None, accounts: 
     if caller_line or (dotenv_customer_key or "").strip() != selection["customer_key"]:
         for column, setting in CALLER_LINE_SETTINGS.items():
             values[setting] = (caller_line or {}).get(column, "")
+
+    # The project type (R2 campaign plans): intake_adapter writes it into intake_source.json. Always set, so a
+    # customer never inherits another's; none = a client project.
+    values.update({"PROJECT_TYPE": (project or {}).get("project_type") or "client",
+                   "SIGNUP_URL": (project or {}).get("signup_url") or ""})
 
     # Mailbox details are per customer too: always set, so none is ever inherited.
     values.update({setting: "" for setting in SENDER_SETTINGS})
@@ -1221,8 +1240,18 @@ def selftest() -> None:
                "CUSTOMER_DISPLAY_NAME": "New Co", "CUSTOMER_LONG_NAMES": "", "CUSTOMER_WEBSITE": ""})
     same = environment_for(selection_of(old), "old-co")
     expect("the .env customer keeps its own naming settings",
-           {name: value for name, value in same.items() if name not in SENDER_SETTINGS}
+           {name: value for name, value in same.items() if name not in (*SENDER_SETTINGS, "PROJECT_TYPE", "SIGNUP_URL")}
            == {"REVENUEOS_PROJECT_ID": old["id"], "CUSTOMER_KEY": "old-co"})
+    own = environment_for(selection, "old-co", project={"project_type": "own_product", "signup_url": "https://x.co/s"})
+    expect("project type: always set (none = a client project, never inherited); own product + sign-up URL handed on "
+           "for intake_source.json",
+           (same["PROJECT_TYPE"], same["SIGNUP_URL"]) == ("client", "")
+           and (own["PROJECT_TYPE"], own["SIGNUP_URL"]) == ("own_product", "https://x.co/s"))
+    expect("project type read from revenueos_projects; before migration 0021 (no column) = None",
+           read_project_type(FakeClient({PROJECTS: [{"id": new["id"], "project_type": "own_product",
+                                                     "signup_url": " https://x.co/s "}]}), new["id"])
+           == {"project_type": "own_product", "signup_url": "https://x.co/s"}
+           and read_project_type(FakeClient({PROJECTS: [{"id": new["id"]}]}), new["id"]) is None)
 
     # ---- each customer's own tool accounts ----
     row = {"project_id": new["id"], "email_client_reference": " client-new ", "email_user_email": "ops@new.co",
@@ -1304,7 +1333,7 @@ def selftest() -> None:
     setup = read_setup(sender_client, new["id"])
     expect("one read gives a customer's whole setup",
            setup == {"accounts": None, "sender": sender, "customer_email": "owner@new.co", "staging": None,
-                     "caller_line": None})
+                     "caller_line": None, "project": None})
 
     # ---- a customer's own caller line ----
     line_row = {"project_id": new["id"], "calls_vobiz_auth_id": "MA_123", "calls_vobiz_auth_token": " tok-secret ", "calls_did": "+918065382389"}

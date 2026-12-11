@@ -11,6 +11,10 @@ RevenueOS is a web app for MOTM Technologies. A signed-in user creates a project
    - **Strategy** — positioning, market map, priorities, personas, demand triggers.
    - **Execution** — channels, process, qualification, roadmap, accountability.
 4. **Review** the plan as a document, and download it as HTML or PDF.
+5. **Execute.** The Brain (`brain/`) plans each month as campaigns (who, how many people, which ticked channel per
+   week, messages A/B, goal), checks them against the real sending limits, and asks the owner to approve them on the
+   Execution page (realism: fits / stretch / won't fit, with options). A project is a **client project** (default) or
+   an **own product** (goal = sign-ups, every message links to the project's sign-up link), set on the project form.
 
 ## Tech stack
 

@@ -56,22 +56,46 @@ export const COMPANY_FIELDS = Object.keys(companySchema.shape) as (keyof Company
 // anything under 8 (its launch returns 422), so enforce the stricter 8 for both.
 const clientPassword = z.string().min(8, "Use at least 8 characters").max(72, "Use at most 72 characters");
 
-export const newProjectSchema = z.object({
-  clientName: z.string().trim().min(1, "Enter the client name").max(200),
-  clientEmail: z.email("Enter the client's email").trim().toLowerCase().max(320),
-  clientPassword,
-  description: z.string().trim().max(2000, "Keep it under 2,000 characters").optional(),
-});
+/** Project type (0021_project_type.sql): an own product needs its sign-up link (every campaign message points to it). */
+const projectTypeFields = {
+  projectType: z.enum(["client", "own_product"]),
+  signupUrl: z.string().trim().max(2000, "Keep it under 2,000 characters").optional(),
+};
+const isWebLink = (value: string | undefined) => {
+  try {
+    return ["http:", "https:"].includes(new URL(value ?? "").protocol);
+  } catch {
+    return false;
+  }
+};
+const needsSignupUrl = (v: { projectType: string; signupUrl?: string }, ctx: z.RefinementCtx) => {
+  if (v.projectType === "own_product" && !isWebLink(v.signupUrl)) {
+    ctx.addIssue({ code: "custom", path: ["signupUrl"], message: "Enter the sign-up link (https://…)" });
+  }
+};
+
+export const newProjectSchema = z
+  .object({
+    clientName: z.string().trim().min(1, "Enter the client name").max(200),
+    clientEmail: z.email("Enter the client's email").trim().toLowerCase().max(320),
+    clientPassword,
+    description: z.string().trim().max(2000, "Keep it under 2,000 characters").optional(),
+    ...projectTypeFields,
+  })
+  .superRefine(needsSignupUrl);
 export type NewProjectInput = z.infer<typeof newProjectSchema>;
 
 /**
  * Editing an existing project. Same fields as creation; the password is required too (it is
  * write-only and never shown back, so it must be re-entered on every save).
  */
-export const editProjectSchema = z.object({
-  clientName: z.string().trim().min(1, "Enter the client name").max(200),
-  clientEmail: z.email("Enter the client's email").trim().toLowerCase().max(320),
-  clientPassword,
-  description: z.string().trim().max(2000, "Keep it under 2,000 characters").optional(),
-});
+export const editProjectSchema = z
+  .object({
+    clientName: z.string().trim().min(1, "Enter the client name").max(200),
+    clientEmail: z.email("Enter the client's email").trim().toLowerCase().max(320),
+    clientPassword,
+    description: z.string().trim().max(2000, "Keep it under 2,000 characters").optional(),
+    ...projectTypeFields,
+  })
+  .superRefine(needsSignupUrl);
 export type EditProjectInput = z.infer<typeof editProjectSchema>;

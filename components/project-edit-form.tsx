@@ -9,6 +9,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { FormField } from "@/components/form-field";
+import { ProjectTypeFields } from "@/components/project-type-fields";
 import { updateProject } from "@/app/(app)/projects/actions";
 import { editProjectSchema, type EditProjectInput } from "@/lib/validation";
 
@@ -17,13 +18,14 @@ export function ProjectEditForm({
   defaults,
 }: {
   projectId: string;
-  defaults: { clientName: string; clientEmail: string; clientPassword: string; description: string };
+  defaults: EditProjectInput;
 }) {
   const router = useRouter();
   const {
     register,
     handleSubmit,
     setError,
+    watch,
     formState: { errors, isSubmitting },
   } = useForm<EditProjectInput>({
     resolver: zodResolver(editProjectSchema),
@@ -64,6 +66,8 @@ export function ProjectEditForm({
       >
         <Input id="clientPassword" type="text" autoComplete="off" {...register("clientPassword")} />
       </FormField>
+
+      <ProjectTypeFields register={register} errors={errors} projectType={watch("projectType")} />
 
       <FormField id="description" label="Short description (optional)" error={errors.description?.message}>
         <Textarea id="description" rows={3} {...register("description")} />

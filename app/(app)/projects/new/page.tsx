@@ -9,6 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { FormField } from "@/components/form-field";
+import { ProjectTypeFields } from "@/components/project-type-fields";
 import { newProjectSchema, type NewProjectInput } from "@/lib/validation";
 import { createProject } from "../actions";
 
@@ -17,8 +18,9 @@ export default function NewProjectPage() {
     register,
     handleSubmit,
     setError,
+    watch,
     formState: { errors, isSubmitting },
-  } = useForm<NewProjectInput>({ resolver: zodResolver(newProjectSchema) });
+  } = useForm<NewProjectInput>({ resolver: zodResolver(newProjectSchema), defaultValues: { projectType: "client" } });
 
   const onSubmit = handleSubmit(async (values) => {
     const result = await createProject(values);
@@ -62,6 +64,8 @@ export default function NewProjectPage() {
             >
               <Input id="clientPassword" type="password" autoComplete="new-password" {...register("clientPassword")} />
             </FormField>
+
+            <ProjectTypeFields register={register} errors={errors} projectType={watch("projectType")} />
 
             <FormField
               id="description"

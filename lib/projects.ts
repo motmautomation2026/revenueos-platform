@@ -29,8 +29,17 @@ export type Project = {
   staging_people?: number | null;
   staging_phones?: string | null;
   staging_emails?: string | null;
+  /** client (default) | own_product, and an own product's sign-up link. Absent until 0021_project_type.sql. */
+  project_type?: ProjectType | null;
+  signup_url?: string | null;
   /** Set while the project is archived. Absent until supabase/migrations/0006_project_archive.sql is applied. */
   archived_at?: string | null;
+};
+
+export type ProjectType = "client" | "own_product";
+export const PROJECT_TYPE_LABELS: Record<ProjectType, string> = {
+  client: "Client project (a MOTM client)",
+  own_product: "Own product (sign-ups for our product)",
 };
 
 export const isArchived = (project: Pick<Project, "archived_at">) => !!project.archived_at;

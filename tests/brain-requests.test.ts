@@ -307,7 +307,7 @@ test("compulsory steps follow the ticked channels; the Brain's worker has the sa
   assert.ok(brain.includes(`LEGACY_CHANNELS = (${LEGACY_CHANNELS.map((c) => `"${c}"`).join(", ")})`));
   // master_agent publishes the ticked channels with the plan.
   const agent = readFileSync("brain/master_agent.py", "utf8");
-  assert.match(agent, /"channels": chosen_channels\(state\["engagement_settings"\]\)/);
+  assert.match(agent, /"channels": state\["facts"\]\["channels"\]/);
   assert.match(agent, /"channels_source": channels_source/);
   assert.match(agent, /channels_source = "checklist" if .* else "default"/);
   assert.match(brain, /plan\.get\("channels_source"\) == "checklist"/, "the Brain's check reads the same flag");
@@ -357,4 +357,71 @@ test("weekly mode: the month numbers must be whole numbers from 0", () => {
   assert.match(monthNumbersProblem(NaN, 10) ?? "", /target/);
   assert.match(monthNumbersProblem(3, -1) ?? "", /lead budget/);
   assert.match(monthNumbersProblem(3, 2_000_000) ?? "", /lead budget/);
+});
+
+// ----- R2: campaign plans (brain/campaigns.publish) -----
+
+const CAMPAIGN_PLAN = {
+  format: "campaigns",
+  month: "2027-01",
+  project_type: "own_product",
+  signup_url: "https://quickicp.example/signup",
+  goal: { unit: "signups", target: 10, counted_as: "interested replies" },
+  week_starts: ["2027-01-04", "2027-01-11", "2027-01-18", "2027-01-25"],
+  campaigns: [
+    {
+      id: "C1",
+      name: "IT services Pune",
+      segment: { industries: ["IT services"], size: "50-500", cities: ["Pune"], titles: ["Founder"], people_per_company: 2 },
+      leads: { accounts: 200, contacts: 400, weekly_contacts: [100, 100, 100, 100] },
+      channels: [{ channel: "email", weekly_sends: [50, 100, 130, 40], max_per_day: 30 }],
+      messages: { A: { angle: "time saved", cta: "signup_link" }, B: { angle: "cost per lead", cta: "signup_link" } },
+      goal: 10,
+      change_rule: "300 sends with 0 interested -> new angle for B",
+    },
+  ],
+  realism: { verdict: "wont_fit", why: "Target 10 signups; 1.7 at full capacity.", options: ["connect 5 more mailboxes", "set the target to 1 (at most 1 at full capacity)"] },
+  human_steps: [{ who: "You", step: "Approve messages A and B", when: "week 1" }],
+  tasks: [
+    { task_id: "C1-ACC", agent: "QuickICP", output_type: "accounts", week: 1, depends_on: [], target: "200 accounts", task: "x" },
+    { task_id: "C1-CON", agent: "QuickICP", output_type: "contacts", week: 1, depends_on: ["C1-ACC"], target: "400 contacts", task: "x" },
+    { task_id: "C1-EMAIL", agent: "Email Agent", output_type: "emails", week: 1, depends_on: ["C1-CON"], target: "320 emails", task: "x" },
+  ],
+  objectives: ["Reach 10 signups this month (counted as interested replies)"],
+  channels: ["email"],
+  channels_source: "checklist",
+  suggested_target: 10,
+  lead_budget: 400,
+  reasoning: "IT services first.",
+};
+
+test("a campaign plan is read: campaigns (who, leads, channel per week, messages A/B, goal, change rule), realism, human steps", () => {
+  const plan = readMonthPlan(CAMPAIGN_PLAN, null)!;
+  const view = plan.campaignPlan!;
+  assert.equal(view.projectType, "own_product");
+  assert.deepEqual(view.goal, { unit: "signups", target: 10, countedAs: "interested replies" });
+  assert.equal(view.campaigns[0].who, "IT services · size 50-500 · Pune · Founder · 2 per company");
+  assert.deepEqual(view.campaigns[0].channels, [{ channel: "email", weeklySends: [50, 100, 130, 40], maxPerDay: 30 }]);
+  assert.deepEqual(view.campaigns[0].messages.map((m) => m.cta), ["signup_link", "signup_link"]);
+  assert.equal(view.realism.verdict, "wont_fit");
+  assert.equal(view.realism.options.length, 2);
+  assert.equal(view.humanSteps[0].who, "You");
+  assert.equal(view.weekStarts.length, 4);
+  assert.equal(plan.tasks.length, 3, "the code-built tasks still come with the plan");
+  assert.equal(plan.suggestedTarget, 10);
+});
+
+test("approval reads the campaign shape: its code-built tasks pass the compulsory check for the ticked channels", () => {
+  const view = buildRequestView(row({ status: "awaiting_approval", plan: CAMPAIGN_PLAN }), NOW, true);
+  assert.deepEqual(view.compulsory, []);
+  assert.equal(view.needsRetry, false);
+  assert.equal(view.plan?.campaignPlan?.campaigns.length, 1);
+});
+
+test("an older task-list plan has no campaign plan; an unknown verdict is null, never guessed", () => {
+  assert.equal(readMonthPlan({ tasks: [{ task_id: "T1" }], objectives: [] }, null)!.campaignPlan, null);
+  const odd = readMonthPlan({ ...CAMPAIGN_PLAN, realism: { verdict: "maybe" }, campaigns: [null] }, null)!.campaignPlan!;
+  assert.equal(odd.realism.verdict, null);
+  assert.equal(odd.campaigns[0].id, "C1");
+  assert.deepEqual(odd.campaigns[0].weeklyContacts, []);
 });

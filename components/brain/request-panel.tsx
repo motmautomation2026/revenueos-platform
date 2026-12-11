@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { RunModeFields } from "@/components/brain/run-mode-fields";
+import { CampaignPlan } from "@/components/brain/campaign-plan";
 import { stagingSchema, type StagingSettings } from "@/lib/brain/staging";
 import {
   MAX_ANSWER_TEXT,
@@ -375,8 +376,10 @@ function Approval({
         <div>
           <p className="text-xs font-semibold tracking-wide uppercase opacity-85">Your next step</p>
           <p className="font-semibold">
-            Approve the month plan{plan.month ? ` for ${plan.month}` : ""}: {plan.tasks.length} task
-            {plan.tasks.length === 1 ? "" : "s"}
+            Approve the month plan{plan.month ? ` for ${plan.month}` : ""}:{" "}
+            {plan.campaignPlan
+              ? `${plan.campaignPlan.campaigns.length} campaign${plan.campaignPlan.campaigns.length === 1 ? "" : "s"}`
+              : `${plan.tasks.length} task${plan.tasks.length === 1 ? "" : "s"}`}
           </p>
         </div>
       </div>
@@ -449,6 +452,9 @@ function Approval({
 
       {plan.objectives.length > 0 && <PlanList title="Objectives" items={plan.objectives} />}
 
+      {plan.campaignPlan ? (
+        <CampaignPlan plan={plan.campaignPlan} />
+      ) : (
       <div className="grid gap-3">
         <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Tasks</h4>
         {weeks.map((week) => (
@@ -474,6 +480,7 @@ function Approval({
           </div>
         ))}
       </div>
+      )}
 
       {plan.revenue.length > 0 && (
         <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -496,14 +503,16 @@ function Approval({
           <div>
             <h4 className="text-sm font-medium">This month&apos;s numbers</h4>
             <p className="text-xs text-muted-foreground">
-              The lead budget starts at the plan&apos;s contacts target; the target is what that budget yields at your
-              real results. Raise or lower them here; the Brain plans each week inside the budget.
+              {plan.campaignPlan
+                ? "The target is the plan's goal; the lead budget is its campaigns' people."
+                : "The lead budget starts at the plan's contacts target; the target is what that budget yields at your real results."}{" "}
+              Raise or lower them here; the Brain plans each week inside the budget.
             </p>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="grid gap-1">
               <label htmlFor="plan-target" className="text-sm">
-                Target: interested leads this month
+                Target: {plan.campaignPlan?.goal.unit || "interested leads"} this month
               </label>
               <Input
                 id="plan-target"

@@ -46,6 +46,19 @@ repo, no patch sync): edit it directly.
   `needsRetry` only: "The plan needs another try — Retry". Retry sends a change request whose note the server builds
   from the plan's own problems (`retryNote`); it is never shown.
 
+## Campaign month plans (R2, 2026-12-11)
+
+- **One path**: every new month plan is a campaign plan (`plan.format = "campaigns"`, `brain/campaigns.py`); no switch.
+  Old task-list plans still display (`readMonthPlan` → `campaignPlan: null`), but runs from them are closed before deploy.
+- **Project type** (migration `0021_project_type.sql`, run by hand): `revenueos_projects.project_type` `client` (default)
+  | `own_product` + `signup_url` (required for an own product, http/https; cleared for a client). Set on the new-project
+  form and Edit page (`ProjectTypeFields`). The Brain's worker reads it (`run_for.read_project_type`, env
+  `PROJECT_TYPE` / `SIGNUP_URL`) and `intake_adapter` writes both into `intake_source.json`.
+- **Approval screen**: `readCampaignPlan` → `CampaignPlan` cards (who, leads, channel per week, messages A/B → CTA, goal,
+  change rule), the realism verdict + options, and the human steps. The plan still carries the code-built `tasks`, so
+  `compulsoryProblems` works unchanged. The target field is labelled with the plan's goal unit (sign-ups for an own
+  product); the lead budget = the campaigns' people.
+
 ## Checklist secrets
 
 - `SENDER-SMTP-PASSWORD` is stored as plain text in `revenueos_checklist_items.answer` (the Brain and the SMTP test

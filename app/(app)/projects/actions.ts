@@ -29,12 +29,17 @@ async function nameTaken(supabase: DbClient, ownerId: string, name: string, excl
   return (data ?? []).some((p) => p.id !== excludeId && (p.customer_name ?? "").trim().toLowerCase() === target);
 }
 
+/** The project type columns; a client project keeps no sign-up link. */
+function typeColumns(projectType: "client" | "own_product", signupUrl: string | undefined) {
+  return { project_type: projectType, signup_url: projectType === "own_product" ? signupUrl || null : null };
+}
+
 export async function createProject(input: unknown): Promise<{ error: string }> {
   const { supabase, user } = await requireUser();
 
   const parsed = newProjectSchema.safeParse(input);
   if (!parsed.success) return { error: "Please check the form and try again." };
-  const { clientName, clientEmail, clientPassword, description } = parsed.data;
+  const { clientName, clientEmail, clientPassword, description, projectType, signupUrl } = parsed.data;
 
   // No two of this owner's active projects may share a name (case-insensitive). An archived project
   // does not block reusing its name; a different owner's project never clashes with this one.
@@ -50,9 +55,13 @@ export async function createProject(input: unknown): Promise<{ error: string }> 
       customer_email: clientEmail,
       engagement_type: ENGAGEMENT_TYPE,
       description: description || null,
+      ...typeColumns(projectType, signupUrl),
     })
     .select("id")
     .single();
+  if (error && /project_type|signup_url/.test(error.message)) {
+    return { error: "The database update that adds the project type has not been applied (0021_project_type.sql)." };
+  }
   if (error?.message?.includes("customer_email")) {
     return { error: "The database update that adds the customer email has not been applied (0005_project_customer_email.sql)." };
   }
@@ -97,7 +106,7 @@ export async function updateProject(
 
   const parsed = editProjectSchema.safeParse(input);
   if (!parsed.success) return { error: "Please check the form and try again." };
-  const { clientName, clientEmail, clientPassword, description } = parsed.data;
+  const { clientName, clientEmail, clientPassword, description, projectType, signupUrl } = parsed.data;
 
   // Renaming must not collide with another of this owner's active projects (case-insensitive).
   if (await nameTaken(supabase, user.id, clientName, project.id)) {
@@ -106,11 +115,18 @@ export async function updateProject(
 
   const { error } = await supabase
     .from(TABLES.projects)
-    .update({ customer_name: clientName, customer_email: clientEmail, description: description || null })
+    .update({
+      customer_name: clientName,
+      customer_email: clientEmail,
+      description: description || null,
+      ...typeColumns(projectType, signupUrl),
+    })
     .eq("id", project.id);
   if (error) {
     return {
-      error: error.message.includes("customer_email")
+      error: /project_type|signup_url/.test(error.message)
+        ? "The database update that adds the project type has not been applied (0021_project_type.sql)."
+        : error.message.includes("customer_email")
         ? "The database update that adds the customer email has not been applied (0005_project_customer_email.sql)."
         : "Could not save the changes. Please try again.",
     };
