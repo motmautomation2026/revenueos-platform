@@ -46,7 +46,7 @@ WRITES
                                economics, targets + roadmap, channels, qualification, responsibilities,
                                constraints, personas / buying / triggers / objections, the four fields,
                                the filled checklist, data gaps)
-    data/intake_source.json    {project_id, plan_id, plan_version, plan_finished_at, checklist_id, read_at,
+    data/intake_source.json    {project_id, plan_id, plan_version, plan_finished_at, checklist_id, read_at, project_type, signup_url,
                                 customer_key, fields_from_plan, fields_from_checklist, fields_missing,
                                 document_sha256, revenue_numbers_from_plan}: exactly which plan we used
     data/intake_numbers.json   revenue inputs taken by CODE from the plan JSON, each with its source:
@@ -445,6 +445,9 @@ def run_intake(reader: ReadOnly, project: str, customer_key: str, data_dir: str 
         "document_sha256": hashlib.sha256(document.encode("utf-8")).hexdigest(),
         "revenue_numbers_from_plan": sorted(numbers["sources"]),
         "channels": channel_codes(next((i.get("answer") for i in data["items"] if i.get("code") == CHANNELS_CODE), None)),
+        # From the worker (run_for.py, revenueos_projects.project_type / signup_url); none = a client project.
+        "project_type": "own_product" if os.getenv("PROJECT_TYPE") == "own_product" else "client",
+        "signup_url": (os.getenv("SIGNUP_URL") or "").strip(),
     }
     archived = archive_old(data_dir)
     os.makedirs(data_dir, exist_ok=True)
@@ -907,109 +910,9 @@ def selftest() -> bool:
                raises(lambda: master_agent.check_document(os.path.join(folder, "missing.txt"))))
         from types import SimpleNamespace
         from state_store import target_number
-
-        def planned(task_id, agent, output, target):
-            return SimpleNamespace(task_id=task_id, agent=agent, output_type=output, target=target)
-        tasks = [planned("T3", "QuickICP", "accounts", "150-200 large enterprises"),
-                 planned("T4", "QuickICP", "contacts", "Complete contact list for all target accounts"),
-                 planned("T5", "Email Agent", "emails", "Email campaigns launched to all validated contacts"),
-                 planned("T6", "Quickhowl", "calls", "Calls to 250-350 contacts"),
-                 planned("T7", "Quickhowl", "calls", "no numeric target"),
-                 planned("T1", "CAM", "coordination", "no numeric target"),
-                 planned("T8", "Human Tele Calling", "qualified_leads", "contributes to enquiries over the month")]
-        errors = master_agent.target_number_errors(tasks)
-        flagged = [error.split(" ")[0] for error in errors]
-        expect("plan rule: QuickICP accounts/contacts, emails, calls without a number -> T4, T5, T7 flagged; "
-               "with a number (T3, T6) and non-tool tasks (CAM, tele-calling) are fine",
-               flagged == ["T4", "T5", "T7"]
-               and "T4 (QuickICP / contacts) target 'Complete contact list for all target accounts' has no number"
-               in errors[0])
-        expect("plan rule reads numbers like the runners: flagged <-> target_number() is None",
-               all((t.task_id in flagged) == (target_number(t.target) is None)
-                   for t in tasks if (t.agent, t.output_type) in master_agent.COUNTED_TOOL_TASKS))
-
-        def share(task_id, agent, output, target, deps):
-            return SimpleNamespace(task_id=task_id, agent=agent, output_type=output, target=target, depends_on=deps)
-        shares = [planned("T3", "QuickICP", "accounts", "150-200 accounts"),
-                  share("T4", "QuickICP", "contacts", "250-350 contacts", ["T3"]),
-                  share("T5", "Email Agent", "emails", "Emails to 100% of validated contacts", ["T4"]),
-                  share("T6", "Quickhowl", "calls", "Calls to 100% of T4 contacts", ["T4", "T5"]),
-                  share("T7", "Quickhowl", "calls", "Calls to 100% of contacts", ["T4", "T5"]),
-                  share("T8", "Email Agent", "emails", "150% of T4 contacts", ["T4"]),
-                  share("T9", "Email Agent", "emails", "100% of T3 accounts", ["T4"])]
-        share_errors = " | ".join(master_agent.target_number_errors(shares))
-        expect("plan rule for % targets: one counted dependency (T5) or a NAMED dependency (T6) is fine; two "
-               "counted dependencies and none named (T7), 150% (T8), a named task it does not depend on (T9) -> errors",
-               "T5 " not in share_errors and "T6 " not in share_errors and "T7 (Quickhowl / calls)" in share_errors
-               and "T8 (Email Agent / emails) target '150% of T4 contacts' is a share outside 1-100%" in share_errors
-               and "T9 (Email Agent / emails)" in share_errors)
         expect("a % is a share, not a count: '100% of contacts' -> no count; '100% of 250 contacts' -> 250",
                target_number("100% of contacts") is None and target_number("100% of 250 contacts") == 250
                and target_number("150-200 accounts") == 200)
-
-        # Plan rule: CAM data approval, Email Agent emails and Quickhowl calls list the contacts task DIRECTLY
-        def task(task_id, agent, output, types, deps, week=1, target="no numeric target"):
-            return SimpleNamespace(task_id=task_id, agent=agent, output_type=output, task_types=types,
-                                   depends_on=deps, week=week, target=target)
-
-        def plan_of(approval, calls, emails, contacts=("T4",)):
-            """The r6 / r7 shape: T4 contacts, T5 data approval, T6 calls, T7 emails, with the given depends_on."""
-            return [task("T1", "CAM", "coordination", ["requirements", "coordination"], []),
-                    task("T2", "Content & Training", "client_training", ["client_training", "content"], ["T1"]),
-                    task("T3", "QuickICP", "accounts", ["data_build"], ["T1"], target="150-200 accounts"),
-                    *[task(c, "QuickICP", "contacts", ["data_build"], ["T3"], target="250-350 contacts") for c in contacts],
-                    task("T5", "CAM", "coordination", ["data_approval", "coordination"], approval),
-                    task("T6", "Quickhowl", "calls", ["outreach"], calls, week=2, target="Calls to 250-350 contacts"),
-                    task("T7", "Email Agent", "emails", ["outreach"], emails, week=2, target="Emails to 250-350 contacts")]
-
-        def flagged(tasks):
-            return [e.split(" ")[0] for e in master_agent.contacts_dependency_errors(tasks)]
-        r6 = plan_of(["T2"], ["T4", "T5"], ["T6"])                     # anvixa r6: T5 on T2 only, T7 on T6 only
-        r6_errors = master_agent.contacts_dependency_errors(r6)
-        expect("plan rule (direct contacts dependency), r6 shape: T5 data approval (on T2 only) and T7 emails (on T6 "
-               "only) flagged; T6 calls (lists T4) fine; each error names T4 and says to add it",
-               flagged(r6) == ["T5", "T7"]
-               and r6_errors[0] == "T5 (CAM / data_approval) must list the QuickICP contacts task T4 directly in "
-                                   "depends_on (it approves those contacts); it now depends on T2 only. Add T4 to its "
-                                   "depends_on."
-               and r6_errors[1].startswith("T7 (Email Agent / emails) must list the QuickICP contacts task T4 directly"))
-        r7 = plan_of(["T4"], ["T5", "T2"], ["T6"])                     # anvixa r7: calls after approval, emails after calls
-        expect("plan rule, r7 shape: data approval lists the contacts task (fine); calls on the approval only and "
-               "emails on the calls only -> both flagged (strict: reaching it through another task is not enough)",
-               flagged(r7) == ["T6", "T7"])
-        good = plan_of(["T4"], ["T4", "T5"], ["T4", "T6"])
-        expect("plan rule: a correct plan (approval, calls and emails each list T4) -> no error",
-               master_agent.contacts_dependency_errors(good) == [])
-        two = plan_of(["T9"], ["T4", "T5"], ["T9", "T6"], contacts=("T4", "T9"))
-        two_bad = plan_of(["T2"], ["T4"], ["T6"], contacts=("T4", "T9"))
-        expect("plan rule with two contacts tasks: either one is enough; the error names both",
-               flagged(two) == [] and "the QuickICP contacts task one of T4, T9 directly" in
-               master_agent.contacts_dependency_errors(two_bad)[0])
-        none = [t for t in plan_of(["T2"], ["T5"], ["T6"]) if t.task_id != "T4"]
-        expect("plan rule with NO contacts task: data approval -> 'needs a QuickICP contacts task to approve'; calls / "
-               "emails only get the existing 'no earlier QuickICP task outputs contacts' error (not twice)",
-               master_agent.contacts_dependency_errors(none)
-               == ["T5 (CAM / data_approval) needs a QuickICP contacts task to approve: add one and list it in depends_on."])
-
-        # The same rule inside validate_plan, and its text in the RETRY prompt (fake LLM: no network, no model)
-        state = {"month_plan": SimpleNamespace(tasks=r6), "engagement_settings": {},
-                 "understanding": SimpleNamespace(motm_channels=[], model_dump_json=lambda indent=2: "{}"),
-                 "revenue_analysis": SimpleNamespace(model_dump_json=lambda indent=2: "{}"),
-                 "motm_context": "selftest", "plan_feedback": ""}
-        with contextlib.redirect_stdout(io.StringIO()):
-            checked = master_agent.validate_plan(state)
-        prompts, real_ask = [], master_agent.ask_llm
-        master_agent.ask_llm = lambda schema, prompt, name, timeout=None: prompts.append(prompt) or SimpleNamespace(tasks=[])
-        try:
-            master_agent.plan_month({**state, "plan_errors": checked["plan_errors"]})
-        finally:
-            master_agent.ask_llm = real_ask
-        retry = prompts[0].split("Your last plan failed these checks. Fix all of them:\n", 1)[-1] if prompts else ""
-        expect("validate_plan reports both r6 errors; the retry prompt (fake LLM) sends exactly that text, and the "
-               "planning rules tell the brain the rule up front",
-               r6_errors[0] in checked["plan_errors"] and r6_errors[1] in checked["plan_errors"]
-               and r6_errors[0] in retry and r6_errors[1] in retry
-               and "Quickhowl calls tasks list the QuickICP contacts task directly in depends_on" in prompts[0])
 
         # The customer's channel choice (checklist CHANNELS): parsed by code, then the month plan follows it
         expect("CHANNELS answer -> brain channels; no outreach ticked (empty, unknown, landing page only) = all three",
@@ -1018,40 +921,23 @@ def selftest() -> bool:
                and channel_codes("email and AI calls") == ["email", "call"]
                and channel_codes("Email, Landing page + pSEO (in development)") == ["email", "landing_pseo"]
                and channel_codes("Landing page + pSEO (in development)") == ["email", "whatsapp", "call", "landing_pseo"])
-        everything = master_agent.engagement_settings(None)
-        email_only = master_agent.engagement_settings(["email", "landing_pseo"])
-        expect("no choice -> every tool agent enabled, no 'channels_not_chosen'; email only -> WhatsApp Agent and "
-               "Quickhowl disabled, Human Tele Calling kept",
-               {"Email Agent", "WhatsApp Agent", "Quickhowl", "Human Tele Calling"} <= set(master_agent.enabled_agents(everything))
-               and "channels_not_chosen" not in everything
-               and {"Email Agent", "Human Tele Calling"} <= set(master_agent.enabled_agents(email_only))
-               and not {"WhatsApp Agent", "Quickhowl"} & set(master_agent.enabled_agents(email_only)))
-        content = [SimpleNamespace(task_id="T2", agent="Content & Training", task="Write the email sequence and the "
-                                   "WhatsApp templates", target="no numeric target"),
-                   SimpleNamespace(task_id="T9", agent="Content & Training", task="Train and assess the callers",
-                                   target="no numeric target")]
-        content_errors = master_agent.content_channel_errors(content, email_only)
-        expect("email only: a Content & Training task with WhatsApp templates is rejected (no WA scripts); caller "
-               "training stays; with every channel chosen nothing is rejected",
-               len(content_errors) == 1 and content_errors[0].startswith("T2 (Content & Training)")
-               and "WhatsApp" in content_errors[0] and master_agent.content_channel_errors(content, everything) == [])
-        wa_plan = [*r6, SimpleNamespace(task_id="T8", agent="WhatsApp Agent", output_type="messages", task_types=["outreach"],
-                                        depends_on=["T4"], week=2, target="Messages to 250 contacts", task="WhatsApp")]
-        unticked = {**state, "month_plan": SimpleNamespace(tasks=wa_plan), "engagement_settings": email_only,
-                    "understanding": SimpleNamespace(motm_channels=["email", "whatsapp", "calls"],
-                                                     model_dump_json=lambda indent=2: "{}")}
-        with contextlib.redirect_stdout(io.StringIO()):
-            found = master_agent.validate_plan(unticked)["plan_errors"]
-        expect("email only: a WhatsApp Agent / Quickhowl task is 'not enabled'; the lead engine's WhatsApp is not "
-               "required (calls still are: Human Tele Calling counts)",
-               "T8 uses WhatsApp Agent, which is not enabled for this customer." in found
-               and "T6 uses Quickhowl, which is not enabled for this customer." in found
-               and not any("includes 'whatsapp'" in e for e in found))
         with open(os.path.join(folder, "intake_source.json"), "w", encoding="utf-8") as file:
-            json.dump({"channels": ["whatsapp"]}, file)
-        expect("master_agent reads the choice from intake_source.json next to the intake document; none elsewhere",
+            json.dump({"channels": ["whatsapp"], "project_type": "own_product", "signup_url": "https://x.example/s"}, file)
+        expect("master_agent reads the choice and the project type from intake_source.json next to the intake "
+               "document; none elsewhere (= every channel, a client project)",
                master_agent.intake_channels(os.path.join(folder, "intake_document.txt")) == ["whatsapp"]
-               and master_agent.intake_channels("data/extracted.txt") is None)
+               and master_agent.intake_channels("data/extracted.txt") is None
+               and master_agent.intake_project(os.path.join(folder, "intake_document.txt"))
+               == {"project_type": "own_product", "signup_url": "https://x.example/s"}
+               and master_agent.intake_project("data/extracted.txt") == {"project_type": "client", "signup_url": ""})
+        import campaigns
+        from datetime import date
+        state = {"facts": campaigns.build_facts({"channels": ["email"], "today": date(2027, 1, 4),
+                                                 "sending": {"mailboxes": [{"age_days": 99, "hold": False}]}}),
+                 "understanding": SimpleNamespace(customer_name="Selftest", motm_channels=[],
+                                                  model_dump_json=lambda indent=2: "{}"),
+                 "revenue_analysis": SimpleNamespace(model_dump_json=lambda indent=2: "{}"),
+                 "motm_context": "selftest", "plan_feedback": ""}
 
         # Approved memory (brain_memory): none -> both prompts exactly as before; approved -> the section in both
         class Sent(Exception):

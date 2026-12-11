@@ -6,6 +6,7 @@ weekly/targets.py  -  the month's two numbers: the lead budget and the target (i
                                     budget yields at the real rates, within capacity (rates.suggest). {} when
                                     WEEKLY_MODE is off, the plan has no contacts number, or a sending source cannot be
                                     read (never suggested blind; the plan is never held up by it)
+    campaign_targets(plan)          master_agent (R2): a campaign plan's goal = the target, its contacts = the lead budget
     approved(run_key)               the brain_targets row the platform saved on "yes" (sql/005), or None
     plan_with_targets(plan, run_key) orch/load.py: the plan saved in the run, with 'targets' copied in (the approved
                                     numbers, else the suggestion); a plan without a suggestion is returned unchanged.
@@ -88,6 +89,19 @@ def month_plan_targets(customer: str, plan: dict, read_facts=None, read_rates=No
         return {}
     return {"suggested_target": found["suggested_target"], "lead_budget": found["lead_budget"],
             "objectives": objectives_with(plan.get("objectives"), found["suggested_target"], found["lead_budget"]),
+            **({"staging": staging_label(staging())} if staging() else {})}
+
+
+def campaign_targets(plan: dict) -> dict:
+    """
+    A campaign plan's numbers (master_agent): target = its goal, lead budget = its campaigns' contacts (code checked
+    both against the caps). {} when WEEKLY_MODE is off: the plan is shown without editable numbers.
+    """
+    if not weekly_mode():
+        return {}
+    target, budget = int(plan["goal"]["target"]), contacts_budget(plan)
+    return {"suggested_target": target, "lead_budget": budget,
+            "objectives": objectives_with(plan.get("objectives"), target, budget),
             **({"staging": staging_label(staging())} if staging() else {})}
 
 

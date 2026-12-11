@@ -42,6 +42,8 @@ export default async function EditProjectPage({ params }: { params: Promise<{ id
               clientEmail: project.customer_email ?? "",
               clientPassword: account?.workspace_password ?? "",
               description: project.description ?? "",
+              projectType: project.project_type === "own_product" ? "own_product" : "client",
+              signupUrl: project.signup_url ?? "",
             }}
           />
         </CardContent>

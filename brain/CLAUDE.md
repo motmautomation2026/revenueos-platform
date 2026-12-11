@@ -51,7 +51,8 @@ SQLite (`STATE_BACKEND=sqlite`, the throwaway file the selftest makes), e.g.
   enforces this). `python -m lead_qual ...`,
   see `lead_qual/README.md`.
 - **`brain_memory/`:** approved lessons of earlier months (code facts, 1 LLM call, a person approves -> one answered
-  `brain_decisions` row, kind `memory`). Only `master_agent.py` imports it, and only `lessons_text()`; no approved
+  `brain_decisions` row, kind `memory`). Only `master_agent.py` imports it (`lessons_text()`), and `campaigns.py`
+  (`rates.customer_rates` / `lines` for the FACTS); no approved
   memory = prompts unchanged; check-imports enforces this. `python -m brain_memory ...`, see `brain_memory/README.md`.
 - **`campaign_monitor/`:** tracks every launched calls / email campaign until it really ends (free tool reads, one
   `monitor:<ref>:<n>` ledger step per check, a log line); a stall = an answered `campaign_stalled` decision (never
@@ -67,9 +68,9 @@ SQLite (`STATE_BACKEND=sqlite`, the throwaway file the selftest makes), e.g.
   capacity, even spread, catch-up <= +30%), `facts.py` (the sending facts, read-only), `targets.py` (the month's
   target + lead budget), `planner.py` (the Monday batch), `manager.py` (winner, change-approach ladder, early warning;
   pure), `review.py` (the Monday review, one LLM call through orch/week.py). Live writes are in `orch/week.py` (`plan_at_load`, `week_tick`, the settle
-  guard). Only `master_agent.py` (`month_plan_targets`), `orch/load.py` (`plan_with_targets`, `weekly_mode`) and
+  guard). Only `master_agent.py` (`campaign_targets`), `orch/load.py` (`plan_with_targets`, `weekly_mode`) and
   `orch/week.py` import it; check-imports enforces this.
-  `python -m weekly selftest | rates | realism | plan [<customer>|--all] --dry [--today YYYY-MM-DD]`. Batch per version (`split`) and the 90-day cooldown live in
+  Also `campaigns.py` (caps, rates, facts, Mondays; R2). `python -m weekly selftest | rates | realism | plan [<customer>|--all] --dry [--today YYYY-MM-DD]`. Batch per version (`split`) and the 90-day cooldown live in
   `runner_kit.contacts_split`.
 - **Worker and approval (ours since 2026-12-09):** `run_for.py` (project choice, per-customer folders,
   the worker), `platform_approval.py` (plan approval in the platform), `install_worker.ps1`. See Scope.
@@ -284,6 +285,46 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
 - **Paid lookups follow the choice** (`runner_quickicp_contacts.lookup_kinds`): the planner stamps `channels` on the
   W contacts task too (only when narrowed); no email lookups when email is not chosen, no phone lookups when neither
   WhatsApp nor AI calls is. No stamp = both, as before. The lead budget logic is unchanged.
+
+## Campaign plans (R2, 2026-12-11)
+
+- **One path, no switch**: every new month plan is a campaign plan (`campaigns.py`); the agent catalogue, CAM / Content /
+  Sales Engineer generic tasks, `validate_plan`'s old rules (order, numbers, dependencies, content channels) are gone.
+  Old runs are closed before deploy.
+- **FACTS block** (`campaigns.read_facts`, free reads, counts only; a test checks no secret reaches the prompt): ticked
+  channels, project type + sign-up link, Mondays left, per channel per week capacity WITH warm-up at each Monday
+  (`caps.per_day` / `weekly_capacity` on aged mailboxes / phones), senders (mailboxes / phones / calling account /
+  caller line), rates + prior, lead budget (= the month's capacity; `shortcut:` 2 x 20 a week when nothing can send),
+  people reached in 90 days, last results per channel / version / industry (`brain_memory.rates.lines`).
+- **Email counts ONE mailbox** (`campaigns.one_mailbox`, `shortcut:`): the email tool sends a campaign from one mailbox
+  (`revenueos_launch._usable_mailbox`) until R1 attaches every mailbox. One email per person (no sequences until B2).
+- **Prompt** (`plan_month`): role = the sales manager; the business; FACTS; 8 hard rules; lessons; schema; retry =
+  previous plan (AI fields only) + the problems. Own product: unit sign-ups (counted as interested replies), CTA
+  `signup_link`, sending from week 1, no revenue / close-rate forecast (`analyze_revenue` skips it). Client: the
+  client approves list + messages, handover to their sales team.
+- **Check loop** (`validate_plan`): `check_campaigns` problems go back to the AI, max 3 rounds; then `shrink` (numbers
+  only, never up: budget, weekly capacity shared pro rata across campaigns, per-day cap, sends <= contacts, accounts <=
+  contacts x 1.5, goals raised to the target); still broken = `ToolError("STOPPED: We couldn't finish the plan —
+  retry.")` + brain_log ERROR + Sentry `plan_failed`. A person never sees plan errors (`plan_errors` stays empty).
+- **Code adds** (`campaigns.publish`): `format: "campaigns"`, ids C1..Ck, `realism` (fits / stretch / wont_fit by the
+  share of full capacity the target needs, rates.FITS / STRETCH; options: N more mailboxes, raise the budget, a target
+  that fits), `human_steps` (fixed templates per project type), `tasks` (`campaigns_to_tasks`: C{k}-ACC -> C{k}-CON ->
+  C{k}-EMAIL|CALL|WA per ticked channel with sends; code writes counts + depends_on; each carries `campaign`,
+  `audience`, `approach` (message A), `messages`, `signup_url`), objectives. `weekly.targets.campaign_targets`: target
+  = the plan's goal, lead budget = the campaigns' contacts (`month_plan_targets` is no longer called).
+- **Work orders**: still one LLM call per task (instructions / inputs / done / escalate); the campaign keys are copied
+  by code (`TASK_KEYS`); `expected_output` from `OUTPUTS`.
+- **Weekly link until R3** (`weekly/planner.py campaign_template`, `shortcut:`): a run's campaign tasks of one kind are
+  merged into ONE W{n} batch per channel (work order `campaigns` = every campaign's who + messages); sizes still come
+  from the caps and the budget, not from each campaign's weekly numbers; W1 A = every campaign's message A, B = message
+  B; from W2 the manager's winner / ladder per channel as before. **R3 changes**: `W{n}-C{k}-…` tasks per campaign
+  sized by its `weekly_contacts` / `weekly_sends` within shared caps, winner + ladder per campaign and channel in
+  `manager.state`, the Monday review proposing campaign changes, and the id audit (planner `CODE`, `is_weekly`,
+  campaign_monitor, brain_memory, platform UI, CRM hot-lead label keys).
+- **Human steps are shown, not tasks**: the client's list approval is not a gate task (the approval decisions of each
+  email / call / WhatsApp launch still ask a person).
+- `python campaigns.py selftest` (no LLM): QuickICP replay (email only, own product, target 10, 1 mailbox -> wont_fit
+  + options), every rule, shrink, tasks (counts + deps + compulsory check), human steps, no secret, the weekly merge.
 
 ## Compulsory steps follow the channels (R0, 2026-12-11)
 

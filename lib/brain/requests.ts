@@ -56,6 +56,35 @@ export type PlanTask = {
   dependsOn: string[];
 };
 
+/** One campaign of a campaign plan (brain/campaigns.py), as the approval screen shows it. */
+export type CampaignView = {
+  id: string;
+  name: string;
+  /** Who: industries · size · places · titles, in one line. */
+  who: string;
+  accounts: number | null;
+  contacts: number | null;
+  weeklyContacts: number[];
+  channels: { channel: string; weeklySends: number[]; maxPerDay: number | null }[];
+  messages: { version: string; angle: string; cta: string }[];
+  goal: number | null;
+  changeRule: string;
+};
+
+export type Realism = "fits" | "stretch" | "wont_fit";
+
+/** A month plan in the campaign format (plan.format = "campaigns"): the campaigns + what code added. */
+export type CampaignPlanView = {
+  projectType: "client" | "own_product";
+  signupUrl: string;
+  goal: { unit: string; target: number | null; countedAs: string };
+  campaigns: CampaignView[];
+  realism: { verdict: Realism | null; why: string; options: string[] };
+  humanSteps: { who: string; step: string; when: string }[];
+  weekStarts: string[];
+  reasoning: string;
+};
+
 export type MonthPlanView = {
   month: string;
   objectives: string[];
@@ -72,6 +101,8 @@ export type MonthPlanView = {
    * Null: no answer (channels_source "default") or an older plan = the old rule, email + calls.
    */
   channels: string[] | null;
+  /** The campaign plan (R2); null for an older task-list plan. */
+  campaignPlan: CampaignPlanView | null;
 };
 
 /** The largest month target / lead budget the screen accepts. */
@@ -91,6 +122,66 @@ const text = (value: unknown): string => (typeof value === "string" ? value.trim
 const list = (value: unknown): string[] => (Array.isArray(value) ? value.map(text).filter(Boolean) : []);
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+const numbers = (value: unknown): number[] => (Array.isArray(value) ? value.map((n) => wholeNumber(n) ?? 0) : []);
+const REALISM: readonly Realism[] = ["fits", "stretch", "wont_fit"];
+
+/** A campaign plan (brain/campaigns.publish), read tolerantly; null when the plan is not in that format. */
+export function readCampaignPlan(source: Record<string, unknown>): CampaignPlanView | null {
+  if (source.format !== "campaigns") return null;
+  const goal = record(source.goal);
+  const realism = record(source.realism);
+  const campaigns = Array.isArray(source.campaigns) ? source.campaigns : [];
+  return {
+    projectType: source.project_type === "own_product" ? "own_product" : "client",
+    signupUrl: text(source.signup_url),
+    goal: { unit: text(goal.unit), target: wholeNumber(goal.target), countedAs: text(goal.counted_as) },
+    campaigns: campaigns.map((item, index) => {
+      const c = record(item);
+      const segment = record(c.segment);
+      const leads = record(c.leads);
+      const messages = record(c.messages);
+      const perCompany = wholeNumber(segment.people_per_company);
+      return {
+        id: text(c.id) || `C${index + 1}`,
+        name: text(c.name),
+        who: [
+          list(segment.industries).join(", "),
+          text(segment.size) && `size ${text(segment.size)}`,
+          list(segment.cities).join(", "),
+          list(segment.titles).join(", "),
+          perCompany ? `${perCompany} per company` : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        accounts: wholeNumber(leads.accounts),
+        contacts: wholeNumber(leads.contacts),
+        weeklyContacts: numbers(leads.weekly_contacts),
+        channels: (Array.isArray(c.channels) ? c.channels : []).map((ch) => {
+          const row = record(ch);
+          return { channel: text(row.channel), weeklySends: numbers(row.weekly_sends), maxPerDay: wholeNumber(row.max_per_day) };
+        }),
+        messages: ["A", "B"].map((version) => {
+          const m = record(messages[version]);
+          return { version, angle: text(m.angle), cta: text(m.cta) };
+        }),
+        goal: wholeNumber(c.goal),
+        changeRule: text(c.change_rule),
+      };
+    }),
+    realism: {
+      verdict: REALISM.find((v) => v === realism.verdict) ?? null,
+      why: text(realism.why),
+      options: list(realism.options),
+    },
+    humanSteps: (Array.isArray(source.human_steps) ? source.human_steps : []).map((s) => {
+      const step = record(s);
+      return { who: text(step.who), step: text(step.step), when: text(step.when) };
+    }),
+    weekStarts: list(source.week_starts),
+    reasoning: text(source.reasoning),
+  };
+}
 
 /** The month plan the Brain published (master_agent.MonthPlan), read tolerantly: it is another codebase's JSON. */
 export function readMonthPlan(plan: unknown, revenueAnalysis: unknown): MonthPlanView | null {
@@ -130,6 +221,7 @@ export function readMonthPlan(plan: unknown, revenueAnalysis: unknown): MonthPla
     suggestedTarget: wholeNumber(source.suggested_target),
     leadBudget: wholeNumber(source.suggested_target) === null ? null : wholeNumber(source.lead_budget),
     channels: source.channels_source === "checklist" && Array.isArray(source.channels) ? list(source.channels) : null,
+    campaignPlan: readCampaignPlan(source),
   };
 }
 

@@ -220,7 +220,8 @@ def check_imports() -> bool:
             problems.append(f"not importable from {facade.__name__}: {missing}")
         counted, file_count = counted + len(defined), file_count + len(files)
     # lead_qual/ and brain_memory/: on their own. Each may only use these shared names; outside it, only the listed
-    # file may import it, and only the listed names (lead_qual: nobody yet; brain_memory: master_agent, lessons_text).
+    # file may import it, and only the listed names (lead_qual: nobody yet; brain_memory: master_agent, lessons_text;
+    # campaigns.py: the last results for the plan's FACTS).
     packages = {
         "lead_qual": ({"quickicp": {"ask_llm", "ask_llm_batch", "run_cli", "ToolError", "TEST_MODE"},
                        "state_store": {"get_runs", "get_tasks", "get_steps"},
@@ -230,7 +231,8 @@ def check_imports() -> bool:
                           "state_store": {"get_runs", "get_tasks", "get_decisions", "get_steps", "record_decision",
                                           "ALLOWED_ANSWERS", "open_decision"},   # the last 2: its selftest only
                           "supabase_store": {"people_industries", "run_customers"}},     # read-only (rates.py, cli rates)
-                         {"master_agent.py": {"lessons_text"}},
+                         {"master_agent.py": {"lessons_text"},
+                          "campaigns.py": {"customer_rates", "lines"}},          # last results for the FACTS block
                          "the LLM factory, run_cli, state_store reads + record_decision and 2 supabase_store reads"),
         "campaign_monitor": ({"quickicp": {"run_cli", "ToolError", "report_event"},
                               "state_store": {"get_runs", "get_tasks", "get_steps", "get_decisions", "start_step",
@@ -253,7 +255,10 @@ def check_imports() -> bool:
                     "runner_kit": {"recently_contacted"},                   # the 90-day cooldown read
                     "intake_adapter": {"CHANNELS_CODE", "channel_codes"},   # the customer's channel choice
                     "orch": {"write"}},                                     # brain_log.write
-                   {"master_agent.py": {"month_plan_targets"}, "orch/load.py": {"plan_with_targets", "weekly_mode"},
+                   {"master_agent.py": {"campaign_targets"},
+                    "campaigns.py": {"caps", "rates", "NOT_CHOSEN", "mondays", "week_start", "Reads", "read_facts",
+                                     "campaign_template", "campaign_versions"},       # the last 2: its selftest only
+                    "orch/load.py": {"plan_with_targets", "weekly_mode"},
                     "orch/answer.py": {"NUMBER_ANSWERS", "number_problem"},
                     "orch/week.py": {"weekly_mode", "REPLACE_REASON", "Reads", "mondays", "plan_customer", "report",
                                      "run_month", "numbers", "review", "manager_summary"}},

@@ -15,7 +15,8 @@ anything is sent or called.
 ```
 platform plan (revenueos_*, read-only)
   -> intake_adapter.py   reads the latest READY plan + checklist -> data/intake_document.txt
-  -> master_agent.py     LLM writes the month plan + work orders -> a PERSON approves (proof saved)
+  -> master_agent.py     LLM writes the month plan as CAMPAIGNS (campaigns.py checks it; code builds the tasks)
+                         + work orders -> a PERSON approves (proof saved)
   -> orchestrator.py     loads the approved plan as a run, then runs it one task at a time:
        QuickICP     companies and people (paid data; existing Supabase data is reused first)
        Email tool   campaign stored as draft -> sample emails -> a PERSON approves -> sent
@@ -31,7 +32,7 @@ We only run SELECTs on your tables. We never insert, update or delete anything o
 
 | Table | Columns we read | Filter |
 |---|---|---|
-| `revenueos_projects` | `id, customer_name, engagement_type, status` | `id` = our project |
+| `revenueos_projects` | `id, customer_name, engagement_type, status` (+ `project_type, signup_url` by `run_for.py`, migration 0021) | `id` = our project |
 | `revenueos_plans` | `id, project_id, version, status, finished_at, diagnosis, strategy, execution` | `project_id`, `status = 'ready'`; we take the highest `version` |
 | `revenueos_checklists` | `id, project_id, is_active, status, submitted_at` | `project_id`, `is_active = true` |
 | `revenueos_checklist_items` | `code, category, question, answer, prefilled_answer, position` | `checklist_id` |
@@ -111,9 +112,9 @@ Create `.env` (never commit it). Ask us for the values; the key names are:
 
 | Group | Files |
 |---|---|
-| Run path | `intake_adapter.py`, `master_agent.py`, `plan_approval.py`, `orchestrator.py`, `runner_kit.py`, `runner_quickicp_accounts.py`, `runner_quickicp_contacts.py`, `runner_email.py`, `runner_calls.py`, `brain_review.py`, `state_store.py`, `supabase_store.py` |
+| Run path | `intake_adapter.py`, `master_agent.py`, `campaigns.py` (campaign plan: schema, facts, checks, shrink, realism, tasks), `plan_approval.py`, `orchestrator.py`, `runner_kit.py`, `runner_quickicp_accounts.py`, `runner_quickicp_contacts.py`, `runner_email.py`, `runner_calls.py`, `brain_review.py`, `state_store.py`, `supabase_store.py` |
 | Shared tool code | `quickicp.py` (also the one LLM factory), `company_loop.py`, `people_loop.py`, `validator.py`, `email_tool.py`, `quickhowl.py` |
-| Tests and checks | `orchestrator_selftest.py` (`python orchestrator.py selftest`), `e2e_test.py`, `check_system.py` |
+| Tests and checks | `orchestrator_selftest.py` (`python orchestrator.py selftest`), `campaigns.py selftest`, `e2e_test.py`, `check_system.py` |
 | Manual tools | `quickhowl.py status / results / watch / pause --run <month> <task>`, `email_tool.py samples --run <month> <task>` (campaign from the ledger), `validator.py maps / reset-maps`, `extract_html.py` (intake fallback) |
 | Old flow, kept for reference only | `archive/legacy/` (`pipeline.py`, `goal_check.py`, `email_campaign_payload.py`, the old loop CLIs, and the old launch / start / approve / buy / save CLI modes). Never imported by the run path. |
 

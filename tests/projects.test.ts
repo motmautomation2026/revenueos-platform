@@ -15,3 +15,13 @@ test("nothing is asked while RevenueOS is working, or once the plan is ready (th
     assert.equal(planningNextStep(status), null, status);
   }
 });
+
+test("project type: client by default; an own product needs its sign-up link (http/https)", async () => {
+  const { newProjectSchema, editProjectSchema } = await import("../lib/validation");
+  const base = { clientName: "QuickICP", clientEmail: "ops@quickicp.example", clientPassword: "longenough" };
+  assert.equal(newProjectSchema.safeParse({ ...base, projectType: "client" }).success, true);
+  assert.equal(newProjectSchema.safeParse({ ...base, projectType: "own_product" }).success, false);
+  assert.equal(newProjectSchema.safeParse({ ...base, projectType: "own_product", signupUrl: "javascript:alert(1)" }).success, false);
+  assert.equal(editProjectSchema.safeParse({ ...base, projectType: "own_product", signupUrl: "https://quickicp.example/s" }).success, true);
+  assert.equal(newProjectSchema.safeParse({ ...base, projectType: "agency" }).success, false);
+});

@@ -167,13 +167,41 @@ def staging_label(limits: dict | None) -> str:
             f"{limits.get('people', 'any')} people")
 
 
+CAMPAIGN_KEYS = ("campaign", "audience", "approach", "messages", "signup_url", "weekly_sends", "max_per_day")
+
+
 def template(tasks_by_run: list[list[dict]], agent: str, output: str) -> dict | None:
-    """The newest work order of this kind (the run being planned first, then older runs)."""
+    """The newest work order of this kind (the run being planned first, then older runs); a campaign plan's tasks of
+    this kind merged into one (campaign_template)."""
     for tasks in tasks_by_run:
         found = [t for t in tasks if t["agent"] == agent and t["output_type"] == output]
+        planned = [t["work_order"] for t in found if not is_weekly(t) and t["work_order"].get("campaign")]
+        if planned:
+            return campaign_template(planned)
         if found:
             return found[-1]["work_order"]
     return None
+
+
+def campaign_template(work_orders: list[dict]) -> dict:
+    """
+    shortcut (until R3): a campaign plan's campaigns of one kind become ONE weekly batch per channel: the work order
+    lists every campaign (who, messages A / B) under 'campaigns'; the batch size comes from the caps and the budget,
+    not from each campaign's weekly numbers. R3 plans W{n}-C{k} per campaign instead.
+    """
+    base = {k: v for k, v in work_orders[0].items() if k not in CAMPAIGN_KEYS}
+    merged = [{k: wo[k] for k in ("campaign", "audience", "messages", "signup_url") if k in wo} for wo in work_orders]
+    names = ", ".join(f"{m['campaign']['id']} ({m['campaign']['name']})" for m in merged)
+    return {**base, "task": f"Weekly batch for campaigns {names}: each person gets their campaign's message",
+            "campaigns": merged}
+
+
+def campaign_versions(work_order: dict) -> tuple[dict, dict]:
+    """W1 of a campaign plan: version A = every campaign's message A, B = message B (later weeks: the manager)."""
+    def angles(v):
+        return "; ".join(f"{m['campaign']['id']}: {m['messages'][v]['angle']}" for m in work_order["campaigns"]
+                         if m.get("messages"))
+    return {"approach": angles("A")}, {"challenge": "Version B uses each campaign's message B: " + angles("B")}
 
 
 def work_order(base: dict, task_id: str, target: str, depends: list[str], week: int, monday: date, **extra) -> dict:
@@ -419,6 +447,8 @@ def manage(out: dict, channels: dict, tasks: list[dict], decisions: list[dict], 
         last = {v: by_id.get(f"W{n - 1}-{CODE[channel]}-{v}") for v in ("A", "B")}
         last = {v: t for v, t in last.items() if t}
         a, b = {}, {"challenge": manager.CHALLENGE[None]}
+        if not last and c["work_order"].get("campaigns"):
+            a, b = campaign_versions(c["work_order"])
         if last:
             m = manager.channel_week(channel, last, decisions, alone=alone)
             state = {"state": m["state"], "winner": m["winner"], "why": m["why"]}

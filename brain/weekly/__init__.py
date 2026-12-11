@@ -1,5 +1,5 @@
 """weekly/: Phase B planning (rates from real results, every sending limit, the realism check, month targets, the
-weekly planner). Only master_agent.py and orch/load.py import it, and only weekly.targets (tools/baseline.py)."""
+weekly planner). Only master_agent.py, campaigns.py, orch/load.py, orch/answer.py and orch/week.py import it (tools/baseline.py)."""
 
 import os
 
