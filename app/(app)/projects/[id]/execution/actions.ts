@@ -19,6 +19,8 @@ import { autoApproveColumns, autoApproveSchema } from "@/lib/brain/auto-approve"
 import { createAdminClient } from "@/lib/supabase/admin";
 import { TABLES } from "@/lib/supabase/tables";
 import { senderSchema } from "@/lib/checklist-sender";
+import { CHANNEL_OPTIONS } from "@/lib/checklist-channels";
+import { saveChannels } from "@/lib/brain/channels-store";
 import { accountsSchema } from "@/lib/brain/accounts";
 import {
   answerRequest,
@@ -216,6 +218,16 @@ export async function saveToolAccounts(input: unknown): Promise<{ ok: true } | {
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the form and try again." };
   const { user, project } = await requireProject(parsed.data.projectId);
   const result = await saveAccounts(project.id, user.id, parsed.data.accounts);
+  if (result.ok) revalidatePath(`/projects/${project.id}`, "layout");
+  return result;
+}
+
+/** Saves the outreach channels (kept in the checklist). Applies from the Brain's next weekly batch. */
+export async function saveChannelsAction(input: unknown): Promise<{ ok: true } | { ok: false; error: string }> {
+  const parsed = z.object({ projectId: z.uuid(), channels: z.array(z.enum(CHANNEL_OPTIONS)).max(3) }).safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the form and try again." };
+  const { user, project } = await requireProject(parsed.data.projectId);
+  const result = await saveChannels(project.id, user.id, parsed.data.channels);
   if (result.ok) revalidatePath(`/projects/${project.id}`, "layout");
   return result;
 }

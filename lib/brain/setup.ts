@@ -2,6 +2,7 @@ import "server-only";
 import { loadAccounts } from "./account-store";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { loadSender } from "./sender-store";
+import { loadChannels } from "./channels-store";
 
 /**
  * What a customer still needs before the Brain can run it. The Brain's own setup check demands
@@ -11,15 +12,22 @@ import { loadSender } from "./sender-store";
  *   calls   ready when an existing calling account is used, or the project has a customer email
  *           (its own account is opened with it) AND its own caller line (the number calls are made
  *           from), set on the Calls page
+ * A channel the customer has not ticked (checklist item CHANNELS) is never a gap: Email unticked skips the
+ * sender check, AI calls unticked the calling-account check.
  */
 export async function loadSetupGaps(projectId: string): Promise<{ email: boolean; calls: boolean; known: boolean }> {
-  const [accounts, sender] = await Promise.all([loadAccounts(projectId), loadSender(projectId)]);
+  const [accounts, sender, { channels }] = await Promise.all([
+    loadAccounts(projectId),
+    loadSender(projectId),
+    loadChannels(projectId),
+  ]);
   if (!accounts.available) return { email: false, calls: false, known: false };
   const existingEmailAccount = !accounts.view.missing.some((label) => label.startsWith("Email:"));
   const senderReady = sender.available && sender.view.missing.length === 0;
   return {
-    email: !(existingEmailAccount || senderReady),
+    email: channels.includes("Email") && !(existingEmailAccount || senderReady),
     calls:
+      channels.includes("AI calls") &&
       accounts.view.missing.some((label) => label.startsWith("Calls:")) &&
       !(sender.available && sender.view.loginEmail && (await hasCallerLine(projectId))),
     known: true,

@@ -22,6 +22,8 @@ import { PaidStepCard } from "@/components/brain/paid-step-card";
 import { RequestPanel } from "@/components/brain/request-panel";
 import { RunModeCard } from "@/components/brain/run-mode-card";
 import { AutoApproveCard } from "@/components/brain/auto-approve-card";
+import { ChannelsCard } from "@/components/brain/channels-card";
+import { loadChannels } from "@/lib/brain/channels-store";
 import { loadSetupGaps } from "@/lib/brain/setup";
 import { readStaging } from "@/lib/brain/staging";
 import { readAutoApprove } from "@/lib/brain/auto-approve";
@@ -53,10 +55,14 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
   const { project, data, base } = await loadExecutionPage(props);
   const { user } = await requireUser();
   // Starting execution is asked for here and done by the Brain's worker; see lib/brain/requests.ts.
-  const [request, gaps] = await Promise.all([
+  const [request, gaps, channels] = await Promise.all([
     loadRequest(project.id),
     loadSetupGaps(project.id),
+    loadChannels(project.id),
   ]);
+  const channelsCard = channels.available && (
+    <ChannelsCard projectId={project.id} saved={channels.channels} planNote={channels.planNote} />
+  );
   // Email first: it is the one a new customer always has to fill in.
   const accountsHref = gaps.email
     ? `${base}/email`
@@ -72,13 +78,16 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
   if (data.state !== "ok") {
     if (data.state === "no_runs" && request.available) {
       return (
-        <RequestPanel
-          projectId={project.id}
-          request={request.view}
-          canStart
-          accountsHref={accountsHref}
-          staging={staging}
-        />
+        <div className="grid gap-6">
+          {channelsCard}
+          <RequestPanel
+            projectId={project.id}
+            request={request.view}
+            canStart
+            accountsHref={accountsHref}
+            staging={staging}
+          />
+        </div>
       );
     }
     return <ExecutionEmpty data={data} />;
@@ -161,6 +170,8 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
           </a>
         )}
       </div>
+
+      {channelsCard}
 
       {view.managerNote && <ManagerNoteCard note={view.managerNote} />}
 

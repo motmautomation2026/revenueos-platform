@@ -1,4 +1,4 @@
-import { withFixedSenderQuestions } from "@/lib/checklist-sender";
+import { withFixedQuestions } from "@/lib/checklist-channels";
 import "server-only";
 import { requireProject } from "@/lib/auth";
 import type { InputFile } from "@/lib/agents/build-inputs";
@@ -142,8 +142,9 @@ export async function generateChecklist(projectId: string): Promise<GenerateChec
     if (checklistError || !checklist) throw new AgentError("Could not save the checklist.");
 
     const { error: itemsError } = await supabase.from(TABLES.checklistItems).insert(
-      // The agent decides whether to ask for sender details; their wording and codes are fixed.
-      withFixedSenderQuestions(questionsOf(run.data)).map((item, index) => {
+      // The agent decides whether to ask for sender details; their wording and codes are fixed. The
+      // channels question is always asked, first.
+      withFixedQuestions(questionsOf(run.data)).map((item, index) => {
         const prefilled = item.prefilled_answer?.trim() || null;
         return {
           checklist_id: checklist.id,

@@ -37,6 +37,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { isSecretQuestion } from "@/lib/checklist-secrets";
+import { CHANNEL_OPTIONS, CHANNELS_CODE, formatChannels, pickedChannels, visibleItems } from "@/lib/checklist-channels";
 import { SENDER_CATEGORY, SENDER_CODES } from "@/lib/checklist-sender";
 import { cn } from "@/lib/utils";
 import {
@@ -64,7 +65,7 @@ type SaveState = "idle" | "saving" | "saved" | "error";
 
 export function ChecklistForm({
   projectId,
-  items,
+  items: allItems,
   submitted,
   canReopen,
   planExists,
@@ -85,8 +86,10 @@ export function ChecklistForm({
 }) {
   const router = useRouter();
   const [answers, setAnswers] = useState<Record<string, string>>(() =>
-    Object.fromEntries(items.map((item) => [item.id, item.answer ?? ""]))
+    Object.fromEntries(allItems.map((item) => [item.id, item.answer ?? ""]))
   );
+  // Sender questions are hidden while Email is not ticked (their answers are kept).
+  const items = useMemo(() => visibleItems(allItems, answers), [allItems, answers]);
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [busy, setBusy] = useState<null | "submit" | "regenerate" | "import" | "reopen">(null);
   const [dialog, setDialog] = useState<null | "submit" | "regenerate" | "reopen">(null);
@@ -557,7 +560,8 @@ function QuestionRow({
   readOnly: boolean;
   onChange: (value: string) => void;
 }) {
-  const hasOptions = item.options.length > 0;
+  const channels = item.code === CHANNELS_CODE;
+  const hasOptions = !channels && item.options.length > 0;
   const [other, setOther] = useState(() => hasOptions && !!value && !item.options.includes(value));
   // An Excel import can bring in an answer that is not one of the options.
   const showOther = other || (hasOptions && !!value && !item.options.includes(value));
@@ -603,7 +607,9 @@ function QuestionRow({
         <span>{item.question}</span>
       </label>
       <div className="grid gap-1.5 pl-8">
-        {hasOptions ? (
+        {channels ? (
+          <ChannelBoxes id={fieldId} value={value} disabled={disabled} onChange={onChange} />
+        ) : hasOptions ? (
           <>
             <Select
               items={selectItems}
@@ -693,5 +699,50 @@ function QuestionRow({
         )}
       </div>
     </li>
+  );
+}
+
+/** The outreach channels question: checkboxes, at least one (checked again on submit). */
+function ChannelBoxes({
+  id,
+  value,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const picked = pickedChannels(value);
+  return (
+    <fieldset id={id} className="grid gap-2">
+      <legend className="sr-only">Outreach channels</legend>
+      <div className="flex flex-wrap gap-2">
+        {CHANNEL_OPTIONS.map((option) => (
+          <label
+            key={option}
+            className="flex cursor-pointer items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-sm has-disabled:cursor-not-allowed has-disabled:opacity-60"
+          >
+            <input
+              type="checkbox"
+              checked={picked.includes(option)}
+              disabled={disabled}
+              onChange={(e) =>
+                onChange(formatChannels(e.target.checked ? [...picked, option] : picked.filter((p) => p !== option)))
+              }
+              className="size-4 shrink-0 rounded border-input"
+            />
+            {option}
+          </label>
+        ))}
+      </div>
+      {!picked.length && (
+        <span className="text-xs text-amber-700 dark:text-amber-400">Tick at least one channel.</span>
+      )}
+      <span className="text-xs text-muted-foreground">
+        AI calls means Quickhowl. Human tele-calling of hot leads always stays.
+      </span>
+    </fieldset>
   );
 }
