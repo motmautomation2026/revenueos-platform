@@ -274,10 +274,14 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   Chosen channels go on W outreach work orders as `channels` (only when the customer narrowed the choice).
 - **List clean**: `no_contact` = no address on ANY chosen channel (email for email; phone for WhatsApp / calls), the
   choice from the W task's `channels`; none = all three = the old rule.
-- **Not changed (report, theirs / out of scope)**: `check_system.py` still requires `CLIENT_REFERENCE` /
-  `EMAIL_TOOL_USER_EMAIL` and the Quickhowl settings for every customer, so a project with Email or AI calls unticked
-  and no such account of its own may stop at run_for's "check" step (unless the server .env fills them); the
-  contacts runner still buys email AND phone lookups whatever the choice.
+- **check_system.py follows the choice** (`data/intake_source.json` `channels`; no file / no answer = all three =
+  the same checks as before): the email tool settings (`EMAIL_TOOL_URL` / `_KEY` / `_USER_EMAIL`, `CLIENT_REFERENCE`;
+  only the email tool uses them) only when email is chosen; the Quickhowl checks only when AI calls are;
+  `CUSTOMER_DISPLAY_NAME` when either is. A skipped check prints one PASS line saying why.
+  `python check_system.py selftest`. run_for.py needed no change (it has no account checks of its own).
+- **Paid lookups follow the choice** (`runner_quickicp_contacts.lookup_kinds`): the planner stamps `channels` on the
+  W contacts task too (only when narrowed); no email lookups when email is not chosen, no phone lookups when neither
+  WhatsApp nor AI calls is. No stamp = both, as before. The lead budget logic is unchanged.
 
 ## Phase B round 3c (decisions, 2026-12-10)
 

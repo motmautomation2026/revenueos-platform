@@ -21,6 +21,9 @@ FLOW (each step recorded in brain_tool_calls)
                         nothing is left to try -> goal_check_final (continue | stop)
     7. emails     PAID  email finder for PASSED people with NO email (list fixed in 'email_plan')
     8. phones     PAID  phone finder for PASSED people with NO phone (list fixed in 'phone_plan')
+                  Only for the customer's chosen channels (the W contacts work order 'channels', set by the planner
+                  when the customer narrowed the choice; none = both, as before): no email lookups when email is not
+                  chosen, no phone lookups when neither WhatsApp nor AI calls is.
                         TEST_MODE: at most 6 people each (quickicp.TEST_MAX_EMAIL_PEOPLE)
     9. save       FREE  supabase_store.save_people(customer): new people inserted, EMPTY email/phone of
                         saved people filled (never overwritten); person ids + phone types recorded
@@ -82,6 +85,14 @@ def linkedin_key(url: str | None) -> str:
 def sendable(person: dict) -> dict:
     """A person as the finders expect it: our own fields ('_id', 'validation') removed."""
     return {k: v for k, v in person.items() if not k.startswith("_") and k != "validation"}
+
+
+def lookup_kinds(work_order: dict | None) -> tuple[str, ...]:
+    """The paid lookups the customer's chosen channels need: 'emails' for email, 'phones' for WhatsApp / calls."""
+    chosen = (work_order or {}).get("channels")
+    if not chosen:
+        return ("emails", "phones")
+    return tuple(k for k, need in (("emails", {"email"}), ("phones", {"whatsapp", "call"})) if need & set(chosen))
 
 
 def enrich_cap(count: int) -> int:
@@ -393,7 +404,9 @@ def run_quickicp_contacts(ctx: RunnerContext, tools) -> RunnerResult:
         n_companies = min(len(queue), companies_needed(shortfall, per)) if shortfall else 0
         missing_email = sum(1 for p in reuse["passed"] if not p.get("email"))
         missing_phone = sum(1 for p in reuse["passed"] if not p.get("phone"))
-        emails, phones = enrich_cap(missing_email + shortfall), enrich_cap(missing_phone + shortfall)
+        kinds = lookup_kinds(ctx.task.get("work_order"))
+        emails = enrich_cap(missing_email + shortfall) if "emails" in kinds else 0
+        phones = enrich_cap(missing_phone + shortfall) if "phones" in kinds else 0
         lines = [f"Target:                 {target} passed people",
                  f"Companies from T3:      {len(companies)} for this customer"
                  + (f" ({found['dropped_other_customer']} ids of another customer ignored)" if found["dropped_other_customer"] else ""),
@@ -483,7 +496,10 @@ def run_quickicp_contacts(ctx: RunnerContext, tools) -> RunnerResult:
     people = {p["USER SOCIAL"]: dict(p) for p in reuse["passed"] + new_passed if p.get("USER SOCIAL")}
 
     # 7-8. enrich ONLY passed people missing an email / a phone (lists fixed once, batches replayable)
+    kinds = lookup_kinds(ctx.task.get("work_order"))
     for kind, field_name, plan_step in (("emails", "email", "email_plan"), ("phones", "phone", "phone_plan")):
+        if kind not in kinds:
+            continue                                     # not needed by any chosen channel: no paid lookup
         plan = ctx.free_call(plan_step, lambda f=field_name: sorted(s for s, p in people.items() if not p.get(f))[
                                                              :enrich_cap(len(people))])
         for number, chunk in enumerate(chunks(plan, PEOPLE_BATCH_SIZE), start=1):

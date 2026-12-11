@@ -382,7 +382,8 @@ def channel_choice() -> None:
     expect("email only -> the plan's never-started Quickhowl (T4) and WhatsApp (T5) tasks are replaced; the email "
            "work orders carry the choice for the list clean",
            [t["task_id"] for t in only["replace"]["tasks"]] == ["T4", "T5"]
-           and all(wo.get("channels") == ["email"] for wo in only["add"] if "EMAIL" in wo["task_id"]))
+           and all(wo.get("channels") == ["email"] for wo in only["add"] if "EMAIL" in wo["task_id"] or wo["task_id"] == "W1-CON")
+           and "channels" not in only["add"][0])
     off = {"off": {"call": facts.NOT_CHOSEN, "whatsapp": facts.NOT_CHOSEN}, "mailboxes": [{"age_days": 60}] * 2,
            "phones": [{"age_days": 30}]}
     flat = {c: {"rate": 0.005} for c in rates.CHANNELS}

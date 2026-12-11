@@ -381,7 +381,9 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
     audience = manager.audience_offer(decisions).get("audience")      # the manager's answered audience change
     who = {"audience": audience} if audience else {}
     out["add"] = [work_order(acc, ids["acc"][0], f"{accounts} accounts", [], week, monday, **who),
-                  work_order(con, ids["con"][0], f"{leads} contacts", ids["acc"], week, monday, **who)]
+                  work_order(con, ids["con"][0], f"{leads} contacts", ids["acc"], week, monday, **who,
+                             # the choice, for the paid email / phone lookups; only when the customer narrowed it
+                             **({"channels": chosen} if unchosen else {}))]
     for channel, c in channels.items():
         halves = {"A": math.ceil(c["size"] / 2), "B": c["size"] // 2}
         for index, (variant, count) in enumerate(halves.items()):
