@@ -99,6 +99,14 @@ const MENTIONS: Record<Channel, RegExp> = {
   "AI calls": /quickhowl|\b(ai|automated|voice[- ]?bot|robo)[- ]?(call|calling|caller|voice)/i,
   [LANDING_CHANNEL]: /landing[- ]page|\bpseo\b|programmatic seo/i,
 };
+// Outside the channels list (roadmap, next_steps, prerequisites) only an OUTREACH use of a tool counts:
+// "send the link by email" or "human tele-calling" is not the Email or AI calls channel.
+const OUTREACH_MENTIONS: Record<Channel, RegExp> = {
+  Email: /e-?mail (outreach|campaign|sequence)|cold e-?mail|e-?mail agent|mailbox|sending domain/i,
+  WhatsApp: MENTIONS.WhatsApp,
+  "AI calls": /\bai[- ]?call|quickhowl|voice[- ]?agent|caller line/i,
+  [LANDING_CHANNEL]: MENTIONS[LANDING_CHANNEL],
+};
 const TEAM_LABEL = /done by your team/i;
 
 export type PlanMismatch = { unticked: Channel[]; missing: Channel[] };
@@ -109,7 +117,7 @@ const strings = (value: unknown): string[] =>
 
 /**
  * How the GTM plan differs from the choice: unticked tool channels it still names (in channels,
- * roadmap, next_steps or prerequisites), and ticked ones its channels list does not name. Text
+ * roadmap, next_steps or prerequisites; outside channels only an outreach use counts), and ticked ones its channels list does not name. Text
  * labelled "done by your team" is the customer's own and is skipped. Only checked once a channel is
  * really ticked: an old checklist (nothing ticked) never mismatches.
  */
@@ -125,10 +133,10 @@ export function planMismatch(execution: unknown, answer: string | null | undefin
     })
     .filter((text) => !TEAM_LABEL.test(text));
   const otherTexts = strings([plan.roadmap, plan.next_steps, plan.prerequisites]).filter((text) => !TEAM_LABEL.test(text));
-  const named = (option: Channel, texts: string[]) => texts.some((text) => MENTIONS[option].test(text));
+  const named = (option: Channel, texts: string[], mentions = MENTIONS) => texts.some((text) => mentions[option].test(text));
   return {
     unticked: CHANNEL_OPTIONS.filter(
-      (option) => !picked.includes(option) && named(option, [...channelTexts, ...otherTexts])
+      (option) => !picked.includes(option) && (named(option, channelTexts) || named(option, otherTexts, OUTREACH_MENTIONS))
     ),
     missing: picked.filter((option) => !named(option, channelTexts)),
   };

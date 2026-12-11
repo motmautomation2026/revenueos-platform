@@ -105,6 +105,19 @@ test("hard check: a CAM note's WhatsApp line in an Email-only plan is flagged, a
   assert.match(channelsRepairMessage(quickicp, "Email") ?? "", /has no entry for Email/);
 });
 
+test("outside the channels list only an outreach mention of an unticked tool counts", () => {
+  const plan = (extra: Record<string, unknown>, channel = "WhatsApp follow-up") => ({ channels: [{ channel }], roadmap: [], next_steps: [], prerequisites: {}, ...extra });
+  const none = { unticked: [], missing: [] };
+  assert.deepEqual(planMismatch(plan({ next_steps: ["Send the link by email", "Confirm by email"] }), "WhatsApp"), none);
+  assert.deepEqual(
+    planMismatch(plan({ roadmap: [{ activities: ["Human tele-calling of hot leads", "Follow-up calls by the team", "calling hot leads"] }] }), "WhatsApp"),
+    none
+  );
+  assert.deepEqual(planMismatch(plan({ roadmap: [{ activities: ["Human tele-calling of hot leads"] }] }, "Email campaigns"), "Email"), none);
+  assert.deepEqual(planMismatch(plan({ roadmap: [{ phase: "Month 1", activities: ["Launch cold email campaign"] }] }), "WhatsApp"), { unticked: ["Email"], missing: [] });
+  assert.deepEqual(planMismatch(plan({ prerequisites: { operational_support: ["Caller line for AI calls"] } }), "WhatsApp"), { unticked: ["AI calls"], missing: [] });
+});
+
 test("plan mismatch: unticked channels it still names, ticked ones it misses", () => {
   const execution = {
     channels: [
