@@ -2,6 +2,7 @@ import "server-only";
 import { cache } from "react";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { callScriptOf, emailPlanOf, type CallScript, type EmailPlan, type RunRows } from "./tools";
+import { summariseTotals, type CallRow, type CustomerTotals, type LeadRow } from "./totals";
 import {
   buildExecutionView,
   monthOfRunKey,
@@ -722,3 +723,57 @@ export async function loadDeliverability(campaignIds: string[]): Promise<Deliver
     return [];
   }
 }
+
+/**
+ * The customer's numbers across ALL its runs, from one source each (see lib/brain/totals.ts).
+ * Null when nothing could be read; a source that fails counts as empty rather than hiding the rest.
+ */
+export const loadCustomerTotals = cache(async (customer: string): Promise<CustomerTotals | null> => {
+  try {
+    const admin = createAdminClient();
+    // shortcut: pages of 1000 (the Data API's row cap), fine for thousands of rows; move the counting into a view past that
+    const all = async <T,>(query: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>) => {
+      const rows: T[] = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await query(from, from + 999);
+        if (error || !data) return rows;
+        rows.push(...data);
+        if (data.length < 1000) return rows;
+      }
+    };
+    const head = { count: "exact" as const, head: true };
+
+    const [companies, people, campaigns, leads, calls, whatsappSent] = await Promise.all([
+      admin.from("quickicp_revenueos_client_company_data").select("*", head).eq("customer", customer),
+      admin.from("quickicp_revenueos_client_people_data").select("*", head).eq("customer", customer),
+      admin.from("brain_results_campaigns").select("campaign_ref").eq("customer", customer).eq("channel", "email")
+        .returns<{ campaign_ref: string }[]>(),
+      all<LeadRow>((from, to) =>
+        admin.from("brain_results_lead").select("channel, contact_id, replied, interested").eq("customer", customer)
+          // unique order so pages never overlap
+          .order("contact_id").order("task_row_id").order("channel").order("campaign_ref").range(from, to).returns<LeadRow[]>()),
+      all<CallRow>((from, to) =>
+        admin.from("brain_results_call").select("status").eq("customer", customer)
+          .order("call_id").range(from, to).returns<CallRow[]>()),
+      admin.from("whatsapp_messages").select("*", head).eq("client_reference", customer).in("status", ["sent", "delivered", "read"]),
+    ]);
+
+    const emailIds = [...new Set((campaigns.data ?? []).map((c) => c.campaign_ref).filter((id) => UUID.test(id)))];
+    const { data: emailStats } = emailIds.length
+      ? await admin.rpc("revenueos_email_campaign_stats", { p_campaign_ids: emailIds })
+      : { data: [] };
+
+    return summariseTotals({
+      companies: companies.count ?? 0,
+      people: people.count ?? 0,
+      leads,
+      calls,
+      emailStatus: (Array.isArray(emailStats) ? emailStats : []).map(
+        (row: Record<string, unknown>) => (row.messages_by_status ?? {}) as Record<string, unknown>
+      ),
+      whatsappSent: whatsappSent.count ?? 0,
+    });
+  } catch {
+    return null;
+  }
+});

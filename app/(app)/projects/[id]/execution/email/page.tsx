@@ -12,7 +12,8 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
-import { loadDeliverability, loadEmailPlans, loadEmailStats, type Deliverability, type EmailStats } from "@/lib/brain/read";
+import { loadCustomerTotals, loadDeliverability, loadEmailPlans, loadEmailStats, type Deliverability, type EmailStats } from "@/lib/brain/read";
+import { emailLine } from "@/lib/brain/totals";
 import {
   EmptyTool,
   ExecutionEmpty,
@@ -108,11 +109,12 @@ export default async function EmailPage(props: ExecutionPageProps) {
   const report = buildEmailReport(rows);
   // What the email tool itself recorded after the Brain handed the campaign over (counts only),
   // and the campaign as the Brain handed it over (sequence, schedule, recipients).
-  const [stats, plans, imapAddedAt, deliverability] = await Promise.all([
+  const [stats, plans, imapAddedAt, deliverability, totals] = await Promise.all([
     loadEmailStats(report.campaigns.map((c) => c.campaignId)),
     loadEmailPlans(report.campaigns.map((c) => c.taskRowId)),
     loadImapAddedAt(project.id),
     loadDeliverability(report.campaigns.map((c) => c.campaignId)),
+    loadCustomerTotals(data.customer),
   ]);
   const now = Date.now();
   const dashboard = query.run ? `${base}?run=${encodeURIComponent(query.run)}` : base;
@@ -122,6 +124,16 @@ export default async function EmailPage(props: ExecutionPageProps) {
       <ExecutionHeader title="Email" view={view} runs={runs} basePath={`${base}/email`} />
       {intro}
       {setupSection}
+
+      {totals && totals.email.sent + totals.email.unconfirmed + totals.email.skipped > 0 && (
+        <section aria-label="All email campaigns" className="grid gap-3 sm:max-w-md">
+          <StatTile
+            label="Emails sent · all months"
+            value={number.format(totals.email.sent)}
+            note={`${emailLine(totals.email)}. Only emails the email tool confirms are counted as sent.`}
+          />
+        </section>
+      )}
 
       {report.campaigns.length === 0 && <EmptyTool>This month plan has no email task.</EmptyTool>}
 
@@ -493,7 +505,7 @@ function Sending({
           percent={percentSent}
           note={
             stats.lastSentAt
-              ? `Across ${number.format(stats.recipients)} recipient${stats.recipients === 1 ? "" : "s"} · last sent ${dateTime.format(new Date(stats.lastSentAt))}`
+              ? `${number.format(stats.recipients)} enrolled · last sent ${dateTime.format(new Date(stats.lastSentAt))}`
               : "Nothing has gone out yet"
           }
         />

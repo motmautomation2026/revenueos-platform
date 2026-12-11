@@ -7,9 +7,9 @@ import { ProjectSidebar, type SidebarBadges } from "@/components/project-sidebar
 import { buttonVariants } from "@/components/ui/button";
 import { requireProject } from "@/lib/auth";
 import { loadPaidStep } from "@/lib/brain/paid-steps";
-import { loadCallRecords, loadExecution } from "@/lib/brain/read";
+import { loadCustomerTotals, loadExecution } from "@/lib/brain/read";
 import { executionStatus } from "@/lib/brain/status";
-import { buildCallsReport, buildEmailReport, buildResearchReport } from "@/lib/brain/tools";
+import { toolsInRun } from "@/lib/brain/tools";
 import { reachedStep, statusLabel, statusTone } from "@/lib/projects";
 import { SIDEBAR_COOKIE } from "@/lib/sidebar";
 import { cn } from "@/lib/utils";
@@ -24,39 +24,30 @@ function initials(name: string) {
 
 const count = (value: number, one: string, many: string) => `${number.format(value)} ${value === 1 ? one : many}`;
 
-/** What the left panel says under each Execution entry, in words, from the latest month plan. */
+/** What the left panel says under each Execution entry, in words; waiting items from the latest month plan. */
 async function sidebarBadges(projectId: string): Promise<SidebarBadges | null> {
   const data = await loadExecution(projectId);
   if (data.state !== "ok") return null;
 
-  const research = buildResearchReport(data.rows);
-  const email = buildEmailReport(data.rows);
-  const calls = buildCallsReport(data.rows);
-  const recipients = email.campaigns.reduce((sum, c) => sum + (c.recipients ?? 0), 0);
-  // The Brain writes its own count only when the task is finished; the calling tool's records
-  // are there while calls are still being made.
-  const records = await loadCallRecords(calls.campaigns.map((c) => c.reference));
-  const callsMade = calls.campaigns.reduce(
-    (sum, c) => sum + Math.max(c.outcomes.length, records.get(c.reference)?.calls.length ?? 0),
-    0
-  );
+  // One set of numbers across all the customer's runs (lib/brain/totals.ts), the same the pages show.
+  const totals = await loadCustomerTotals(data.customer);
+  const tools = toolsInRun(data.rows.tasks);
   const paid = await loadPaidStep(projectId);
   const startNeeded = paid?.status === "waiting" || paid?.status === "failed" ? 1 : 0;
-  const companies = research.accounts?.achieved;
-  const contacts = research.contacts?.achieved;
 
   return {
     waiting: data.view.openDecisions.length + startNeeded,
     waitingPeople: data.view.openDecisions.filter((d) => d.kind === "human_task" || d.kind === "human_gate_task").length,
     running: data.view.status === "running",
     research:
-      companies != null
-        ? [count(companies, "company", "companies"), contacts != null && count(contacts, "contact", "contacts")]
-            .filter(Boolean)
-            .join(" · ")
+      totals && (totals.leads.companies || totals.leads.people)
+        ? `${count(totals.leads.companies, "company", "companies")} · ${count(totals.leads.people, "contact", "contacts")}`
         : null,
-    email: email.campaigns.length ? (recipients ? count(recipients, "recipient", "recipients") : "Being prepared") : null,
-    calls: calls.campaigns.length ? (callsMade ? count(callsMade, "call made", "calls made") : "No calls yet") : null,
+    email:
+      totals?.email.sent
+        ? `${count(totals.email.sent, "email", "emails")} · ${count(totals.email.people, "person", "people")}`
+        : tools.email ? "Being prepared" : null,
+    calls: totals?.calls.total ? count(totals.calls.total, "call", "calls") : tools.calls ? "No calls yet" : null,
   };
 }
 

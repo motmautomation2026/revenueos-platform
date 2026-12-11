@@ -19,6 +19,7 @@ import {
   Pill,
   SectionTitle,
   StageTrack,
+  StatTile,
   StepsTimeline,
   TASK_STATUS,
   dateTime,
@@ -38,9 +39,11 @@ import {
   loadCallProgress,
   loadCallRecords,
   loadCallScripts,
+  loadCustomerTotals,
   type CallProgress,
   type CallRecord,
 } from "@/lib/brain/read";
+import { callOutcomeLine } from "@/lib/brain/totals";
 import {
   buildCallTiles,
   buildCallsReport,
@@ -184,6 +187,8 @@ export default async function CallsPage(props: ExecutionPageProps) {
   const voice = await loadVoice(project.id);
   // The project's edited call script (if any), so the person can edit the opening line + instructions.
   const scriptEdit = await loadScript(project.id);
+  // The customer's numbers across all runs, the same the sidebar and dashboard show.
+  const totals = await loadCustomerTotals(data.customer);
 
   return (
     <div className="grid gap-8">
@@ -197,6 +202,21 @@ export default async function CallsPage(props: ExecutionPageProps) {
       {setupSection}
       {testCallCard}
       {syncWarning}
+
+      {totals && totals.calls.total > 0 && (
+        <section aria-label="All calls" className="grid gap-3 sm:grid-cols-2 lg:max-w-2xl">
+          <StatTile
+            label="Calls made · all months"
+            value={number.format(totals.calls.total)}
+            note={callOutcomeLine(totals.calls)}
+          />
+          <StatTile
+            label="People called"
+            value={number.format(totals.calls.people)}
+            note={`${number.format(totals.calls.interested)} interested`}
+          />
+        </section>
+      )}
 
       {report.campaigns.length === 0 && (
         <EmptyTool>This month plan has no calling task.</EmptyTool>
