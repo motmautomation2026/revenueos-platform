@@ -37,7 +37,14 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { isSecretQuestion } from "@/lib/checklist-secrets";
-import { CHANNEL_OPTIONS, CHANNELS_CODE, formatChannels, pickedChannels, visibleItems } from "@/lib/checklist-channels";
+import {
+  CHANNEL_OPTIONS,
+  CHANNELS_CODE,
+  channelsAnswerProblem,
+  formatChannels,
+  pickedChannels,
+  visibleItems,
+} from "@/lib/checklist-channels";
 import { SENDER_CATEGORY, SENDER_CODES } from "@/lib/checklist-sender";
 import { cn } from "@/lib/utils";
 import {
@@ -715,6 +722,7 @@ function ChannelBoxes({
   onChange: (value: string) => void;
 }) {
   const picked = pickedChannels(value);
+  const problem = channelsAnswerProblem(value);
   return (
     <fieldset id={id} className="grid gap-2">
       <legend className="sr-only">Outreach channels</legend>
@@ -737,9 +745,7 @@ function ChannelBoxes({
           </label>
         ))}
       </div>
-      {!picked.length && (
-        <span className="text-xs text-amber-700 dark:text-amber-400">Tick at least one channel.</span>
-      )}
+      {problem && <span className="text-xs text-amber-700 dark:text-amber-400">{problem}</span>}
       <span className="text-xs text-muted-foreground">
         AI calls means Quickhowl. Human tele-calling of hot leads always stays.
       </span>

@@ -224,7 +224,7 @@ export async function saveToolAccounts(input: unknown): Promise<{ ok: true } | {
 
 /** Saves the outreach channels (kept in the checklist). Applies from the Brain's next weekly batch. */
 export async function saveChannelsAction(input: unknown): Promise<{ ok: true } | { ok: false; error: string }> {
-  const parsed = z.object({ projectId: z.uuid(), channels: z.array(z.enum(CHANNEL_OPTIONS)).max(3) }).safeParse(input);
+  const parsed = z.object({ projectId: z.uuid(), channels: z.array(z.enum(CHANNEL_OPTIONS)).max(CHANNEL_OPTIONS.length) }).safeParse(input);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the form and try again." };
   const { user, project } = await requireProject(parsed.data.projectId);
   const result = await saveChannels(project.id, user.id, parsed.data.channels);

@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { AlertTriangle, Loader2, Radio } from "lucide-react";
 import { toast } from "sonner";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { CHANNEL_OPTIONS, CHANNELS_HINT, type Channel } from "@/lib/checklist-channels";
+import { CHANNEL_OPTIONS, CHANNELS_HINT, channelsAnswerProblem, formatChannels, type Channel } from "@/lib/checklist-channels";
 import { saveChannelsAction } from "@/app/(app)/projects/[id]/execution/actions";
 
 /**
@@ -27,6 +27,7 @@ export function ChannelsCard({
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState<Channel[]>(saved);
   const [busy, setBusy] = useState(false);
+  const problem = channelsAnswerProblem(formatChannels(value));
 
   const save = async () => {
     setBusy(true);
@@ -97,7 +98,7 @@ export function ChannelsCard({
             AI calls means Quickhowl. Human tele-calling of hot leads always stays.
           </p>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" disabled={busy || !value.length} onClick={() => void save()}>
+            <Button size="sm" disabled={busy || !!problem} onClick={() => void save()}>
               {busy && <Loader2 className="animate-spin" aria-hidden />}
               Save
             </Button>
@@ -112,7 +113,7 @@ export function ChannelsCard({
             >
               Cancel
             </Button>
-            {!value.length && <span className="self-center text-xs text-amber-700">Tick at least one channel.</span>}
+            {problem && <span className="self-center text-xs text-amber-700">{problem}</span>}
           </div>
         </div>
       )}

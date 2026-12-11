@@ -8,7 +8,10 @@ import {
   formatChannels,
   parseChannels,
   pickedChannels,
-  unpickedInPlan,
+  CHANNEL_CODES,
+  CHANNEL_OPTIONS,
+  LANDING_CHANNEL,
+  planMismatch,
   visibleItems,
   withFixedQuestions,
 } from "../lib/checklist-channels";
@@ -16,27 +19,34 @@ import { SENDER_CATEGORY, SENDER_CODES } from "../lib/checklist-sender";
 
 const question = (category: string, text: string) => ({ category, question: text, options: [] as string[], prefilled_answer: null, reason: null });
 
-test("parseChannels: ticked ones in order; empty, unknown or missing = all three (old checklists)", () => {
+test("parseChannels: ticked ones in order; nothing ticked = the 3 outreach channels, landing page only when ticked", () => {
   assert.deepEqual(parseChannels("WhatsApp, Email"), ["Email", "WhatsApp"]);
   assert.deepEqual(parseChannels("AI calls"), ["AI calls"]);
   assert.deepEqual(parseChannels("email and whatsapp"), ["Email", "WhatsApp"]);
+  assert.deepEqual(parseChannels(`Email, ${LANDING_CHANNEL}`), ["Email", LANDING_CHANNEL]);
   for (const nothing of [null, undefined, "", "  ", "Fax, LinkedIn"]) {
     assert.deepEqual(parseChannels(nothing), ["Email", "WhatsApp", "AI calls"]);
   }
+  // Landing page alone is not enough to submit; read, it keeps the outreach defaults beside it.
+  assert.deepEqual(parseChannels(LANDING_CHANNEL), ["Email", "WhatsApp", "AI calls", LANDING_CHANNEL]);
   assert.deepEqual(pickedChannels("Fax"), []);
   assert.equal(formatChannels(["AI calls", "Email", "Fax"]), "Email, AI calls");
+  assert.deepEqual(Object.keys(CHANNEL_CODES), [...CHANNEL_OPTIONS]);
+  assert.deepEqual(Object.values(CHANNEL_CODES), ["email", "whatsapp", "call", "landing_pseo"]);
 });
 
-test("at least one channel is required", () => {
+test("at least one OUTREACH channel is required (landing page alone is not enough)", () => {
   assert.match(channelsAnswerProblem("") ?? "", /at least one/);
   assert.match(channelsAnswerProblem("LinkedIn") ?? "", /at least one/);
+  assert.match(channelsAnswerProblem(LANDING_CHANNEL) ?? "", /at least one/);
   assert.equal(channelsAnswerProblem("Email"), null);
+  assert.equal(channelsAnswerProblem(`WhatsApp, ${LANDING_CHANNEL}`), null);
 });
 
 test("the channels question is always added first, with fixed code and options", () => {
   const plain = withFixedQuestions([question("Business basics", "Website?"), question("Outreach channels", "Which channels?")]);
   assert.deepEqual(plain.map((q) => q.code), [CHANNELS_CODE, "Q-1"]);
-  assert.deepEqual(plain[0].options, ["Email", "WhatsApp", "AI calls"]);
+  assert.deepEqual(plain[0].options, ["Email", "WhatsApp", "AI calls", LANDING_CHANNEL]);
 
   const withSender = withFixedQuestions([question("Business basics", "Website?"), question(SENDER_CATEGORY, "Mailbox?")]);
   assert.deepEqual(withSender.map((q) => q.code), [CHANNELS_CODE, "Q-1", ...SENDER_CODES]);
@@ -56,11 +66,11 @@ test("sender questions are hidden while Email is not ticked", () => {
 
 test("the plan agents get the selected channels pinned above the checklist", () => {
   const block = buildFilledChecklistBlock([{ code: CHANNELS_CODE, category: "Outreach channels", question: "Which?", answer: "Email" }]);
-  assert.match(block.split("\n")[1], /^SELECTED OUTREACH CHANNELS: Email \(NOT selected, do not plan them: WhatsApp, AI calls\)/);
-  assert.match(buildFilledChecklistBlock([]).split("\n")[1], /^SELECTED OUTREACH CHANNELS: Email, WhatsApp, AI calls\. /);
+  assert.match(block.split("\n")[1], /^SELECTED OUTREACH CHANNELS: Email \(NOT selected, do not plan or mention them: WhatsApp, AI calls, Landing page \+ pSEO\)/);
+  assert.match(buildFilledChecklistBlock([]).split("\n")[1], /^SELECTED OUTREACH CHANNELS: Email, WhatsApp, AI calls \(NOT selected, do not plan or mention them: Landing page \+ pSEO\)\. /);
 });
 
-test("the regenerate note: only unticked TOOL channels named in the plan's channels", () => {
+test("plan mismatch: unticked channels it still names, ticked ones it misses", () => {
   const execution = {
     channels: [
       { channel: "Email campaigns", scope_item: "Outbound" },
@@ -69,12 +79,20 @@ test("the regenerate note: only unticked TOOL channels named in the plan's chann
       { channel: "Field visits (done by your team)", scope_item: "WhatsApp invites before visits" },
     ],
   };
-  assert.deepEqual(unpickedInPlan(execution, "Email"), ["WhatsApp"]);
-  assert.deepEqual(unpickedInPlan(execution, "Email, WhatsApp"), []);
-  assert.deepEqual(unpickedInPlan(execution, ""), []); // nothing chosen = all = no mismatch
-  assert.deepEqual(unpickedInPlan({ channels: [{ channel: "Quickhowl AI calls" }] }, "Email"), ["AI calls"]);
-  assert.deepEqual(unpickedInPlan({ channels: [{ channel: "AI calling" }] }, "Email"), ["AI calls"]);
-  assert.deepEqual(unpickedInPlan(null, "Email"), []);
-  assert.match(channelsMismatchNote(execution, "AI calls") ?? "", /^Plan mentions channels you've unticked \(Email, WhatsApp\) — regenerate\?$/);
+  const none = { unticked: [], missing: [] };
+  assert.deepEqual(planMismatch(execution, "Email, WhatsApp"), none);
+  assert.deepEqual(planMismatch(execution, "Email"), { unticked: ["WhatsApp"], missing: [] });
+  assert.deepEqual(planMismatch(execution, "Email, WhatsApp, AI calls"), { unticked: [], missing: ["AI calls"] });
+  assert.deepEqual(planMismatch(execution, `Email, WhatsApp, ${LANDING_CHANNEL}`), { unticked: [], missing: [LANDING_CHANNEL] });
+  // Old checklists (nothing ticked) never mismatch, whatever the plan has.
+  assert.deepEqual(planMismatch(execution, ""), none);
+  assert.deepEqual(planMismatch({ channels: [{ channel: "Quickhowl AI calls" }, { channel: "Email" }] }, "Email"), { unticked: ["AI calls"], missing: [] });
+  assert.deepEqual(planMismatch({ channels: [{ channel: "Email" }, { channel: "pSEO pages" }] }, "Email"), { unticked: [LANDING_CHANNEL], missing: [] });
+  assert.deepEqual(planMismatch(null, "Email"), none);
+
   assert.equal(channelsMismatchNote(execution, "Email, WhatsApp"), null);
+  assert.equal(
+    channelsMismatchNote(execution, "Email, AI calls"),
+    "Plan doesn't match your channels — regenerate? It still has WhatsApp. It has no AI calls."
+  );
 });
