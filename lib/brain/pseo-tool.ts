@@ -1,0 +1,177 @@
+import "server-only";
+
+// Live, server-side calls to the pSEO tool's RevenueOS integration API
+// (the standalone revenueos_pseo app — a SEPARATE tool from the Landing Page one).
+// The key never reaches the browser: the page and the seo-pages server actions call
+// these; the client only ever talks to our own actions. Base + key come from env so
+// they can change without a code edit. Reads (projects / plans / entries) go straight
+// to Supabase (lib/brain/pseo.ts); these are only the WRITES that must go through the
+// tool — ensuring the account, creating a project, planning, and publishing.
+
+function base(): string {
+  return (process.env.PSEO_TOOL_URL ?? "https://revenueospseo.forgegrowth.agency").replace(/\/+$/, "");
+}
+
+function key(): string {
+  return process.env.PSEO_TOOL_KEY ?? "";
+}
+
+type Result<T> = { ok: boolean; status: number; data: T };
+
+async function psFetch<T = Record<string, unknown>>(path: string, init?: RequestInit): Promise<Result<T>> {
+  if (!key()) return { ok: false, status: 503, data: { error: "pSEO tool key not configured" } as T };
+  try {
+    const res = await fetch(`${base()}/api/v1/integrations/revenueos${path}`, {
+      ...init,
+      headers: { "X-RevenueOS-Key": key(), "Content-Type": "application/json", ...(init?.headers ?? {}) },
+      cache: "no-store",
+    });
+    const data = (await res.json().catch(() => ({}))) as T;
+    return { ok: res.ok, status: res.status, data };
+  } catch {
+    return { ok: false, status: 0, data: { error: "pSEO tool unreachable" } as T };
+  }
+}
+
+export type PsProjectSummary = {
+  id: string;
+  companyName: string | null;
+  sourceUrl: string | null;
+  liveUrl: string | null;
+  githubRepo: string | null;
+  createdAt: string | null;
+};
+
+function mapProjects(raw: unknown): PsProjectSummary[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((p) => {
+    const o = (p ?? {}) as Record<string, unknown>;
+    return {
+      id: String(o.id ?? ""),
+      companyName: (o.company_name as string) ?? null,
+      sourceUrl: (o.source_url as string) ?? null,
+      liveUrl: (o.live_url as string) ?? null,
+      githubRepo: (o.github_repo as string) ?? null,
+      createdAt: (o.created_at as string) ?? null,
+    };
+  });
+}
+
+export type PsAccount = {
+  /** The tool has an account for this project (created from the project's own credentials). */
+  exists: boolean;
+  /** null when the tool is unreachable or not configured — i.e. we genuinely don't know. */
+  known: boolean;
+  email: string | null;
+  projects: PsProjectSummary[];
+};
+
+/**
+ * Ensure the project's account exists in the tool — created from the project's own email + password,
+ * the same way Email / Calls / WhatsApp / Landing Page auto-provision. Idempotent. Never throws.
+ */
+export async function psEnsureAccount(clientRef: string, email: string | null, password: string | null): Promise<PsAccount> {
+  const r = await psFetch<{ exists?: boolean; email?: string | null; projects?: unknown }>(`/account`, {
+    method: "POST",
+    body: JSON.stringify({ client_reference: clientRef, email, password }),
+  });
+  if (r.ok) {
+    return { exists: Boolean(r.data.exists), known: true, email: r.data.email ?? email ?? null, projects: mapProjects(r.data.projects) };
+  }
+  const unreachable = r.status === 0 || r.status === 503;
+  return { exists: false, known: !unreachable, email: null, projects: [] };
+}
+
+export type PsCreateProjectResult = {
+  ok: boolean;
+  projectId: string | null;
+  warnings: string[];
+  error?: string;
+};
+
+/**
+ * Create a pSEO project from the customer's existing website URL. Ensures the account on first use.
+ * Reuses the tool's own POST /api/pseo/external-projects pipeline. email + password mint the user token.
+ */
+export async function psCreateProject(input: {
+  clientRef: string;
+  email: string;
+  password: string;
+  websiteUrl: string;
+  companyName?: string;
+}): Promise<PsCreateProjectResult> {
+  const r = await psFetch<{ project?: { id?: string }; warnings?: unknown; error?: string }>(`/project`, {
+    method: "POST",
+    body: JSON.stringify({
+      client_reference: input.clientRef,
+      email: input.email,
+      password: input.password,
+      websiteUrl: input.websiteUrl,
+      companyName: input.companyName,
+    }),
+  });
+  if (!r.ok || !r.data.project?.id) {
+    return {
+      ok: false,
+      projectId: null,
+      warnings: [],
+      error: r.data?.error ?? (r.status === 0 ? "pSEO tool unreachable" : "Couldn't create the project"),
+    };
+  }
+  const warnings = Array.isArray(r.data.warnings) ? r.data.warnings.map((w) => String(w)) : [];
+  return { ok: true, projectId: r.data.project.id, warnings };
+}
+
+export type PsPlanResult = { ok: boolean; error?: string };
+
+/**
+ * Generate a content plan (keyword entries) for a pSEO project. Reuses the tool's POST /api/pseo/plans.
+ */
+export async function psGeneratePlan(input: {
+  clientRef: string;
+  email: string;
+  password: string;
+  projectId: string;
+}): Promise<PsPlanResult> {
+  const r = await psFetch<{ error?: string }>(`/plan`, {
+    method: "POST",
+    body: JSON.stringify({
+      client_reference: input.clientRef,
+      email: input.email,
+      password: input.password,
+      projectId: input.projectId,
+    }),
+  });
+  if (r.ok) return { ok: true };
+  return { ok: false, error: r.data?.error ?? (r.status === 0 ? "pSEO tool unreachable" : "Couldn't generate the plan") };
+}
+
+export type PsPublishResult = { ok: boolean; error?: string };
+
+/**
+ * Publish one planned entry: generate + commit + go live. The tool enqueues it (HTTP 202) and the
+ * entry's generation_status column tracks progress — the page polls that via lib/brain/pseo.ts.
+ */
+export async function psPublish(input: {
+  clientRef: string;
+  email: string;
+  password: string;
+  projectId: string;
+  entryId: string;
+  regenerate?: boolean;
+}): Promise<PsPublishResult> {
+  const r = await psFetch<{ error?: string }>(`/publish`, {
+    method: "POST",
+    body: JSON.stringify({
+      client_reference: input.clientRef,
+      email: input.email,
+      password: input.password,
+      projectId: input.projectId,
+      entryId: input.entryId,
+      regenerate: input.regenerate === true,
+    }),
+  });
+  // 202 Accepted is the success path (the job was queued).
+  if (r.ok) return { ok: true };
+  return { ok: false, error: r.data?.error ?? (r.status === 0 ? "pSEO tool unreachable" : "Couldn't publish the page") };
+}
