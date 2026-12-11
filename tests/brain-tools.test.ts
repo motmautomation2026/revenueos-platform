@@ -385,22 +385,25 @@ test("email plan: sequence, schedule and recipients from the Brain's request, no
   assert.equal(htmlToText("<p>a&nbsp;b&zwnj;</p>"), "a b");
 });
 
-test("sending: the whole sequence counts, and a next email two hours past due is overdue", () => {
-  // Anvixa on 21 Oct: email 1 sent to 5 people, email 2 due 19 Oct and still queued.
-  const stats = { recipients: 5, messages: 10, sent: 5, failed: 0, nextDueAt: "2026-10-19T05:59:55Z", status: "Running" };
-  const now = Date.parse("2026-10-21T08:00:00Z");
-  assert.deepEqual(sendingProgress(stats, 3, now), {
-    total: 15,
-    sent: 5,
+test("sending: counts the messages that exist; waiting is PLANNED + SCHEDULED; a safety hold is not overdue", () => {
+  // quickhowl-3e11e3, 11 Dec: 644 messages = SENT 465, SCHEDULED 62, PLANNED 14, UNKNOWN_OUTCOME 54, SKIPPED 49.
+  const stats = { messages: 644, sent: 465, failed: 0, waiting: 76, nextDueAt: "2026-12-09T05:00:00Z", status: "Running" };
+  const now = Date.parse("2026-12-11T08:00:00Z");
+  assert.deepEqual(sendingProgress(stats, now), {
+    total: 644,
+    sent: 465,
     failed: 0,
-    toSend: 10,
-    overdueSince: "2026-10-19T05:59:55Z",
+    toSend: 76,
+    overdueSince: "2026-12-09T05:00:00Z",
+    held: false,
     finished: false,
   });
-  // Within two hours of the due time it is not overdue yet; without the plan the tool's own count is used.
-  assert.equal(sendingProgress(stats, 3, Date.parse("2026-10-19T07:00:00Z")).overdueSince, null);
-  assert.equal(sendingProgress(stats, null, now).total, 10);
-  // Everything sent: finished, never overdue.
-  const done = sendingProgress({ ...stats, sent: 15, messages: 15 }, 3, now);
-  assert.deepEqual([done.toSend, done.finished, done.overdueSince], [0, true, null]);
+  // Within two hours of the due time it is not overdue yet.
+  assert.equal(sendingProgress(stats, Date.parse("2026-12-09T06:00:00Z")).overdueSince, null);
+  // An ACTIVE safety hold: paused, never "overdue".
+  const held = sendingProgress(stats, now, true);
+  assert.deepEqual([held.held, held.overdueSince], [true, null]);
+  // Nothing waiting: finished, never overdue or held.
+  const done = sendingProgress({ ...stats, waiting: 0 }, now, true);
+  assert.deepEqual([done.toSend, done.finished, done.overdueSince, done.held], [0, true, null, false]);
 });

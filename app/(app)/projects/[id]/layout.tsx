@@ -48,6 +48,7 @@ async function sidebarBadges(projectId: string): Promise<SidebarBadges | null> {
         ? `${count(totals.email.sent, "email", "emails")} · ${count(totals.email.people, "person", "people")}`
         : tools.email ? "Being prepared" : null,
     calls: totals?.calls.total ? count(totals.calls.total, "call", "calls") : tools.calls ? "No calls yet" : null,
+    whatsapp: totals?.whatsapp.sent ? `${number.format(totals.whatsapp.sent)} sent` : null,
   };
 }
 

@@ -33,6 +33,8 @@ export type SidebarBadges = {
   research: string | null;
   email: string | null;
   calls: string | null;
+  /** Tool-confirmed WhatsApp messages sent, e.g. "175 sent". Null: none. */
+  whatsapp: string | null;
 };
 
 type Item = {
@@ -170,7 +172,8 @@ export function ProjectSidebar({
           key: "whatsapp",
           href: `${base}/execution/whatsapp${runQuery}`,
           label: "WhatsApp",
-          hint: "WhatsApp tool",
+          // Not a Brain plan task, so no "Not in this month's plan" fallback: just the tool name until something is sent.
+          ...(badges?.whatsapp ? toolHint("WhatsApp tool", badges.whatsapp) : { hint: "WhatsApp tool" }),
           icon: MessageCircle,
           state: execution,
         },

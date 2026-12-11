@@ -585,8 +585,13 @@ export type EmailStats = {
   messages: number;
   /** Handed to the mail provider and accepted. */
   sent: number;
-  /** Still to go out: later emails in the sequence. */
+  /** Still to go out: PLANNED + SCHEDULED. */
   waiting: number;
+  /** UNKNOWN_OUTCOME: handed over, but the tool never confirmed it went out. */
+  unconfirmed: number;
+  /** SKIPPED: follow-ups the tool cancelled (bounce, reply, opt-out), never sent. */
+  skipped: number;
+  /** FAILED only. */
   failed: number;
   firstSentAt: string | null;
   lastSentAt: string | null;
@@ -659,8 +664,7 @@ export async function loadEmailStats(campaignIds: string[]): Promise<Map<string,
         .reduce((sum, r) => sum + r.count, 0);
       const failureReasons = allFailureReasons.filter((r) => !/replied/i.test(r.label));
       const sent = int(row.accepted);
-      const failedRaw = Math.max(int(byStatus.FAILED), allFailureReasons.reduce((sum, r) => sum + r.count, 0));
-      const failed = Math.max(0, failedRaw - repliedFromFailures);
+      const failed = int(byStatus.FAILED);
       const replies = Math.max(int(row.replies), repliedFromFailures);
       result.set(text(row.campaign_id), {
         campaignId: text(row.campaign_id),
@@ -668,7 +672,9 @@ export async function loadEmailStats(campaignIds: string[]): Promise<Map<string,
         recipients: int(row.recipients),
         messages: int(row.messages),
         sent,
-        waiting: Math.max(0, int(row.messages) - sent - failed - repliedFromFailures),
+        waiting: int(byStatus.PLANNED) + int(byStatus.SCHEDULED),
+        unconfirmed: int(byStatus.UNKNOWN_OUTCOME),
+        skipped: int(byStatus.SKIPPED),
         failed,
         firstSentAt: text(row.first_accepted_at) || null,
         lastSentAt: text(row.last_accepted_at) || null,
@@ -723,6 +729,20 @@ export async function loadDeliverability(campaignIds: string[]): Promise<Deliver
     return [];
   }
 }
+
+/** True when any of the customer's email-tool mailboxes has an ACTIVE safety hold (CRM 028's view). */
+export const loadEmailSafetyHold = cache(async (customer: string): Promise<boolean> => {
+  try {
+    const { count } = await createAdminClient()
+      .from("brain_email_mailboxes")
+      .select("*", { count: "exact", head: true })
+      .eq("customer", customer)
+      .eq("safety_hold", true);
+    return (count ?? 0) > 0;
+  } catch {
+    return false;
+  }
+});
 
 /**
  * The customer's numbers across ALL its runs, from one source each (see lib/brain/totals.ts).

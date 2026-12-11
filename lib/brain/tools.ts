@@ -410,14 +410,18 @@ export function callScriptOf(output: unknown): CallScript | null {
   };
 }
 
-/** How far sending is, over the whole sequence (every recipient x every email), from the email tool's counts. */
+/** How far sending is, from the email tool's message statuses. */
 export type SendingProgress = {
+  /** Messages that exist in the email tool (not enrolled × steps: it creates each follow-up as it goes). */
   total: number;
   sent: number;
   failed: number;
+  /** PLANNED + SCHEDULED. */
   toSend: number;
   /** When the next email was due, if that is more than OVERDUE_AFTER_MS ago and it has still not gone out. */
   overdueSince: string | null;
+  /** A mailbox has an ACTIVE safety hold: sending is paused, so late is not "overdue". */
+  held: boolean;
   finished: boolean;
 };
 
@@ -425,20 +429,19 @@ export type SendingProgress = {
 export const OVERDUE_AFTER_MS = 2 * 60 * 60 * 1000;
 
 export function sendingProgress(
-  stats: { recipients: number; messages: number; sent: number; failed: number; nextDueAt: string | null; status: string },
-  sequenceLength: number | null,
-  now: number
+  stats: { messages: number; sent: number; failed: number; waiting: number; nextDueAt: string | null; status: string },
+  now: number,
+  held = false
 ): SendingProgress {
-  // The tool only creates the next message for each recipient, so its own count stops at the next step.
-  const total = sequenceLength && stats.recipients ? Math.max(stats.recipients * sequenceLength, stats.messages) : stats.messages;
-  const toSend = Math.max(0, total - stats.sent - stats.failed);
+  const toSend = stats.waiting;
   const due = stats.nextDueAt ? Date.parse(stats.nextDueAt) : NaN;
   return {
-    total,
+    total: stats.messages,
     sent: stats.sent,
     failed: stats.failed,
     toSend,
-    overdueSince: toSend > 0 && Number.isFinite(due) && now - due > OVERDUE_AFTER_MS ? stats.nextDueAt : null,
+    overdueSince: !held && toSend > 0 && Number.isFinite(due) && now - due > OVERDUE_AFTER_MS ? stats.nextDueAt : null,
+    held: held && toSend > 0,
     finished: toSend === 0 || /^complet/i.test(stats.status),
   };
 }

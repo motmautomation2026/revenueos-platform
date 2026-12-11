@@ -5,6 +5,7 @@
  *   sent           = what the tool confirms it sent (email SENT, WhatsApp sent/delivered/read, calls placed);
  *                    email UNKNOWN_OUTCOME and SKIPPED are counted on their own, never as sent
  *   people reached = distinct CRM contacts in brain_results_lead (CRM 027), per channel and overall
+ *   interested     = distinct contacts brain_results_lead marks interested, on any channel
  *   calls          = brain_results_call (CRM 032), one row per call, counted by status
  */
 
@@ -22,6 +23,8 @@ export type CustomerTotals = {
   whatsapp: ChannelPeople & { sent: number };
   /** Distinct contacts reached on any channel. */
   reached: number;
+  /** Distinct contacts interested on any channel (one person interested on two channels counts once). */
+  interested: number;
 };
 
 function people(rows: LeadRow[]): ChannelPeople {
@@ -65,6 +68,7 @@ export function summariseTotals(input: {
     },
     whatsapp: { ...people(byChannel("whatsapp")), sent: input.whatsappSent },
     reached: new Set(input.leads.map((r) => r.contact_id)).size,
+    interested: new Set(input.leads.filter((r) => r.interested).map((r) => r.contact_id)).size,
   };
 }
 
@@ -79,6 +83,20 @@ export function emailLine(e: CustomerTotals["email"]) {
     e.skipped ? `${number.format(e.skipped)} skipped` : "",
   ]
     .filter(Boolean)
+    .join(" · ");
+}
+
+/** "1 call · 1 WhatsApp": interested people per channel (a person on two channels is in both). */
+export function interestedLine(t: CustomerTotals) {
+  return (
+    [
+      [t.email.interested, "email"],
+      [t.calls.interested, "call"],
+      [t.whatsapp.interested, "WhatsApp"],
+    ] as const
+  )
+    .filter(([n]) => n > 0)
+    .map(([n, channel]) => `${number.format(n)} ${channel}`)
     .join(" · ");
 }
 
