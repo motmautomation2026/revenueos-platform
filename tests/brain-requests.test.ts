@@ -115,7 +115,8 @@ test("'Try again' on an old request is not reported as a missing worker straight
 test("the published month plan is read as tasks by week", () => {
   const view = buildRequestView(
     row({ status: "awaiting_approval", plan: PLAN, plan_errors: ["T2 has no earlier contacts task."], month: "2026-10" }),
-    NOW
+    NOW,
+    true // the admin view
   );
   assert.equal(view.plan?.tasks.length, 2);
   assert.deepEqual(view.plan?.tasks[1], {
@@ -224,7 +225,9 @@ test("a plan whose email or calls have no people-search step before them can nev
   assert.match(planAnswerProblem("override", "go anyway", 3, problems.length)!, /cannot be approved: ask for changes/);
   assert.match(planAnswerProblem("yes", "", 0, problems.length)!, /cannot be approved/);
   assert.equal(planAnswerProblem("changes", "plan: add a contacts task", 3, problems.length), null);
-  assert.match(suggestedChange(broken), /all four tools in this order: 1\) a QuickICP accounts task .* 2\) a QuickICP contacts task/);
+  assert.match(suggestedChange(broken), /these tools in this order: 1\) a QuickICP accounts task .* 2\) a QuickICP contacts task/);
+  assert.match(suggestedChange(broken), /3\) an Email Agent emails task and a Quickhowl calls task/);
+  assert.match(suggestedChange(broken, ["email"]), /3\) an Email Agent emails task, after/);
 
   const fixed = [...broken.slice(0, 2), { id: "T3", agent: "QuickICP", outputType: "contacts", dependsOn: ["T1"] },
     { id: "T4", agent: "Quickhowl", outputType: "calls", dependsOn: ["T3", "T2"] },
@@ -240,7 +243,7 @@ test("a plan whose email or calls have no people-search step before them can nev
   assert.match(brain, /has no number\\\. Tool tasks run by a count\|which does not exist\|"\s*\n\s*r"is not enabled for this customer\|only has:/);
 });
 
-test("every month plan must use all four connected tools, in order", async () => {
+test("an older plan (no channels published) must use the old four tools, in order", async () => {
   const { compulsoryProblems } = await import("../lib/brain/requests");
   const all = [
     { id: "T1", agent: "QuickICP", outputType: "accounts", dependsOn: [] },
@@ -255,11 +258,70 @@ test("every month plan must use all four connected tools, in order", async () =>
   }
   const peopleFirst = all.map((task) => (task.id === "T2" ? { ...task, dependsOn: [] } : task));
   assert.deepEqual(compulsoryProblems(peopleFirst, []), ["T2 (find people) must come after the step that finds companies."]);
-  // The Brain's worker requires the same four steps.
+});
+
+test("compulsory steps follow the ticked channels; the Brain's worker has the same steps (parity)", async () => {
+  const { compulsoryProblems, requiredSteps, REQUIRED_STEPS, OUTREACH_STEPS, LEGACY_CHANNELS } = await import("../lib/brain/requests");
+  const base = [
+    { id: "T1", agent: "QuickICP", outputType: "accounts", dependsOn: [] },
+    { id: "T2", agent: "QuickICP", outputType: "contacts", dependsOn: ["T1"] },
+    { id: "T3", agent: "Email Agent", outputType: "emails", dependsOn: ["T2"] },
+  ];
+  // QuickICP, 2026-12-11: Email ticked only, no AI calls in the plan -> nothing compulsory.
+  assert.deepEqual(compulsoryProblems(base, [], ["email"]), []);
+  assert.ok(compulsoryProblems(base.slice(0, 2), [], ["email"]).some((p) => /an email campaign/.test(p)));
+  // No answer = all three ticked (master_agent publishes all three) -> calls AND WhatsApp required.
+  const missing = compulsoryProblems(base, [], ["email", "whatsapp", "call"]).filter((p) => /Every month plan/.test(p));
+  assert.equal(missing.length, 2);
+  assert.ok(missing.some((p) => /AI calls \(Quickhowl\)/.test(p)) && missing.some((p) => /WhatsApp messages/.test(p)));
+  // An older plan with no channels: exactly the old four steps.
+  assert.deepEqual(requiredSteps(null).map((s) => s.agent), ["QuickICP", "QuickICP", "Email Agent", "Quickhowl"]);
+  assert.deepEqual(requiredSteps([]), requiredSteps(undefined));
+  // The plan's channels are read from the published plan.
+  assert.deepEqual(readMonthPlan({ ...(PLAN as Record<string, unknown>), channels: ["email"] }, null)?.channels, ["email"]);
+  assert.equal(readMonthPlan(PLAN, null)?.channels, null);
+
+  // Parity with brain/platform_approval.py: the same steps, channel names and legacy rule.
   const brain = readFileSync("brain/platform_approval.py", "utf8");
-  for (const [agent, output] of [["QuickICP", "accounts"], ["QuickICP", "contacts"], ["Email Agent", "emails"], ["Quickhowl", "calls"]]) {
-    assert.ok(brain.includes(`("${agent}", "${output}",`), `${agent} ${output}`);
+  for (const step of REQUIRED_STEPS) {
+    assert.ok(brain.includes(`("${step.agent}", "${step.outputType}", "${step.words}")`), `${step.agent} ${step.outputType}`);
   }
+  for (const [channel, step] of Object.entries(OUTREACH_STEPS)) {
+    assert.ok(brain.includes(`"${channel}": ("${step.agent}", "${step.outputType}", "${step.words}")`), channel);
+  }
+  const brainOutreach = brain.match(/^OUTREACH_STEPS = \{([\s\S]*?)\}$/m)?.[1] ?? "";
+  assert.equal(brainOutreach.match(/"\w+": \(/g)?.length, Object.keys(OUTREACH_STEPS).length, "no extra Brain outreach step");
+  assert.ok(brain.includes(`LEGACY_CHANNELS = (${LEGACY_CHANNELS.map((c) => `"${c}"`).join(", ")})`));
+  // master_agent publishes the ticked channels with the plan.
+  assert.match(readFileSync("brain/master_agent.py", "utf8"), /"channels": chosen_channels\(state\["engagement_settings"\]\)/);
+});
+
+test("customers never see the plan's problems: only 'needs another try'", async () => {
+  const { retryNote } = await import("../lib/brain/requests");
+  const waiting = row({
+    status: "awaiting_approval",
+    plan: PLAN,
+    plan_errors: ["T10 is a recurring review; it must start in week 1."],
+    brain_message: "This plan is missing a compulsory step and cannot be approved: T4 ...",
+  });
+  const customer = buildRequestView(waiting, NOW);
+  assert.deepEqual(customer.planErrors, []);
+  assert.deepEqual(customer.compulsory, []);
+  assert.equal(customer.brainMessage, null);
+  assert.equal(customer.needsRetry, true);
+  assert.ok(!JSON.stringify(customer).includes("recurring review"), "no plan error anywhere in the customer view");
+  const admin = buildRequestView(waiting, NOW, true);
+  assert.deepEqual(admin.planErrors, ["T10 is a recurring review; it must start in week 1."]);
+  assert.ok(admin.compulsory.length > 0 && admin.brainMessage);
+  const clean = buildRequestView(row({ status: "awaiting_approval", plan: { ...(PLAN as Record<string, unknown>), channels: ["email"],
+    tasks: [{ task_id: "T1", agent: "QuickICP", output_type: "accounts", depends_on: [] },
+      { task_id: "T2", agent: "QuickICP", output_type: "contacts", depends_on: ["T1"] },
+      { task_id: "T3", agent: "Email Agent", output_type: "emails", depends_on: ["T2"] }] } }), NOW);
+  assert.equal(clean.needsRetry, false, "a clean plan is simply approved");
+  // Retry's note is built on the server, from the problems, and fits the answer limit.
+  const note = retryNote(admin.plan!, admin.compulsory, admin.planErrors);
+  assert.equal(planAnswerProblem("changes", note, 1, admin.compulsory.length), null);
+  assert.match(note, /recurring review/);
 });
 
 test("weekly mode: the month numbers the Brain suggests are read; none = null (WEEKLY_MODE off)", () => {

@@ -1,6 +1,7 @@
 # RevenueOS platform: rules for Claude
 
-The Brain (`brain/`) has its own rules in `brain/CLAUDE.md`; changes there are synced by patches only.
+The Brain (`brain/`) has its own rules in `brain/CLAUDE.md`; it lives only here since 2026-12-09 (no separate
+repo, no patch sync): edit it directly.
 
 ## Outreach channels choice (decisions, 2026-12-11)
 
@@ -35,6 +36,15 @@ The Brain (`brain/`) has its own rules in `brain/CLAUDE.md`; changes there are s
   repair round; still wrong = the run fails with a clear error. A mismatched plan is never saved as ready.
 - Round 2 (Brain, done): the Brain reads `CHANNELS` (see `brain/CLAUDE.md`, "Channel choice"); a test keeps
   `CHANNEL_CODES` here and in `brain/intake_adapter.py` in step.
+
+## Month plan approval: who sees what (R0, 2026-12-11)
+
+- Compulsory steps follow the ticked channels (`plan.channels`, see `brain/CLAUDE.md`): an Email-only plan needs no
+  Quickhowl step.
+- `plan_errors`, compulsory problems and the Brain's refusal message reach only the project's owner (the admin:
+  `loadRequest(id, owner)` → `buildRequestView(..., admin)`), in a "Details (admin only)" section. Everyone else gets
+  `needsRetry` only: "The plan needs another try — Retry". Retry sends a change request whose note the server builds
+  from the plan's own problems (`retryNote`); it is never shown.
 
 ## Checklist secrets
 

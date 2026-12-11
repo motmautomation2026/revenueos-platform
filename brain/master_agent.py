@@ -1162,7 +1162,9 @@ def main(document_path: str = "data/extracted.txt") -> None:
                 print("  -", error)
         # Code decides: a plain 'yes' is refused while rules are broken; 'override' needs a reason.
         if platform:
-            shown = {**state, "month_plan": {**state["month_plan"].model_dump(mode="json"), **targets}} if targets else state
+            # plan.channels: the ticked channels, so the platform and compulsory_problems require the same steps.
+            shown = {**state, "month_plan": {**state["month_plan"].model_dump(mode="json"), **targets,
+                                             "channels": chosen_channels(state["engagement_settings"])}}
             reader = platform.reader(shown, errors)
             approval, errors_at_approval = ask_approval(errors, read=reader), errors
             approver = reader.approved_by or approver

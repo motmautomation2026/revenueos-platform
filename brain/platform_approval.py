@@ -52,15 +52,24 @@ PENDING_APPROVER = "platform (pending)"
 APPROVER_MAX = 80                    # same limit as plan_approval.APPROVER_MAX
 
 
-# Every month plan must use all four connected tools, in this order: find companies -> find people
-# (email + phone) -> email campaign and AI calls; and no task may be one that can never run. Such a
-# plan is never approved, not even with "override". The platform's lib/brain/requests.ts
-# (compulsoryProblems) has the same rule.
+# Every month plan must find companies -> find people (email + phone) -> one outreach step per channel the
+# customer ticked (the published plan's `channels`, from master_agent); and no task may be one that can never
+# run. Such a plan is never approved, not even with "override". The platform's lib/brain/requests.ts
+# (compulsoryProblems) has the same rule; a platform test keeps the two in step.
 NEEDS_PEOPLE = ("Quickhowl", "Email Agent")
 REQUIRED_STEPS = (("QuickICP", "accounts", "find companies (QuickICP)"),
-                  ("QuickICP", "contacts", "find people with email and phone (QuickICP contacts)"),
-                  ("Email Agent", "emails", "an email campaign (Email Agent)"),
-                  ("Quickhowl", "calls", "AI calls (Quickhowl)"))
+                  ("QuickICP", "contacts", "find people with email and phone (QuickICP contacts)"))
+OUTREACH_STEPS = {"email": ("Email Agent", "emails", "an email campaign (Email Agent)"),
+                  "call": ("Quickhowl", "calls", "AI calls (Quickhowl)"),
+                  "whatsapp": ("WhatsApp Agent", "messages", "WhatsApp messages (WhatsApp Agent)")}
+# A plan published before `channels` existed: exactly the old rule (email + AI calls).
+LEGACY_CHANNELS = ("email", "call")
+
+
+def required_steps(channels) -> tuple:
+    """accounts + contacts + one outreach step per ticked channel; no known channel = the old rule."""
+    chosen = [c for c in OUTREACH_STEPS if c in (channels or ())] or list(LEGACY_CHANNELS)
+    return REQUIRED_STEPS + tuple(OUTREACH_STEPS[c] for c in chosen)
 COMPULSORY_ERRORS = re.compile(r"has no number\. Tool tasks run by a count|which does not exist|"
                                r"is not enabled for this customer|only has:")
 
@@ -91,7 +100,8 @@ def compulsory_problems(plan: dict | None, errors: list[str]) -> list[str]:
         return any(t.get("agent") == agent and t.get("output_type") == output_type for t in tasks.values())
 
     steps = [f"The plan has no step to {words}. Every month plan must have it."
-             for agent, output_type, words in REQUIRED_STEPS if not has(agent, output_type)]
+             for agent, output_type, words in required_steps((plan or {}).get("channels"))
+             if not has(agent, output_type)]
     order = [f"{task_id} (find people) must come after the step that finds companies."
              for task_id, task in tasks.items()
              if task.get("agent") == "QuickICP" and task.get("output_type") == "contacts"
@@ -489,6 +499,18 @@ def selftest() -> None:
                                            {"task_id": "T4", "agent": "Quickhowl", "output_type": "calls", "depends_on": ["T2"]},
                                            {"task_id": "T6", "agent": "Email Agent", "output_type": "emails", "depends_on": ["T2"]}]}
     expect("all four tools, in order, means nothing is compulsory", compulsory_problems(fixed, []) == [])
+    # The ticked channels (published as plan.channels) decide the outreach steps; no channels = the old rule.
+    email_only = {"channels": ["email"], "tasks": [t for t in fixed["tasks"] if t["agent"] != "Quickhowl"]}
+    expect("an email-only plan without AI calls passes", compulsory_problems(email_only, []) == [])
+    expect("email-only still needs its email step",
+           any("an email campaign" in p for p in compulsory_problems(
+               {"channels": ["email"], "tasks": fixed["tasks"][:2]}, [])))
+    all_three = {**fixed, "channels": ["email", "whatsapp", "call"]}
+    expect("no answer (all three ticked) also requires WhatsApp",
+           [p for p in compulsory_problems(all_three, []) if "Every month plan" in p]
+           == ["The plan has no step to WhatsApp messages (WhatsApp Agent). Every month plan must have it."])
+    expect("an older plan with no channels keeps the old four steps",
+           compulsory_problems(fixed, []) == [] and compulsory_problems({**fixed, "channels": []}, []) == [])
     loose = {"tasks": [{**t, "depends_on": []} if t["task_id"] == "T2" else t for t in fixed["tasks"]]}
     expect("people found before the companies are a compulsory problem",
            compulsory_problems(loose, []) == ["T2 (find people) must come after the step that finds companies."])
