@@ -66,12 +66,8 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
   const channelsCard = channels.available && (
     <ChannelsCard projectId={project.id} saved={channels.channels} planNote={channels.planNote} />
   );
-  // Email first: it is the one a new customer always has to fill in.
-  const accountsHref = gaps.email
-    ? `${base}/email`
-    : gaps.calls
-      ? `${base}/calls`
-      : undefined;
+  // Never-block (Build 2): only when no ticked channel can send at all; one missing sender only waits.
+  const accountsHref = gaps.nothingCanSend ? `${base}/credentials` : undefined;
   const saved = readStaging(project);
   const staging = saved.available ? saved : undefined;
   const autoApprove = readAutoApprove(project as { auto_approve_seconds?: number | null });

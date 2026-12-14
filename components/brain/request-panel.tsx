@@ -184,6 +184,7 @@ export function RequestPanel({
           errors={request.planErrors}
           compulsory={request.compulsory}
           needsRetry={request.needsRetry}
+          noSender={request.noSender}
           message={request.brainMessage}
           busy={busy}
           cancel={cancel}
@@ -324,6 +325,7 @@ function Approval({
   errors,
   compulsory,
   needsRetry,
+  noSender,
   message,
   busy,
   cancel,
@@ -337,6 +339,8 @@ function Approval({
   compulsory: string[];
   /** The plan cannot simply be approved; true for everyone, with or without the problems. */
   needsRetry: boolean;
+  /** "Nothing can send yet: connect ..." (never-block): approval waits for a sender, not for a retry. */
+  noSender: string | null;
   message: string | null;
   busy: string | null;
   cancel: React.ReactNode;
@@ -387,6 +391,12 @@ function Approval({
       {message && (
         <p role="status" className="rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-900">
           {message}
+        </p>
+      )}
+
+      {noSender && (
+        <p role="alert" className="rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-900">
+          {noSender} The plan updates by itself a few minutes after you do.
         </p>
       )}
 

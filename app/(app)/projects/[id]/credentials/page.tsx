@@ -9,6 +9,7 @@ import { AccountStatusCard } from "@/components/brain/account-status-card";
 import { TestCallCard } from "@/components/brain/test-call-card";
 import { loadCredentials } from "@/lib/brain/credentials-store";
 import { loadChannels } from "@/lib/brain/channels-store";
+import { loadPlanNeeds } from "@/lib/brain/request-store";
 import { loadCaller } from "@/lib/brain/caller-store";
 import { loadAccountStatus } from "@/lib/brain/account-status";
 import { loadWaCredentials, loadWhatsApp } from "@/lib/brain/whatsapp";
@@ -25,7 +26,11 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
   const { project, user } = await requireProject(id);
   if (project.owner_id !== user.id) notFound();
 
-  const [credentials, { channels }] = await Promise.all([loadCredentials(project.id), loadChannels(project.id)]);
+  const [credentials, { channels }, needs] = await Promise.all([
+    loadCredentials(project.id),
+    loadChannels(project.id),
+    loadPlanNeeds(project.id),
+  ]);
 
   if (!credentials.available || !credentials.configured) {
     return (
@@ -70,6 +75,17 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
           The accounts your ticked channels send from. Passwords are stored encrypted and never shown again. Fewer than
           the plan needs is fine: the plan uses what is connected.
         </p>
+        {needs && (needs.lines.length > 0 || needs.stale) && (
+          <p role="status" className="max-w-3xl text-sm">
+            {needs.lines.length > 0 && (
+              <>
+                <span className="font-medium">Your plan needs</span> {needs.lines.join(", ")}.{" "}
+                <span className="text-muted-foreground">Advice only: the plan runs with what is connected.</span>
+              </>
+            )}
+            {needs.stale && <span className="text-muted-foreground"> Updating after your last change…</span>}
+          </p>
+        )}
       </header>
 
       {email && (

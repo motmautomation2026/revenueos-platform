@@ -69,6 +69,8 @@ export type CampaignView = {
   messages: { version: string; angle: string; cta: string }[];
   goal: number | null;
   changeRule: string;
+  /** Build 2: a ticked channel with 0 capacity, e.g. "waiting for a mailbox" (its tasks start once it is connected). */
+  waiting: string[];
 };
 
 export type Realism = "fits" | "stretch" | "wont_fit";
@@ -83,6 +85,10 @@ export type CampaignPlanView = {
   humanSteps: { who: string; step: string; when: string }[];
   weekStarts: string[];
   reasoning: string;
+  /** Build 2 (brain derive_needs): only what the plan still needs, e.g. "2 more mailboxes". Advice, never a block. */
+  needs: string[];
+  /** A credential was added / removed since: realism and needs are being recalculated (jobs_tick). */
+  stale: boolean;
 };
 
 export type MonthPlanView = {
@@ -103,6 +109,8 @@ export type MonthPlanView = {
   channels: string[] | null;
   /** The campaign plan (R2); null for an older task-list plan. */
   campaignPlan: CampaignPlanView | null;
+  /** Sends this month per ticked channel at full capacity (brain channel_capacity); null = an older plan. */
+  channelCapacity: Record<string, number> | null;
 };
 
 /** The largest month target / lead budget the screen accepts. */
@@ -132,6 +140,7 @@ export function readCampaignPlan(source: Record<string, unknown>): CampaignPlanV
   const goal = record(source.goal);
   const realism = record(source.realism);
   const campaigns = Array.isArray(source.campaigns) ? source.campaigns : [];
+  const tasks = (Array.isArray(source.tasks) ? source.tasks : []).map(record);
   return {
     projectType: source.project_type === "own_product" ? "own_product" : "client",
     signupUrl: text(source.signup_url),
@@ -167,6 +176,11 @@ export function readCampaignPlan(source: Record<string, unknown>): CampaignPlanV
         }),
         goal: wholeNumber(c.goal),
         changeRule: text(c.change_rule),
+        waiting: [
+          ...new Set(
+            tasks.filter((t) => text(record(t.campaign).id) === (text(c.id) || `C${index + 1}`)).map((t) => text(t.waiting))
+          ),
+        ].filter(Boolean),
       };
     }),
     realism: {
@@ -180,7 +194,15 @@ export function readCampaignPlan(source: Record<string, unknown>): CampaignPlanV
     }),
     weekStarts: list(source.week_starts),
     reasoning: text(source.reasoning),
+    needs: list(record(source.needs).lines),
+    stale: source.realism_stale === true,
   };
+}
+
+function readChannelCapacity(value: unknown): Record<string, number> | null {
+  const source = record(value);
+  const entries = Object.entries(source).filter(([channel]) => channel in CONNECT);
+  return entries.length ? Object.fromEntries(entries.map(([channel, n]) => [channel, wholeNumber(n) ?? 0])) : null;
 }
 
 /** The month plan the Brain published (master_agent.MonthPlan), read tolerantly: it is another codebase's JSON. */
@@ -222,6 +244,7 @@ export function readMonthPlan(plan: unknown, revenueAnalysis: unknown): MonthPla
     leadBudget: wholeNumber(source.suggested_target) === null ? null : wholeNumber(source.lead_budget),
     channels: source.channels_source === "checklist" && Array.isArray(source.channels) ? list(source.channels) : null,
     campaignPlan: readCampaignPlan(source),
+    channelCapacity: readChannelCapacity(source.channel_capacity),
   };
 }
 
@@ -250,6 +273,9 @@ export type RequestView = {
   compulsory: string[];
   /** The plan cannot simply be approved (compulsory problems or broken rules). Shown to everyone, without the why. */
   needsRetry: boolean;
+  /** "Nothing can send yet: connect ..." when no ticked channel can send at all (never-block, Build 2); shown to
+   * everyone: connecting a sender fixes it, a retry does not. */
+  noSender: string | null;
   /** What the Brain last said, e.g. why an answer was refused. */
   brainMessage: string | null;
   approvedBy: string | null;
@@ -269,6 +295,7 @@ const EMPTY: RequestView = {
   planErrors: [],
   compulsory: [],
   needsRetry: false,
+  noSender: null,
   brainMessage: null,
   approvedBy: null,
   failedStep: null,
@@ -323,6 +350,7 @@ export function buildRequestView(row: BrainRequestRow | null, now: number = Date
     planErrors: admin ? planErrors : [],
     compulsory: admin ? compulsory : [],
     needsRetry,
+    noSender: plan ? (noSenderProblem(plan.channelCapacity)[0] ?? null) : null,
     // The Brain's refusal message names the problems too.
     brainMessage: admin || !needsRetry ? text(row.brain_message) || null : null,
     approvedBy: row.approved_by,
@@ -379,6 +407,21 @@ const NEEDS_PEOPLE_WORDS: Record<string, string> = {
 /** Rule errors from the Brain's own check that mean a task can never run. */
 export const COMPULSORY_ERRORS =
   /has no number\. Tool tasks run by a count|which does not exist|is not enabled for this customer|only has:/;
+
+// Never-block (Build 2): a ticked channel with 0 capacity only waits ("waiting for a mailbox"); a plan (or a start) is
+// blocked only when NO ticked channel can send at all. The same words as brain/platform_approval.py (CONNECT).
+export const CONNECT = {
+  email: "connect a mailbox (Credentials > Email)",
+  whatsapp: "link a WhatsApp phone (Credentials > WhatsApp)",
+  call: "set up the call account (Credentials > AI calls)",
+} as const;
+
+/** ["Nothing can send yet: connect ..."] when every ticked channel has 0 capacity; [] otherwise (or unknown). */
+export function noSenderProblem(capacity?: Record<string, number> | null): string[] {
+  const ticked = (Object.keys(CONNECT) as (keyof typeof CONNECT)[]).filter((c) => capacity && c in capacity);
+  if (!capacity || !ticked.length || ticked.some((c) => capacity[c] > 0)) return [];
+  return [`Nothing can send yet: ${ticked.map((c) => CONNECT[c]).join(" or ")}.`];
+}
 
 /** Plain sentences, one per compulsory problem. Empty: the plan can be approved (perhaps "anyway"). */
 export function compulsoryProblems(

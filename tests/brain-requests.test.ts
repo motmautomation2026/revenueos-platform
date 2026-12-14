@@ -425,3 +425,45 @@ test("an older task-list plan has no campaign plan; an unknown verdict is null, 
   assert.equal(odd.campaigns[0].id, "C1");
   assert.deepEqual(odd.campaigns[0].weeklyContacts, []);
 });
+
+// ----- Build 2: never-block approval, waiting channels, derive_needs -----
+
+test("never-block: a ticked channel at 0 only waits; nothing can send = the exact 'connect' message, for everyone", async () => {
+  const { noSenderProblem } = await import("../lib/brain/requests");
+  assert.deepEqual(noSenderProblem({ email: 0, call: 600 }), []);
+  assert.deepEqual(noSenderProblem({ email: 0, whatsapp: 0 }), [
+    "Nothing can send yet: connect a mailbox (Credentials > Email) or link a WhatsApp phone (Credentials > WhatsApp).",
+  ]);
+  assert.deepEqual(noSenderProblem(null), [], "an older plan (no capacity published) is never blocked by this");
+  const waiting = {
+    ...CAMPAIGN_PLAN,
+    channels: ["email", "call"],
+    channel_capacity: { email: 0, call: 600 },
+    needs: { mailboxes_needed: 2, mailboxes_connected: 0, call_account: true, lines: ["2 mailboxes"] },
+    realism_stale: true,
+    tasks: [
+      ...CAMPAIGN_PLAN.tasks.slice(0, 2),
+      { task_id: "C1-CALL", agent: "Quickhowl", output_type: "calls", week: 1, depends_on: ["C1-CON"], target: "300 calls", task: "x", campaign: { id: "C1" } },
+      { ...CAMPAIGN_PLAN.tasks[2], campaign: { id: "C1" }, waiting: "waiting for a mailbox" },
+    ],
+  };
+  const view = buildRequestView(row({ status: "awaiting_approval", plan: waiting }), NOW, false);
+  assert.equal(view.noSender, null, "calls can send: approvable");
+  assert.equal(view.needsRetry, false);
+  assert.deepEqual(view.plan?.campaignPlan?.campaigns[0].waiting, ["waiting for a mailbox"]);
+  assert.deepEqual(view.plan?.campaignPlan?.needs, ["2 mailboxes"]);
+  assert.equal(view.plan?.campaignPlan?.stale, true);
+  const none = buildRequestView(row({ status: "awaiting_approval", plan: { ...waiting, channel_capacity: { email: 0, call: 0 } } }), NOW, false);
+  assert.equal(
+    none.noSender,
+    "Nothing can send yet: connect a mailbox (Credentials > Email) or set up the call account (Credentials > AI calls)."
+  );
+  assert.equal(none.needsRetry, false, "a retry cannot fix a missing sender: never 'needs another try'");
+});
+
+test("the 'connect' words are the Brain's own (platform_approval.CONNECT)", async () => {
+  const { CONNECT } = await import("../lib/brain/requests");
+  const brain = readFileSync("brain/platform_approval.py", "utf8");
+  for (const [channel, words] of Object.entries(CONNECT)) assert.ok(brain.includes(`"${channel}": "${words}"`), channel);
+  assert.ok(brain.includes('"Nothing can send yet: " + " or ".join('));
+});

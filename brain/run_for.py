@@ -244,7 +244,7 @@ SENDER_SECURITY = {                       # the email tool accepts only these, o
 }
 SENDER_SETTINGS = ("SMTP_HOST", "SMTP_PORT", "SMTP_SECURITY", "SMTP_USERNAME", "SMTP_PASSWORD",
                    "SMTP_DISPLAY_NAME", "SMTP_IMAP_HOST", "EMAIL_WORKSPACE_NAME", "EMAIL_CAMPAIGN_TYPE",
-                   "EMAIL_TOOL_USER_PASSWORD")
+                   "EMAIL_TOOL_USER_PASSWORD", "EMAIL_MAILBOX_IDS")
 
 
 def sender_of(customer_email: str | None, items: list[dict]) -> dict | None:
@@ -303,7 +303,8 @@ def stored_sender(customer_email: str | None, mailboxes: list[dict], style: str 
     """
     The sending mailbox from the Credentials tab, in sender_of's shape, or None when none is usable. The oldest
     connected one first, else the oldest saved one (moved, not tested yet); removed and failed ones never.
-    shortcut: one mailbox, as the email tool sends a campaign from one (caps.one_mailbox); Build 2 hands it all.
+    It is the mailbox a brand-new account is opened with; the campaign itself sends from every connected one
+    (stored_mailbox_ids).
     """
     login = (customer_email or "").strip().lower()
     usable = [m for m in mailboxes if not m.get("removed_at") and m.get("status") != "failed"
@@ -318,6 +319,16 @@ def stored_sender(customer_email: str | None, mailboxes: list[dict], style: str 
                     "imap_host": public.get("imapHost") or "",
                     "campaign_type": style if style in SENDER_STYLE.values() else "HYPER_PERSONALIZED"}
     return None
+
+
+def stored_mailbox_ids(stored: dict | None) -> list[str]:
+    """
+    The email tool's ids of the project's CONNECTED mailboxes on the Credentials tab, oldest first: every launch is
+    sent with them (EMAIL_MAILBOX_IDS -> the launch's mailbox_ids) and the tool assigns them all to the campaign.
+    [] = none known: the tool then uses every connected mailbox of the workspace.
+    """
+    return [m["public"]["mailboxId"] for m in (stored or {}).get("email") or []
+            if not m.get("removed_at") and m.get("status") == "connected" and (m.get("public") or {}).get("mailboxId")]
 
 
 def read_email_style(client, project_id: str) -> str | None:
@@ -437,7 +448,8 @@ def read_setup(client, project_id: str) -> dict:
         accounts = {**accounts, "calls_user_password": stored["call"]["calls_user_password"]}   # the store first
     return {"accounts": accounts, "sender": read_sender(client, project_id, stored),
             "customer_email": read_customer_email(client, project_id), "staging": read_staging(client, project_id),
-            "caller_line": read_caller_line(client, project_id, stored), "project": read_project_type(client, project_id)}
+            "caller_line": read_caller_line(client, project_id, stored), "project": read_project_type(client, project_id),
+            "mailbox_ids": stored_mailbox_ids(stored)}
 
 
 def read_accounts(client, project_id: str) -> dict | None:
@@ -555,7 +567,8 @@ def prepare_workspace(folder: str, brain_dir: str = BRAIN_DIR) -> str:
 def environment_for(selection: dict, dotenv_customer_key: str | None, accounts: dict | None = None,
                     sender: dict | None = None, customer_email: str | None = None,
                     staging: dict | None = None, test_mode: bool | None = None,
-                    caller_line: dict | None = None, project: dict | None = None) -> dict:
+                    caller_line: dict | None = None, project: dict | None = None,
+                    mailbox_ids: list[str] | None = None) -> dict:
     """
     The values the scripts read, for the chosen project. The customer's naming settings in .env
     are kept only when .env was written for this same customer; for any other customer they are
@@ -625,6 +638,7 @@ def environment_for(selection: dict, dotenv_customer_key: str | None, accounts: 
 
     # Mailbox details are per customer too: always set, so none is ever inherited.
     values.update({setting: "" for setting in SENDER_SETTINGS})
+    values["EMAIL_MAILBOX_IDS"] = ",".join(mailbox_ids or [])  # this customer's connected mailboxes (Credentials tab)
     if sender and values.get("CLIENT_REFERENCE") == "":       # no existing email account for this customer
         values.update({
             "CLIENT_REFERENCE": selection["customer_key"],
@@ -1418,7 +1432,7 @@ def selftest() -> None:
     setup = read_setup(sender_client, new["id"])
     expect("one read gives a customer's whole setup",
            setup == {"accounts": None, "sender": sender, "customer_email": "owner@new.co", "staging": None,
-                     "caller_line": None, "project": None})
+                     "caller_line": None, "project": None, "mailbox_ids": []})
 
     # ---- the Credentials tab first (revenueos_project_credentials), the old fields as fallback ----
     from credentials_crypto import VECTOR_KEY, encrypt_secret, credentials_key
@@ -1449,6 +1463,14 @@ def selftest() -> None:
                stored["sender"] == {"login_email": "owner@new.co", "name": "Tab Sales", "email": "tab@new.co",
                                     "host": "smtp.tab.co", "password": "tab-pw", "mode": "STARTTLS", "port": "587",
                                     "imap_host": "imap.tab.co", "campaign_type": "STANDARD"})
+        expect("the launch gets every CONNECTED mailbox's email-tool id (oldest first; saved / removed ones never), "
+               "and the email step's EMAIL_MAILBOX_IDS carries them",
+               stored_mailbox_ids({"email": [{**m, "public": {**m["public"], "mailboxId": f"mb-{m['address']}"}}
+                                             for m in sorted(mailboxes, key=lambda m: m["created_at"])]})
+               == ["mb-tab@new.co", "mb-late@new.co"]
+               and stored["mailbox_ids"] == []
+               and environment_for(selection, "old-co", mailbox_ids=["mb-1", "mb-2"])["EMAIL_MAILBOX_IDS"] == "mb-1,mb-2"
+               and environment_for(selection, "old-co")["EMAIL_MAILBOX_IDS"] == "")
         expect("its call secrets win over the old plain-text columns, with selects only",
                stored["accounts"]["calls_user_password"] == "stored-pw"
                and stored["caller_line"]["calls_vobiz_auth_token"] == "stored-tok"

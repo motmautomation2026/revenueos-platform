@@ -341,6 +341,13 @@ def selftest() -> bool:
             expect("jobs_tick: 'one' runs in each customer with a run (not the others) through run_for.run_script; "
                    "a dead job anywhere -> exit 2",
                    calls == [("jobs_tick.py", ["one"], "a-1"), ("jobs_tick.py", ["one"], "b-2")] and code == 2)
+            stale = SimpleNamespace(table=lambda name: SimpleNamespace(select=lambda cols: SimpleNamespace(
+                eq=lambda col, value: SimpleNamespace(execute=lambda: SimpleNamespace(
+                    data=[{"customer_key": "c-3"}] if (name, col, value) == ("revenueos_brain_requests",
+                                                                            "plan->>realism_stale", "true") else [])))))
+            expect("jobs_tick: a customer whose month plan is marked realism_stale is ticked too (no run needed); "
+                   "unreadable = none",
+                   jobs_tick.stale_customers(stale) == {"c-3"} and jobs_tick.stale_customers("db") == set())
 
             log = open(os.path.join(folder, f"brain-{datetime.date.today().isoformat()}.log"), encoding="utf-8").read()
             expect("one log line per job (WARNING for retry / dead)",

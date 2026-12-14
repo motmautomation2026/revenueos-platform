@@ -350,11 +350,13 @@ def selftest_email() -> bool:
                and email_tool.pick_samples(people[:2]) == ["a1", "a2"])
 
         # F0b. build_launch_request: sample_recipients for HYPER only (real function, content given, no LLM)
-        saved = {name: os.environ.get(name) for name in ("EMAIL_TOOL_USER_EMAIL", "CLIENT_REFERENCE", "EMAIL_CAMPAIGN_TYPE")}
+        saved = {name: os.environ.get(name) for name in ("EMAIL_TOOL_USER_EMAIL", "CLIENT_REFERENCE", "EMAIL_CAMPAIGN_TYPE",
+                                                         "EMAIL_MAILBOX_IDS")}
         saved_test_mode = email_tool.TEST_MODE
         try:
             os.environ.update({"EMAIL_TOOL_USER_EMAIL": "selftest@test.example", "CLIENT_REFERENCE": "selftest-client"})
             os.environ.pop("EMAIL_CAMPAIGN_TYPE", None)
+            os.environ.pop("EMAIL_MAILBOX_IDS", None)
             email_tool.TEST_MODE = False                 # real recipients (only 3 '+' copies in test mode)
             people_rows = [{"id": 970 + i, "full_name": f"Name{i} X", "email": f"n{i}@prospect.test", "job_position": title,
                             "location": "Pune, Maharashtra, India",
@@ -363,13 +365,17 @@ def selftest_email() -> bool:
                                                                  ("Core", "COO"), ("Dune", "CTO")])]
             hyper, _ = email_tool.build_launch_request(people_rows, understanding={"customer_name": "Selftest"},
                                                        work_order={}, write=lambda: three())
-            os.environ["EMAIL_CAMPAIGN_TYPE"] = "STANDARD"
+            no_ids = "mailbox_ids" not in hyper
+            os.environ.update({"EMAIL_CAMPAIGN_TYPE": "STANDARD", "EMAIL_MAILBOX_IDS": "mb-1, mb-2,,mb-3"})
             plain, _ = email_tool.build_launch_request(people_rows, understanding={"customer_name": "Selftest"},
                                                        work_order={}, write=lambda: three())
             expect("F0b build_launch_request: HYPER names 4 sample people from 4 companies; STANDARD names none",
                    len(hyper["sample_recipients"]) == 4
                    and len({r["company"] for r in hyper["recipients"] if r["email"] in hyper["sample_recipients"]}) == 4
                    and "sample_recipients" not in plain)
+            expect("F0b build_launch_request: the project's connected mailboxes go as mailbox_ids (3 -> 3); none set = "
+                   "not sent (the tool takes every connected one)",
+                   plain["mailbox_ids"] == ["mb-1", "mb-2", "mb-3"] and no_ids)
         finally:
             email_tool.TEST_MODE = saved_test_mode
             for name, value in saved.items():

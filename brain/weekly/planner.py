@@ -19,7 +19,7 @@ nothing added and nothing closed here (a new month's load closes them: orch/load
     campaigns a campaign plan (R3): per campaign W{n}-C{k}-ACC -> W{n}-C{k}-CON -> W{n}-C{k}-EMAIL|CALL|WA-A|B, sized by
               that campaign's weekly_contacts / weekly_sends for this Monday (+ catch-up of its own shortfall, <= +30%);
               every channel's capacity is ONE pool shared by the campaigns pro rata (never over-books a mailbox /
-              phone; email counts one mailbox, caps.one_mailbox), people pro rata within the week's lead budget.
+              phone; email counts every connected mailbox), people pro rata within the week's lead budget.
     replace   the run's own tool tasks (accounts, contacts, outreach) that have not started (no done step; outreach:
               not launched) and their open decisions: "replaced by weekly batches"; tasks that depended on them are
               re-pointed to the matching W{n} tasks (never left blocked). Started ones keep running and count.
@@ -31,7 +31,7 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 
 from weekly import caps, manager, rates
-from weekly.facts import NOT_CHOSEN
+from weekly.facts import NOT_CHOSEN, WAITING
 
 REPLACE_REASON = "replaced by weekly batches"
 PEOPLE_PER_COMPANY = 2        # shortcut: a guess used until this project has >= RATIO_MIN_ACCOUNTS done accounts
@@ -235,7 +235,8 @@ def campaign_channels(camps: list[dict], chosen: list[str], capacity: dict, full
 
 
 def work_order(base: dict, task_id: str, target: str, depends: list[str], week: int, monday: date, **extra) -> dict:
-    wo = {k: v for k, v in base.items() if k not in ("split", "variant", "week_start", "channels", *manager.MANAGER_KEYS)}
+    wo = {k: v for k, v in base.items() if k not in ("split", "variant", "week_start", "channels", "waiting",
+                                                     *manager.MANAGER_KEYS)}
     return {**wo, "task_id": task_id, "work_order_id": f"WO-{task_id}", "target": target, "depends_on": depends,
             "week": week, "week_start": monday.isoformat(), **extra}
 
@@ -391,8 +392,6 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
     if changed:
         out["targets_update"] = targets
     camps = plan_campaigns(tasks)
-    if camps and facts.get("mailboxes"):              # a campaign sends from ONE mailbox (caps.one_mailbox, shortcut)
-        facts = {**facts, "mailboxes": caps.one_mailbox(facts["mailboxes"])}
     full = caps.weekly_capacity(facts)
     used = used_people(tasks, {t["id"] for t in replaced})
     left = max(0, targets["lead_budget"] - used)
@@ -605,10 +604,12 @@ def why_zero(facts: dict, channel: str, leads_cap: int) -> str:
     if leads_cap <= 0:
         return "lead budget used up"
     if channel == "email":
-        return f"{len(facts.get('mailboxes') or [])} mailbox(es), none can send"
+        boxes = len(facts.get("mailboxes") or [])
+        return f"{boxes} mailbox(es), none can send" if boxes else WAITING["email"]
     if channel == "whatsapp":
-        return f"{len(facts.get('phones') or [])} phone(s), none connected"
-    return (facts.get("off") or {}).get(channel) or "calls off"
+        phones = len(facts.get("phones") or [])
+        return f"{phones} phone(s), none connected" if phones else WAITING["whatsapp"]
+    return f"{WAITING['call']}: {(facts.get('off') or {}).get(channel) or 'calls off'}"
 
 
 def guard_counts(reads, customer: str) -> dict:

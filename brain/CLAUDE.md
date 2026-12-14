@@ -296,8 +296,8 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   (`caps.per_day` / `weekly_capacity` on aged mailboxes / phones), senders (mailboxes / phones / calling account /
   caller line), rates + prior, lead budget (= the month's capacity; `shortcut:` 2 x 20 a week when nothing can send),
   people reached in 90 days, last results per channel / version / industry (`brain_memory.rates.lines`).
-- **Email counts ONE mailbox** (`campaigns.one_mailbox`, `shortcut:`): the email tool sends a campaign from one mailbox
-  (`revenueos_launch._usable_mailbox`) until R1 attaches every mailbox. One email per person (no sequences until B2).
+- **Email counts every mailbox that may send** (Build 2; was ONE until then): the email tool assigns every connected
+  mailbox to a campaign and paces each on its own. One email per person (no sequences until B2).
 - **Prompt** (`plan_month`): role = the sales manager; the business; FACTS; 8 hard rules; lessons; schema; retry =
   previous plan (AI fields only) + the problems. Own product: unit sign-ups (counted as interested replies), CTA
   `signup_link`, sending from week 1, no revenue / close-rate forecast (`analyze_revenue` skips it). Client: the
@@ -324,8 +324,7 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   which is which. Still 0 = never a failure: the plan is made with 0 sends (max_per_day 0 is allowed only when the
   daily cap is 0), realism wont_fit, options "connect N mailboxes (each adds about X <unit>)" / link a phone / set up
   the calling account. A plan that still fails prints its last problems to the worker log + brain_log ERROR.
-  Note: an email-ticked plan with 0 email sends has no C{k}-EMAIL task, so the compulsory check blocks approval
-  until a mailbox can send.
+  Build 2: a ticked channel at 0 gets WAITING tasks instead (see "Credentials Build 2"), so it no longer blocks.
 - `python campaigns.py selftest` (no LLM): QuickICP replay (email only, own product, target 10, 1 mailbox -> wont_fit
   + options), every rule, shrink, tasks (counts + deps + compulsory check), human steps, no secret, the weekly merge.
 
@@ -354,8 +353,7 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
 - **Per campaign** (`weekly/planner.py`, when the run's plan has C{k} tasks): `W{n}-C{k}-ACC -> W{n}-C{k}-CON ->
   W{n}-C{k}-EMAIL|CALL|WA-A|B`. Sizes = the campaign's `weekly_sends` / `weekly_contacts` for this Monday (`this_week`:
   the plan's `week_starts`) + catch-up of its own shortfall (<= +30%). **One pool per channel**: the campaigns share the
-  channel's weekly capacity pro rata (`scale`), never over-booking a mailbox / phone; email counts ONE mailbox
-  (`caps.one_mailbox`, moved from campaigns.py). People pro rata within the week's lead budget (Staging: its people /
+  channel's weekly capacity pro rata (`scale`), never over-booking a mailbox / phone; email counts every mailbox (Build 2). People pro rata within the week's lead budget (Staging: its people /
   companies); sends never above the campaign's people. W1: A = the campaign's message A, B = its message B. The C{k}-CON
   task now carries `weekly_contacts` (`TASK_KEYS`); an older plan without it sizes people by the biggest send.
   Task-list plans keep the old `W{n}-ACC/CON/EMAIL-A` path unchanged.
@@ -382,5 +380,32 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   (`stored_sender`: oldest connected, else oldest saved; never failed / removed); the `call` row's
   `calls_user_password` / `calls_vobiz_auth_token` win over the plain columns. No key, no table, or a row the key
   cannot open = the old fields exactly as before. Email style: `revenueos_projects.email_style`, else SENDER-STYLE.
-- Still ONE mailbox per campaign (`caps.one_mailbox`); `weekly/facts.py` still counts the configured SENDER-* sender
-  (moving it to the store is Build 2).
+
+## Credentials Build 2 (rounds D + E, 2026-12-14)
+
+- **Facts from the store** (`weekly/facts.py`): connected mailboxes from `brain_email_mailboxes`; the project's
+  Credentials-tab rows (`store_rows`: address, public ids, status; never the secret) decide once it has ANY email row:
+  a stored mailbox the tool does not list yet = NEW (warms up); removed / failed = never. No store row = the old
+  SENDER-* fallback. Calls: a store `call` row (existence only) = configured; caller line = `calls_did`.
+- **Shared mailbox**: `shared_by` = projects with a live row of that address; `caps.email_per_day` counts 1/n of it, so
+  one real mailbox is never double-booked across projects. A row with no tool id (moved, never connected from that
+  project, e.g. Durel Company reusing QuickICP's account) is NEW only while the tool lists no mailbox; a listed mailbox
+  no row names takes that row's share (`shortcut:` the 028 view has no address).
+- **`caps.one_mailbox` removed**: capacity counts every mailbox that may send, each with its own warm-up.
+- **`derive_needs(plan, facts)`** (`campaigns.py`, code only): `mailboxes_needed / _connected`, `phone_linked`,
+  `call_account` + `lines` (only the differences, "2 more mailboxes"). Published with `channel_capacity` (sends this
+  month per ticked channel).
+- **Waiting, never blocked**: a ticked channel with 0 capacity gets its C{k} task anyway with `waiting` ("waiting for
+  a mailbox / WhatsApp phone / call account"; `weekly.facts.WAITING`), `weekly_sends` = the campaign's
+  `weekly_contacts`; the planner sizes it by the capacity of each Monday, so it starts the Monday after connecting
+  (`why_zero` says "waiting for …" until then; W tasks never carry `waiting`). WEEKLY_MODE off would run that C task
+  as it is: shortcut, the emergency switch only.
+- **Approval** (`platform_approval.no_sender_problem`, part of `compulsory_problems`): blocked only when every ticked
+  channel's `channel_capacity` is 0: "Nothing can send yet: connect a mailbox (Credentials > Email) or …" (`CONNECT`).
+  The reader re-reads the request's plan on each answer, so a recalculated plan unblocks it.
+- **realism_stale** (set by the platform after a credential add / remove): `jobs_tick one` runs
+  `campaigns.refresh_stale` (realism + needs + channel_capacity from fresh facts, no LLM; unreadable facts keep the mark);
+  `jobs_tick` also ticks customers with a stale plan and no run yet.
+- **Launch with all mailboxes**: `run_for.stored_mailbox_ids` (connected store rows' `public.mailboxId`, oldest first) ->
+  `EMAIL_MAILBOX_IDS` -> the launch body's `mailbox_ids` (`email_tool.mailbox_ids_setting`); none = the tool uses every
+  connected mailbox of the workspace.

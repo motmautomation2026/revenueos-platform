@@ -271,6 +271,7 @@ export async function testAndConnectMailbox(projectId: string, userId: string, i
     { onConflict: "project_id,channel,address" }
   );
   if (error) return { ok: false, error: "The mailbox connected, but it could not be saved here. Try again." };
+  await markRealismStale(projectId);
   return { ok: true, message: `${address} is connected.` };
 }
 
@@ -300,7 +301,33 @@ export async function removeMailbox(projectId: string, userId: string, id: strin
     .eq("id", row.id)
     .eq("project_id", projectId);
   if (error) return { ok: false, error: "It could not be removed here. Try again." };
+  await markRealismStale(projectId);
   return { ok: true, message: `${row.address} removed.${note}` };
+}
+
+/**
+ * After a credential is added or removed: the project's latest campaign month plan is marked `realism_stale`, and the
+ * Brain's jobs_tick recalculates its realism, needs and channel capacity from fresh facts (code only, no LLM;
+ * campaigns.refresh_stale). Best effort: a failure only leaves the old numbers on screen.
+ * shortcut: read-then-write on the plan JSON; a Brain write in the same instant can drop the mark (the next credential
+ * change sets it again). A column would avoid it, but needs SQL.
+ */
+export async function markRealismStale(projectId: string): Promise<void> {
+  try {
+    const db = createAdminClient();
+    const { data } = await db
+      .from("revenueos_brain_requests")
+      .select("id, plan")
+      .eq("project_id", projectId)
+      .not("plan", "is", null)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle<{ id: string; plan: Record<string, unknown> | null }>();
+    if (!data?.plan || data.plan.format !== "campaigns" || data.plan.realism_stale === true) return;
+    await db.from("revenueos_brain_requests").update({ plan: { ...data.plan, realism_stale: true } }).eq("id", data.id);
+  } catch {
+    // the numbers stay as they were until the next change
+  }
 }
 
 export async function saveEmailStyle(projectId: string, style: EmailStyle): Promise<Result> {
@@ -378,5 +405,6 @@ export async function writeCallSecrets(
       { onConflict: "project_id,channel,address" }
     );
   if (error) return { ok: false };
+  await markRealismStale(projectId);
   return { ok: true, columns: Object.fromEntries(Object.entries(update).filter(([, value]) => value === null)) };
 }

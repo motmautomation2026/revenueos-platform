@@ -5,15 +5,20 @@ weekly/facts.py  -  the sending facts caps.py needs, read automatically (READ-ON
               A mailbox sends 0 (hold) unless it is CONNECTED, policy ENABLED, circuit not OPEN, not blocked_until a
               later time, has no ACTIVE safety hold, and its workspace is ACTIVE with no sending restriction.
               age_days = days since the mailbox was created (warm-up).
-              No mailbox row yet but the sender is CONFIGURED (SENDER-EMAIL + SENDER-SMTP-PASSWORD answered) -> one NEW
-              mailbox (new=True, age 0) that warms up from week 1: it is provisioned when the run loads.
+              The platform's Credentials tab (revenueos_project_credentials, 0023; never the secret) is the truth once
+              the project has ANY email row there: a stored mailbox the tool does not list yet (no launch yet) = a NEW
+              mailbox (new=True, age 0, warms up from week 1). A mailbox address used by n projects (a shared
+              mailbox) is one real mailbox: each project counts 1/n of it (shared_by = n, caps.email_per_day).
+              No store row at all = the old fallback: SENDER-EMAIL + SENDER-SMTP-PASSWORD answered and no mailbox
+              row yet -> one NEW mailbox.
     whatsapp  public.whatsapp_devices (client_reference = customer): status 'connected' sends; anything else = paused.
               age_days = days since the phone was linked (created_at).
               'pending' / 'connecting' = configured, not connected yet -> a NEW phone (new=True, age 0, warms up).
     calls     view brain_call_pace (028): the real average attempt (ended - started = ring + talk) and the gap after a
               call, from voice.calls of the brain's own campaigns. No calls yet -> caps.py's defaults.
     calls_account the project's calling account (revenueos_brain_accounts.calls_account_status, set by the platform):
-              created / reused = set up and working; credentials saved but no status yet = configured (counted, new);
+              created / reused = set up and working; credentials saved (the old columns or the store's `call` row)
+              but no status yet = configured (counted, new);
               anything else -> off['call'] (calls capacity 0, with the reason).
     channels  the customer's choice (the active checklist's CHANNELS answer, intake_adapter.channel_codes): a channel
               not chosen -> off[channel] = NOT_CHOSEN (capacity 0). No answer = email + whatsapp + call (as before);
@@ -65,7 +70,8 @@ def mailbox_facts(rows: list[dict], now: datetime) -> list[dict]:
         if not row.get("mailbox_id"):
             continue                                              # a workspace with no mailbox
         why = mailbox_hold(row, now)
-        out.append({"age_days": _age(row.get("created_at"), now), "hold": why is not None, "why": why})
+        out.append({"mailbox_id": str(row["mailbox_id"]), "age_days": _age(row.get("created_at"), now),
+                    "hold": why is not None, "why": why})
     return out
 
 
@@ -84,6 +90,31 @@ def phone_facts(rows: list[dict], now: datetime) -> list[dict]:
 
 
 SENDER_NEEDED = ("SENDER-EMAIL", "SENDER-SMTP-PASSWORD")
+# A ticked channel that cannot send yet: its tasks wait with this status and start the Monday after it is connected.
+WAITING = {"email": "waiting for a mailbox", "whatsapp": "waiting for a WhatsApp phone", "call": "waiting for a call account"}
+
+
+def with_store(mailboxes: list[dict], store: list[dict]) -> list[dict]:
+    """
+    The email tool's mailboxes (mailbox_facts) + the Credentials tab's (store_rows). A stored mailbox the tool does
+    not list yet = NEW (age 0); removed / failed rows never count. Every mailbox gets shared_by = the projects using
+    its address, so a mailbox shared by two projects is booked once in total, half each.
+    A stored row with no tool id (moved from the checklist, never connected from this project, e.g. a project that
+    reuses another project's email account) is NEW only while the tool lists no mailbox (the old rule); a listed
+    mailbox no row names takes those rows' share (shortcut: the view has no address to match them exactly).
+    """
+    def tool_id(row: dict) -> str | None:
+        return (row.get("public") or {}).get("mailboxId") or None
+
+    live = [r for r in store if not r.get("removed_at") and r.get("status") != "failed"]
+    shared = {tool_id(r): r.get("shared_by") or 1 for r in live if tool_id(r)}
+    unnamed = [r for r in live if not tool_id(r)]
+    guess = max((r.get("shared_by") or 1 for r in unnamed), default=1)
+    listed = {m.get("mailbox_id") for m in mailboxes}
+    new = [r for r in live if tool_id(r) and tool_id(r) not in listed] + (unnamed if not mailboxes else [])
+    return ([{**m, "shared_by": shared.get(m.get("mailbox_id"), guess)} for m in mailboxes]
+            + [{"age_days": 0, "hold": False, "why": None, "new": True, "shared_by": r.get("shared_by") or 1}
+               for r in new])
 
 
 def configured_mailboxes(sender_codes: list[str], mailboxes: list[dict] | None) -> list[dict]:
@@ -138,23 +169,38 @@ def channel_rows(db, customer: str) -> list[dict]:
     return (items.eq("code", CHANNELS_CODE).execute().data or []) if items is not None else []
 
 
-def stored_mailbox(db, customer: str) -> bool:
-    """A usable mailbox on the platform's Credentials tab (revenueos_project_credentials, 0023): not removed, not
-    failed. Status columns only: a secret is never read. No table yet = False."""
+CREDENTIALS = "revenueos_project_credentials"
+
+
+def project_id(db, customer: str) -> str | None:
+    projects = db.table("revenueos_projects").select("id").eq("brain_customer_key", customer).execute().data or []
+    return projects[0]["id"] if projects else None
+
+
+def store_rows(db, customer: str, channel: str = "email") -> list[dict] | None:
+    """
+    The project's Credentials-tab rows of one channel (0023), removed ones too; email rows get shared_by = how many
+    projects have a live row with that address. Never the secret column. None = no project or no table yet.
+    """
     try:
-        projects = db.table("revenueos_projects").select("id").eq("brain_customer_key", customer).execute().data or []
-        rows = (db.table("revenueos_project_credentials").select("status, removed_at").eq("project_id", projects[0]["id"])
-                .eq("channel", "email").execute().data or []) if projects else []
-    except Exception:                                            # noqa: BLE001 -- before 0023: the checklist decides
-        return False
-    return any(not row.get("removed_at") and row.get("status") != "failed" for row in rows)
+        pid = project_id(db, customer)
+        if pid is None:
+            return None
+        rows = (db.table(CREDENTIALS).select("address, public, status, removed_at").eq("project_id", pid)
+                .eq("channel", channel).execute().data) or []
+        live = [r["address"] for r in rows if not r.get("removed_at") and r.get("status") != "failed"]
+        users = (db.table(CREDENTIALS).select("project_id, address, status").eq("channel", channel)
+                 .is_("removed_at", "null").in_("address", live).execute().data or []) if live and channel == "email" else []
+    except Exception:                                            # noqa: BLE001 -- before 0023: the old fields decide
+        return None
+    for row in rows:
+        row["shared_by"] = len({u["project_id"] for u in users
+                                if u.get("address") == row.get("address") and u.get("status") != "failed"}) or 1
+    return rows
 
 
 def sender_codes(db, customer: str) -> list[str]:
-    """Which sender answers are filled in (codes only: an answer, e.g. the password, is never read). A mailbox on the
-    Credentials tab counts as both (shortcut: still ONE configured mailbox; Build 2 counts each from the store)."""
-    if stored_mailbox(db, customer):
-        return list(SENDER_NEEDED)
+    """The old fallback: which checklist sender answers are filled in (codes only: an answer is never read)."""
     items = checklist_items(db, customer, "code")
     if items is None:
         return []
@@ -177,15 +223,20 @@ def off_channels(facts: dict) -> dict:
 
 
 def account_rows(db, customer: str) -> list[dict]:
-    """The calling account's status + whether it has its own caller line (never the line itself or any secret)."""
-    projects = db.table("revenueos_projects").select("id").eq("brain_customer_key", customer).execute().data or []
-    if not projects:
+    """
+    The calling account's status + whether it has its own caller line (never the line itself or any secret). The
+    Credentials store's `call` row (its existence only: the password / Vobiz token are in it) counts as saved
+    credentials; the old plain columns are the fallback.
+    """
+    pid = project_id(db, customer)
+    if pid is None:
         return []
-    rows = (db.table("revenueos_brain_accounts").select("calls_account_status, calls_did, calls_user_email, "
-                                                         "calls_client_reference")
-              .eq("project_id", projects[0]["id"]).execute().data) or []
-    return [{"calls_account_status": r.get("calls_account_status"), "calls_did": bool(r.get("calls_did")),
-             "configured": bool(r.get("calls_user_email") or r.get("calls_client_reference"))} for r in rows]
+    rows = (db.table("revenueos_brain_accounts").select("calls_account_status, calls_did, calls_user_email, calls_client_reference")
+              .eq("project_id", pid).execute().data) or []
+    stored = any(not r.get("removed_at") for r in store_rows(db, customer, "call") or [])
+    return [{"calls_account_status": r.get("calls_account_status"),
+             "calls_did": bool(r.get("calls_did")),
+             "configured": bool(r.get("calls_user_email") or r.get("calls_client_reference") or stored)} for r in rows]
 
 
 def read_facts(customer: str, now: datetime | None = None, db=None) -> tuple[dict, list[str]]:
@@ -215,8 +266,10 @@ def read_facts(customer: str, now: datetime | None = None, db=None) -> tuple[dic
             problems.append(f"{key}: cannot read {source} ({type(error).__name__})")
     try:                                                         # extra capacity only: unreadable = not counted
         if facts["mailboxes"] is not None:
-            facts["mailboxes"] += configured_mailboxes(sender_codes(db, customer), facts["mailboxes"])
+            store = store_rows(db, customer)
+            facts["mailboxes"] = (with_store(facts["mailboxes"], store) if store else      # the Credentials tab first
+                                  facts["mailboxes"] + configured_mailboxes(sender_codes(db, customer), facts["mailboxes"]))
     except Exception as error:                                   # noqa: BLE001
-        problems.append(f"sender: cannot read the checklist's sender answers ({type(error).__name__})")
+        problems.append(f"sender: cannot read the stored mailboxes or the checklist's sender answers ({type(error).__name__})")
     facts["off"] = off_channels(facts)
     return facts, problems

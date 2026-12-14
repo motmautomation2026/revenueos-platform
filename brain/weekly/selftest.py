@@ -101,30 +101,73 @@ def selftest() -> bool:
                {"age_days": 0, "hold": False, "why": None, "new": True}]
            and facts.configured_mailboxes(["SENDER-EMAIL"], []) == []
            and facts.configured_mailboxes(["SENDER-EMAIL", "SENDER-SMTP-PASSWORD"], got) == [])
-    class Store:
-        def __init__(self, rows):
-            self.rows, self.read = rows, []
+    class Store:                                   # a fake Supabase client: projects + 0023 rows (+ who reads what)
+        def __init__(self, rows, accounts=()):
+            self.rows, self.accounts, self.read = rows, list(accounts), []
 
         def table(self, name):
             if name == "revenueos_checklists":
                 raise OSError("no checklist in this fake")
-            data = {"revenueos_projects": [{"id": "p1"}], "revenueos_project_credentials": self.rows}[name]
+            if name == "revenueos_projects":
+                data = [{"id": "p1"}]
+            elif name == "revenueos_brain_accounts":
+                data = self.accounts
+            else:
+                data = list(self.rows)
             reply = type("Q", (), {})()
+            filters = []
             reply.select = lambda columns: (self.read.append(columns), reply)[1]
-            reply.eq = lambda *_: reply
-            reply.execute = lambda: type("R", (), {"data": data})()
+            reply.eq = lambda col, value: (filters.append(lambda r: r.get(col, value) == value), reply)[1]
+            reply.is_ = lambda col, value: (filters.append(lambda r: r.get(col) is None), reply)[1]
+            reply.in_ = lambda col, values: (filters.append(lambda r: r.get(col) in values), reply)[1]
+            reply.execute = lambda: type("R", (), {"data": [r for r in data if all(f(r) for f in filters)]})()
             return reply
     class NoTable:
         def table(self, name):
             raise OSError("relation does not exist")
-    tab = Store([{"status": "connected", "removed_at": None}])
-    expect("a mailbox on the Credentials tab counts as the configured sender; removed / failed ones do not; "
-           "the secret column is never selected",
-           facts.sender_codes(tab, "acme") == list(facts.SENDER_NEEDED)
-           and not any("secret" in columns for columns in tab.read)
-           and facts.stored_mailbox(Store([{"status": "saved", "removed_at": "2026-12-01"},
-                                           {"status": "failed", "removed_at": None}]), "acme") is False
-           and facts.stored_mailbox(NoTable(), "x") is False)
+    row = lambda address, **kw: {"project_id": "p1", "channel": "email", "address": address, "status": "connected",
+                                 "removed_at": None, "public": {}, **kw}
+    tab = Store([row("a@x.co", public={"mailboxId": "m1"}), row("b@x.co", public={"mailboxId": "m9"}),
+                 row("c@x.co", status="failed"),
+                 row("d@x.co", removed_at="2026-12-01")])
+    stored = facts.store_rows(tab, "acme")
+    expect("Credentials tab: every email row is read (removed / failed too), the secret column never",
+           [r["address"] for r in stored] == ["a@x.co", "b@x.co", "c@x.co", "d@x.co"]
+           and not any("secret" in columns for columns in tab.read) and facts.store_rows(NoTable(), "x") is None)
+    mixed = facts.with_store(got[:1], stored)
+    expect("facts from the store: a mailbox the email tool lists keeps its own state; a stored one it does not list "
+           "yet = NEW (warms up); removed / failed ones never count",
+           len(mixed) == 2 and mixed[0]["mailbox_id"] == "m1" and mixed[0]["shared_by"] == 1
+           and mixed[1] == {"age_days": 0, "hold": False, "why": None, "new": True, "shared_by": 1}
+           and caps.email_per_day(mixed) == 35 + 10)
+    shared = Store([row("quickicp@gmail.com", public={"mailboxId": "m1"}),
+                    {**row("quickicp@gmail.com"), "project_id": "p2"},             # Durel Company, the same mailbox
+                    {**row("quickicp@gmail.com", status="failed"), "project_id": "p3"},
+                    {**row("quickicp@gmail.com", removed_at="2026-12-01"), "project_id": "p4"}])
+    split = facts.with_store([{**got[0], "age_days": 30}], facts.store_rows(shared, "quickicp"))
+    expect("a shared mailbox (one address in 2 projects) is one real mailbox: each project counts half of it (25 of "
+           "50 a day), so together they never book it twice; failed / removed rows elsewhere do not share it",
+           split[0]["shared_by"] == 2 and caps.email_per_day(split) == 25
+           and caps.email_per_day([{"age_days": 30, "shared_by": 3}] * 3) == 50)
+    durel = Store([{**row("quickicp@gmail.com", status="saved"), "project_id": "p1"},   # moved, never connected here
+                   {**row("quickicp@gmail.com", public={"mailboxId": "m1"}), "project_id": "p2"}])
+    reused = facts.with_store([{**got[0], "age_days": 30}], facts.store_rows(durel, "durel"))
+    expect("a project reusing another's email account (its row has no tool id): the listed shared mailbox counts half, "
+           "no extra NEW one; with nothing listed yet the row is the one NEW mailbox (the old rule)",
+           [m.get("new") for m in reused] == [None] and caps.email_per_day(reused) == 25
+           and facts.with_store([], facts.store_rows(durel, "durel"))[0]["new"] is True)
+    expect("no store row at all = the old fallback: the checklist's sender answers (codes only) still count one NEW "
+           "mailbox; any store row (a removed one too) = the store decides",
+           facts.store_rows(Store([]), "x") == [] and facts.configured_mailboxes(list(facts.SENDER_NEEDED), []) != []
+           and facts.with_store([], [row("e@x.co", removed_at="2026-12-01")]) == [])
+    calls_store = Store([{"project_id": "p1", "channel": "call", "address": "calls", "status": "saved", "removed_at": None}],
+                        accounts=[{"calls_account_status": None, "calls_did": "+91800", "calls_user_email": None,
+                                   "calls_client_reference": None}])
+    expect("calls from the store: a saved `call` row (its existence only, never the secret) = configured; the caller "
+           "line is the plain did",
+           facts.account_rows(calls_store, "acme") == [{"calls_account_status": None, "calls_did": True, "configured": True}]
+           and facts.account_rows(Store([], accounts=calls_store.accounts), "acme")[0]["configured"] is False
+           and not any("secret" in columns for columns in calls_store.read))
     saved = facts.calls_account([{"calls_account_status": None, "configured": True}])
     expect("calling account: credentials saved, no status yet = configured (counted); an error stays off",
            "call" not in facts.off_channels({"channels": None, "calls_account": saved})
@@ -567,11 +610,11 @@ def manager_rules(reads, w1: dict) -> None:
 
 class CampaignReads(FakeReads):
     """A campaign plan (R3): C1 (email) and C2 (email + calls, starting week 2) in December, email + calls chosen,
-    two mailboxes (a campaign counts ONE: 250 a week)."""
+    one mailbox (250 a week)."""
 
     def __init__(self):
         super().__init__()
-        self.channels = ["email", "call"]
+        self.channels, self.mailboxes = ["email", "call"], [{"age_days": 60}]
         self.run = {**self.run, "plan": {"targets": {"target_interested": 2, "lead_budget": 1000, "source": "approved"},
                                          "week_starts": ["2026-12-07", "2026-12-14", "2026-12-21", "2026-12-28"]}}
         msgs = lambda k: {"A": {"angle": f"{k} saves time"}, "B": {"angle": f"{k} costs less"}}
@@ -611,6 +654,13 @@ def campaign_weeks() -> None:
     expect("shared caps: the week's plan wants 200 + 200 emails, ONE mailbox sends 250 -> 125 / 125 pro rata, "
            "never over-booked", emails == 250 and w1["channels"]["C1-EMAIL"]["size"] == 125
            and w1["channels"]["C2-EMAIL"]["size"] == 125 and by["W1-C1-EMAIL-A"]["target"] == "63 emails")
+    two = CampaignReads()
+    two.mailboxes = [{"age_days": 60}, {"age_days": 60}]
+    both = planner.plan_customer("acme", two, date(2026, 12, 14))
+    expect("every connected mailbox counts (caps.one_mailbox removed): 2 mailboxes = 500 a week; the 200 + 200 are "
+           "then held only by the week's lead budget (333 people): 166 / 166",
+           both["capacity"]["email"] == 500 and both["channels"]["C1-EMAIL"]["size"] == 166
+           and both["channels"]["C2-EMAIL"]["size"] == 166)
     expect("sizes from the campaign's own weekly numbers (week 2 of the plan): C2 calls 100, C2 people 150, C1 people "
            "= its biggest send 125",
            by["W1-C2-CALL-A"]["target"] == "50 calls" and by["W1-C2-CON"]["target"] == "150 contacts"

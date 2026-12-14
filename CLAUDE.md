@@ -86,8 +86,27 @@ repo, no patch sync): edit it directly.
 - **Checklist**: no SENDER-* items for new checklists; the prompt forbids credential / sender / SMTP / IMAP / password /
   personalisation questions and `withFixedQuestions` drops any the AI still writes (`isCredentialQuestion`); the form
   never shows SENDER-* or such items of older checklists (answers kept as the fallback).
-- Still one mailbox per campaign (`caps.one_mailbox`, `run_for.stored_sender` picks the oldest connected): multi-mailbox
-  sending, `derive_needs` and never-block approval are Build 2.
+
+## Credentials Build 2 (rounds D + E, 2026-12-14)
+
+- **Never-block**: a ticked channel with no sender only WAITS (its plan tasks say "waiting for a mailbox / WhatsApp
+  phone / call account" and start the Monday after it is connected). Starting execution (`createRequest`,
+  `loadSetupGaps().nothingCanSend`) and approving (`answerRequest`, `noSenderProblem(plan.channel_capacity)`; the Brain
+  checks again in `platform_approval`) are refused only when NO ticked channel can send, with the exact message
+  "Nothing can send yet: connect a mailbox (Credentials > Email) or …" (`CONNECT`, same words as the Brain; a test keeps
+  them in step). That message is shown to everyone and is never a "needs another try" (a retry cannot fix it).
+- **"Your plan needs…"** on the Credentials tab: the latest campaign plan's `needs.lines` (Brain `derive_needs`, code
+  only; advice, never a block), "Updating…" while `realism_stale`.
+- **realism_stale**: every mailbox connect / remove and call-secret save (`credentials-store`, `markRealismStale`) sets
+  `plan.realism_stale` on the project's latest campaign request plan; the Brain's `jobs_tick` recalculates realism, needs
+  and `channel_capacity` (no LLM) and clears it. No SQL: it lives in the plan JSON (read-then-write, `shortcut:`).
+- **Every connected mailbox sends** (email tool branch credentials-2: launch `mailbox_ids`, default all CONNECTED; the
+  Brain passes the project's connected store mailboxes). `caps.one_mailbox` is gone.
+- **Shared mailbox** (one address on 2+ projects, e.g. quickicp@gmail.com on QuickICP + Durel Company): counted once in
+  total, each project 1/n of its cap (`weekly/facts.py` `shared_by`). Removing it on one project still disconnects the
+  email-tool mailbox of that project's row.
+- The approval screen shows a campaign's waiting channels; the Execution page's setup link goes to Credentials only when
+  nothing can send.
 
 ## Checklist secrets
 

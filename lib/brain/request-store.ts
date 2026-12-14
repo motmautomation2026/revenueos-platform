@@ -9,7 +9,9 @@ import {
   buildRequestView,
   compulsoryProblems,
   monthNumbersProblem,
+  noSenderProblem,
   planAnswerProblem,
+  readCampaignPlan,
   readMonthPlan,
   retryNote,
   type BrainRequestRow,
@@ -49,6 +51,27 @@ export const loadRequest = cache(async (projectId: string, admin = false): Promi
   }
 });
 
+/**
+ * "Your plan needs…" on the Credentials tab: the latest campaign month plan's derive_needs lines (only what is still
+ * missing; advice, never a block) and whether they are being recalculated after a credential change. Null: no plan.
+ */
+export async function loadPlanNeeds(projectId: string): Promise<{ lines: string[]; stale: boolean } | null> {
+  try {
+    const { data } = await createAdminClient()
+      .from(TABLE)
+      .select("plan")
+      .eq("project_id", projectId)
+      .not("plan", "is", null)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle<{ plan: unknown }>();
+    const plan = data?.plan && typeof data.plan === "object" ? readCampaignPlan(data.plan as Record<string, unknown>) : null;
+    return plan ? { lines: plan.needs, stale: plan.stale } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** "Start execution": asks the Brain to plan a month for this project. */
 export async function createRequest(input: {
   projectId: string;
@@ -58,11 +81,10 @@ export async function createRequest(input: {
   const customer = await brainCustomerFor(input.projectId);
   if (!customer) return { ok: false, error: "This project has no Brain key yet." };
 
-  // The Brain's setup check needs this customer's own email and calling accounts, for ticked channels only
-  // (loadSetupGaps skips a channel the customer did not tick).
+  // Never-block (Build 2): a ticked channel without a sender only waits (its tasks start once it is connected); only
+  // "no ticked channel can send at all" stops the start, with the exact "connect ..." message.
   const gaps = await loadSetupGaps(input.projectId);
-  if (gaps.email) return { ok: false, error: "Add this customer's sender details first (Tools > Email)." };
-  if (gaps.calls) return { ok: false, error: "Choose this customer's calling account first (Tools > Calls)." };
+  if (gaps.nothingCanSend) return { ok: false, error: gaps.nothingCanSend };
 
   const admin = createAdminClient();
   const { data: runs, error: runsError } = await admin
@@ -198,6 +220,9 @@ export async function answerRequest(input: {
   const errors = Array.isArray(row.plan_errors) ? row.plan_errors.filter((e): e is string => typeof e === "string") : [];
   const plan = readMonthPlan(row.plan, row.revenue_analysis);
   const compulsory = compulsoryProblems(plan?.tasks ?? [], errors, plan?.channels);
+  // Never-block: only "nothing can send at all" stops an approval here (the Brain checks it again).
+  const noSender = noSenderProblem(plan?.channelCapacity)[0];
+  if (noSender && !input.retry && input.answer !== "changes") return { ok: false, error: noSender };
   if (input.retry && !(plan && (compulsory.length || errors.length))) {
     return { ok: false, error: "This plan has nothing to retry. Approve it or ask for changes." };
   }
