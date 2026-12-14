@@ -1,0 +1,13 @@
+{
+  "_doc": "Every sending number of the Brain, in one place (weekly/caps.py, weekly/rates.py, email_tool.py, whatsapp_tool.py and the platform's lib/sending-limits.ts read it). owner_defaults = the Credentials tab's Sending limits before the owner sets them. tool_fallback = used only when the tool's own ceiling cannot be read (the card says so). The brain plans at the lower of the owner's setting and the tool's ceiling.",
+  "owner_defaults": { "email_per_mailbox_day": 50, "whatsapp_per_phone_day": 48, "skip_warmup": false },
+  "owner_max": { "email_per_mailbox_day": 500, "whatsapp_per_phone_day": 1000 },
+  "tool_fallback": { "email_per_mailbox_day": 50, "whatsapp_per_phone_25h": 50 },
+  "email": { "spacing_seconds": 60, "window_hours": 8.5, "working_days": 5, "test_campaign_daily_limit": 10 },
+  "whatsapp": { "window_hours": 25, "per_campaign_day": 30, "working_days": 5 },
+  "call": { "window_hours": 10.0, "days": 6, "attempt_seconds": 150, "gap_seconds": 30, "max_per_day": 150 },
+  "warmup": [[7, 10], [14, 20], [21, 35]],
+  "versions": 2,
+  "catch_up": 0.3,
+  "rates": { "defaults": { "call": 0.005, "email": 0.003, "whatsapp": 0.005 }, "prior": 300, "fits": 0.8, "stretch": 1.0, "min_week": 40 }
+}

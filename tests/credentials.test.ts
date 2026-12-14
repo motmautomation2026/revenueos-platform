@@ -89,3 +89,18 @@ test("every link to the Credentials tab uses the real route", async () => {
   const handBuilt = files.filter((f) => f !== "lib/credentials.ts" && /(\}|\/projects\/[^/"'`]*)\/credentials[`"'?#]/.test(readFileSync(f, "utf8")));
   assert.deepEqual(handBuilt, []);
 });
+
+test("Test & connect saves the email-tool link only when it is missing; a reused account is never changed", async () => {
+  const { emailAccountLink } = await import("../lib/credentials");
+  assert.deepEqual(emailAccountLink(null, "quickicp-7d996e", "quickicp@gmail.com"), {
+    email_client_reference: "quickicp-7d996e",
+    email_user_email: "quickicp@gmail.com",
+  });
+  assert.deepEqual(emailAccountLink({ email_client_reference: " ", email_user_email: "ops@x.co" }, "k", "login@x.co"), {
+    email_client_reference: "k",
+    email_user_email: "ops@x.co",
+  });
+  assert.equal(emailAccountLink({ email_client_reference: "k", email_user_email: "ops@x.co" }, "k", "l@x.co"), null);
+  assert.equal(emailAccountLink({ email_client_reference: "other-project", email_user_email: null }, "k", "l@x.co"), null);
+  assert.equal(emailAccountLink(null, "", "l@x.co"), null);
+});

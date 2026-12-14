@@ -4,8 +4,10 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { TABLES } from "@/lib/supabase/tables";
 import { SENDER_SECURITY } from "@/lib/checklist-sender";
 import { credentialsKey, decryptSecret, encryptSecret } from "@/lib/credentials-crypto";
+import { emailCeiling, readLimits, whatsappCeiling, type Ceiling, type SendingLimits } from "@/lib/sending-limits";
 import {
   CALL_ADDRESS,
+  emailAccountLink,
   CALL_SECRET_COLUMNS,
   mergeCallSecrets,
   smtpBlock,
@@ -223,8 +225,9 @@ export async function testAndConnectMailbox(projectId: string, userId: string, i
       customer_email: string | null;
       brain_customer_key: string | null;
     }>(),
-    admin.from("revenueos_brain_accounts").select("email_client_reference, workspace_password").eq("project_id", projectId).maybeSingle<{
+    admin.from("revenueos_brain_accounts").select("email_client_reference, email_user_email, workspace_password").eq("project_id", projectId).maybeSingle<{
       email_client_reference: string | null;
+      email_user_email: string | null;
       workspace_password: string | null;
     }>(),
   ]);
@@ -271,6 +274,12 @@ export async function testAndConnectMailbox(projectId: string, userId: string, i
     { onConflict: "project_id,channel,address" }
   );
   if (error) return { ok: false, error: "The mailbox connected, but it could not be saved here. Try again." };
+  // The account now exists in the email tool under `reference`: save that link (only when missing) so the Brain and
+  // brain_email_mailboxes find it. A failure only leaves the old state: scripts/backfill-email-link.mts repairs it.
+  const link = emailAccountLink(account, reference, login);
+  if (link) {
+    await admin.from("revenueos_brain_accounts").upsert({ project_id: projectId, updated_by: userId, ...link }, { onConflict: "project_id" });
+  }
   await markRealismStale(projectId);
   return { ok: true, message: `${address} is connected.` };
 }
@@ -328,6 +337,50 @@ export async function markRealismStale(projectId: string): Promise<void> {
   } catch {
     // the numbers stay as they were until the next change
   }
+}
+
+export type SendingLimitsState = {
+  /** 0024 is applied (the column exists). */
+  available: boolean;
+  limits: SendingLimits;
+  email: Ceiling;
+  whatsapp: Ceiling;
+};
+
+/**
+ * The owner's Sending limits + each tool's ceiling, read from the tool's mirrored data: the email tool's per-mailbox
+ * policy (brain_email_mailboxes.daily_cap, 0024) and the WhatsApp devices' own daily limit (whatsapp_devices). Not
+ * readable = the config fallback, marked so the card says it.
+ */
+export async function loadSendingLimits(projectId: string, waReference: string | null): Promise<SendingLimitsState> {
+  const admin = createAdminClient();
+  const [project, emailRows] = await Promise.all([
+    admin.from(TABLES.projects).select("sending_limits").eq("id", projectId).maybeSingle<{ sending_limits: unknown }>(),
+    rows(projectId, "email"),
+  ]);
+  const ids = (emailRows ?? []).filter((r) => !r.removed_at && r.public.mailboxId).map((r) => r.public.mailboxId!);
+  const [mailboxCaps, devices] = await Promise.all([
+    ids.length
+      ? admin.from("brain_email_mailboxes").select("daily_cap").in("mailbox_id", ids).returns<{ daily_cap: number | null }[]>()
+      : Promise.resolve({ data: null, error: null }),
+    waReference
+      ? admin.from("whatsapp_devices").select("daily_limit, status").eq("client_reference", waReference).returns<{ daily_limit: number | null; status: string | null }[]>()
+      : Promise.resolve({ data: null, error: null }),
+  ]);
+  return {
+    available: !project.error,
+    limits: readLimits(project.data?.sending_limits),
+    email: emailCeiling(mailboxCaps.error ? null : (mailboxCaps.data ?? []).map((r) => r.daily_cap)),
+    whatsapp: whatsappCeiling(devices.error ? null : (devices.data ?? []).filter((d) => d.status === "connected").map((d) => d.daily_limit)),
+  };
+}
+
+/** Save the owner's Sending limits; the latest campaign plan is then recalculated by the Brain (realism + budget). */
+export async function saveSendingLimits(projectId: string, limits: SendingLimits): Promise<Result> {
+  const { error } = await createAdminClient().from(TABLES.projects).update({ sending_limits: limits }).eq("id", projectId);
+  if (error) return { ok: false, error: "The sending limits could not be saved. Is 0024_sending_limits.sql applied?" };
+  await markRealismStale(projectId);
+  return { ok: true, message: "Sending limits saved. The plan's numbers are being recalculated." };
 }
 
 export async function saveEmailStyle(projectId: string, style: EmailStyle): Promise<Result> {

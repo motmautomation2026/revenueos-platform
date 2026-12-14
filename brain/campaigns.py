@@ -152,6 +152,7 @@ def build_facts(raw: dict) -> dict:
                       "rate": got.get("rate", rate_math.DEFAULTS[c])}
                   for c in channels for got in [(raw.get("rates") or {}).get(c) or {}]},
         "lead_budget": budget,
+        "limits": caps.owner_limits(sending.get("limits")), "ceilings": sending.get("ceilings") or {},
         "reached_90d": raw.get("reached_90d"),
         "results": list(raw.get("results") or []),
     }
@@ -210,6 +211,11 @@ def facts_text(facts: dict) -> str:
     lines.append("- Measured rates (goal units per send; prior of "
                  f"{rate_math.PRIOR} sends at the default): " + "; ".join(
                      f"{c} {r['rate']:.2%} ({r['sent']} sent, {r['interested']} interested)" for c, r in facts["rates"].items()))
+    lim = facts.get("limits") or {}
+    if lim:
+        lines.append(f"- Sending limits (owner, Credentials tab): email {lim['email_per_mailbox_day']} a day per mailbox, "
+                     f"WhatsApp {lim['whatsapp_per_phone_day']} a day per phone (each never above the tool's own "
+                     f"ceiling); warm-up {'skipped' if lim['skip_warmup'] else 'on for new senders'}.")
     lines.append(f"- Lead budget: at most {facts['lead_budget']} people this month (all campaigns' contacts together).")
     if facts.get("reached_90d") is not None:
         lines.append(f"- {facts['reached_90d']} people were reached in the last 90 days; they are left out automatically.")
@@ -371,10 +377,10 @@ def shrink(plan: dict, facts: dict) -> dict:
     return {**plan, "campaigns": campaigns}
 
 
-def new_mailbox_month(weeks: int) -> int:
-    """Emails one new mailbox adds over the weeks left (it warms up from 0 days)."""
-    full = caps.email_per_day([{"age_days": 99}])
-    return sum(caps.warmup_cap(7 * w, full) * caps.WORKING_DAYS for w in range(weeks))
+def new_mailbox_month(weeks: int, limits: dict | None = None) -> int:
+    """Emails one new mailbox adds over the weeks left (it warms up from 0 days, unless the owner skips warm-up),
+    at the owner's Sending limit."""
+    return sum(caps.email_per_day([{"age_days": 7 * w}], limits=limits) * caps.WORKING_DAYS for w in range(weeks))
 
 
 def channel_capacity(facts: dict) -> dict:
@@ -391,7 +397,7 @@ def full_capacity(facts: dict) -> float:
 def mailboxes_short(target: int, facts: dict) -> int:
     """New mailboxes the target needs for a comfortable fit (at least 1 while email cannot send at all)."""
     rate = facts["rates"]["email"]["rate"] if "email" in facts["channels"] else 0
-    per_box = new_mailbox_month(facts["weeks"])
+    per_box = new_mailbox_month(facts["weeks"], facts.get("limits"))
     if not rate or not per_box:
         return 0
     boxes = max(0, math.ceil((target / rate_math.FITS - full_capacity(facts)) / rate / per_box))
@@ -413,7 +419,7 @@ def realism(plan: dict, facts: dict) -> dict:
     options = []
     if verdict != "fits":
         if "email" in rate and rate["email"] > 0:
-            per_box = new_mailbox_month(facts["weeks"])
+            per_box = new_mailbox_month(facts["weeks"], facts.get("limits"))
             boxes = mailboxes_short(target, facts)
             more = "more " if facts["senders"]["mailboxes_counted"] else ""
             options.append(f"connect {boxes} {more}mailbox{'es' if boxes != 1 else ''} (each adds about "
@@ -464,7 +470,10 @@ REQUESTS = "revenueos_brain_requests"
 def recalc(plan: dict, facts: dict) -> dict:
     """The plan with realism, needs and channel_capacity from these facts; the campaigns and tasks stay as approved."""
     out = {**plan, "realism": realism(plan, facts), "needs": derive_needs(plan, facts),
-           "channel_capacity": channel_capacity(facts)}
+           "channel_capacity": channel_capacity(facts),
+           # the lead budget the new capacity allows (Sending limits / credentials changed); advice, the approved
+           # budget is only ever changed by a person
+           "lead_budget_suggestion": facts["lead_budget"]}
     out.pop(STALE, None)
     return out
 
@@ -801,6 +810,17 @@ def selftest() -> bool:
            and fresh["realism"]["full_capacity"] == 1.7 and fresh["tasks"] == alone["tasks"]
            and stale_db.updates[1] == {"plan": {"tasks": []}}
            and platform_approval.compulsory_problems({**fresh, "channels_source": "checklist"}, []) == [])
+
+    lowered = build_facts({**quickicp_raw, "sending": {**quickicp_raw["sending"],
+                                                       "limits": {"email_per_mailbox_day": 20, "skip_warmup": True}}})
+    after = recalc({**alone, "channels": ["email"]}, lowered)
+    expect("Sending limits: the owner's 20 a day, warm-up skipped -> 20 every week day from week 1; recalc gives a new "
+           "realism + lead budget suggestion from it (code only), and the FACTS block names the limits",
+           lowered["capacity"]["email"]["per_day"] == [20, 20, 20, 20] and lowered["lead_budget"] == 400
+           and after["lead_budget_suggestion"] == 400 and after["channel_capacity"]["email"] == 400
+           and after["realism"] != fresh["realism"] and "20 a day per mailbox" in facts_text(lowered)
+           and new_mailbox_month(4, {"email_per_mailbox_day": 20, "skip_warmup": True}) == 400
+           and new_mailbox_month(4) == 575)
 
     print(f"\n{'ALL PASSED' if not failed else f'{len(failed)} FAILED'}")
     return not failed

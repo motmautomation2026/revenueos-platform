@@ -91,7 +91,18 @@ from quickicp import TEST_MODE, ToolError, ask_llm, check_settings
 
 load_dotenv()
 
-DAILY_LIMIT = 10 if TEST_MODE else 50
+from sending_limits import CONFIG as SENDING, env_limits
+
+
+def daily_limit(mailbox_ids: list | None = None) -> int:
+    """The campaign's daily_limit (a total over its mailboxes): test mode the config's test limit; else the owner's
+    per-mailbox Sending limit x the mailboxes handed over (none known = one: the safe side). The tool still holds each
+    mailbox to its own policy."""
+    if TEST_MODE:
+        return SENDING["email"]["test_campaign_daily_limit"]
+    return env_limits()["email_per_mailbox_day"] * max(1, len(mailbox_ids or []))
+
+
 TEST_HP_COUNT = 3                      # test mode: how many prospects to mirror onto team inboxes
 MAX_PHRASES = 10                       # tool limit for must_mention / never_say
 MAX_RECIPIENTS = 500                   # tool limit per request
@@ -638,7 +649,7 @@ def build_launch_request(rows: list[dict], *, understanding: dict, work_order: d
             "weekdays": [1, 2, 3, 4, 5],
             "window_start_local": TIMING_WINDOWS.get(work_order.get("timing"), ("09:30:00",))[0],
             "window_end_local": "17:30:00",
-            "daily_limit": DAILY_LIMIT,
+            "daily_limit": daily_limit(mailbox_ids_setting()),
         },
     }
     if kind == HYPER:

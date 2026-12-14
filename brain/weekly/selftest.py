@@ -102,14 +102,17 @@ def selftest() -> bool:
            and facts.configured_mailboxes(["SENDER-EMAIL"], []) == []
            and facts.configured_mailboxes(["SENDER-EMAIL", "SENDER-SMTP-PASSWORD"], got) == [])
     class Store:                                   # a fake Supabase client: projects + 0023 rows (+ who reads what)
-        def __init__(self, rows, accounts=()):
+        def __init__(self, rows, accounts=(), projects=None, runs=()):
             self.rows, self.accounts, self.read = rows, list(accounts), []
+            self.projects, self.runs = projects or [{"id": "p1"}], list(runs)
 
         def table(self, name):
             if name == "revenueos_checklists":
                 raise OSError("no checklist in this fake")
             if name == "revenueos_projects":
-                data = [{"id": "p1"}]
+                data = self.projects
+            elif name == "brain_customer_runs":
+                data = self.runs
             elif name == "revenueos_brain_accounts":
                 data = self.accounts
             else:
@@ -119,7 +122,7 @@ def selftest() -> bool:
             reply.select = lambda columns: (self.read.append(columns), reply)[1]
             reply.eq = lambda col, value: (filters.append(lambda r: r.get(col, value) == value), reply)[1]
             reply.is_ = lambda col, value: (filters.append(lambda r: r.get(col) is None), reply)[1]
-            reply.in_ = lambda col, values: (filters.append(lambda r: r.get(col) in values), reply)[1]
+            reply.in_ = lambda col, values: (filters.append(lambda r, c=col, v=values: r.get(c) in v), reply)[1]
             reply.execute = lambda: type("R", (), {"data": [r for r in data if all(f(r) for f in filters)]})()
             return reply
     class NoTable:
@@ -138,19 +141,32 @@ def selftest() -> bool:
     expect("facts from the store: a mailbox the email tool lists keeps its own state; a stored one it does not list "
            "yet = NEW (warms up); removed / failed ones never count",
            len(mixed) == 2 and mixed[0]["mailbox_id"] == "m1" and mixed[0]["shared_by"] == 1
-           and mixed[1] == {"age_days": 0, "hold": False, "why": None, "new": True, "shared_by": 1}
+           and mixed[1] == {"age_days": 0, "hold": False, "why": None, "new": True, "shared_by": 1, "address": "b@x.co"}
            and caps.email_per_day(mixed) == 35 + 10)
-    shared = Store([row("quickicp@gmail.com", public={"mailboxId": "m1"}),
-                    {**row("quickicp@gmail.com"), "project_id": "p2"},             # Durel Company, the same mailbox
-                    {**row("quickicp@gmail.com", status="failed"), "project_id": "p3"},
-                    {**row("quickicp@gmail.com", removed_at="2026-12-01"), "project_id": "p4"}])
+    keys = [{"id": "p1", "brain_customer_key": "quickicp"}, {"id": "p2", "brain_customer_key": "durel"},
+            {"id": "p3", "brain_customer_key": "p3"}, {"id": "p4", "brain_customer_key": "p4"}]
+    running = [{"customer": "durel", "status": "running"}, {"customer": "p3", "status": "running"},
+               {"customer": "p4", "status": "running"}]
+    shared_rows = [row("quickicp@gmail.com", public={"mailboxId": "m1"}),
+                   {**row("quickicp@gmail.com"), "project_id": "p2"},             # Durel Company, the same mailbox
+                   {**row("quickicp@gmail.com", status="failed"), "project_id": "p3"},
+                   {**row("quickicp@gmail.com", removed_at="2026-12-01"), "project_id": "p4"}]
+    shared = Store(shared_rows, projects=keys, runs=running)
     split = facts.with_store([{**got[0], "age_days": 30}], facts.store_rows(shared, "quickicp"))
     expect("a shared mailbox (one address in 2 projects) is one real mailbox: each project counts half of it (25 of "
            "50 a day), so together they never book it twice; failed / removed rows elsewhere do not share it",
            split[0]["shared_by"] == 2 and caps.email_per_day(split) == 25
            and caps.email_per_day([{"age_days": 30, "shared_by": 3}] * 3) == 50)
+    no_run = facts.store_rows(Store(shared_rows, projects=keys, runs=[{"customer": "durel", "status": "done"}]), "quickicp")
+    archived = facts.store_rows(Store(shared_rows, projects=[*keys[:1], {**keys[1], "archived_at": "2026-12-01"}],
+                                      runs=running), "quickicp")
+    expect("a shared mailbox is split only with projects that have an ACTIVE run: Durel with no run (done) or archived "
+           "-> QuickICP gets the whole mailbox",
+           no_run[0]["shared_by"] == 1 and archived[0]["shared_by"] == 1)
     durel = Store([{**row("quickicp@gmail.com", status="saved"), "project_id": "p1"},   # moved, never connected here
-                   {**row("quickicp@gmail.com", public={"mailboxId": "m1"}), "project_id": "p2"}])
+                   {**row("quickicp@gmail.com", public={"mailboxId": "m1"}), "project_id": "p2"}],
+                  projects=[{"id": "p1", "brain_customer_key": "durel"}, {"id": "p2", "brain_customer_key": "quickicp"}],
+                  runs=[{"customer": "quickicp", "status": "waiting_human"}])
     reused = facts.with_store([{**got[0], "age_days": 30}], facts.store_rows(durel, "durel"))
     expect("a project reusing another's email account (its row has no tool id): the listed shared mailbox counts half, "
            "no extra NEW one; with nothing listed yet the row is the one NEW mailbox (the old rule)",
@@ -181,12 +197,70 @@ def selftest() -> bool:
             raise OSError("view missing")
     read, problems = facts.read_facts("x", now, db=Broken())
     expect("unreadable sources (the channel choice too) -> None + named (the CLI refuses to plan them blind)",
-           read == {"mailboxes": None, "phones": None, "calls": None, "calls_account": None, "channels": None, "off": {}}
+           read == {"mailboxes": None, "phones": None, "calls": None, "calls_account": None, "channels": None, "off": {},
+                    "limits": None, "ceilings": {"email": "default", "whatsapp": "default"}}
            and len(problems) == 5 and "028" in problems[0] and problems[4].startswith("channels:"))
     expect("calling account: created / reused = working; anything else or no row -> calls 0 with the reason",
            caps.per_day({"off": {"call": "calling account error"}})["call"] == 0
            and facts.calls_account([{"calls_account_status": "reused", "calls_did": False}])
            == {"status": "reused", "caller_line": False, "configured": False} and facts.calls_account([])["status"] is None)
+
+    # sending limits (0024): owner's setting vs the tool's ceiling, history, shared phones
+    expect("email: the lower of the owner's setting and the tool's cap; no tool cap read = the config fallback (50)",
+           caps.email_per_day([{"age_days": 99, "cap": 80}], limits={"email_per_mailbox_day": 30}) == 30
+           and caps.email_per_day([{"age_days": 99, "cap": 20}], limits={"email_per_mailbox_day": 30}) == 20
+           and caps.email_per_day([{"age_days": 99}], limits={"email_per_mailbox_day": 200}) == 50
+           and caps.email_per_day([{"age_days": 99, "cap": 120}], limits={"email_per_mailbox_day": 200}) == 120)
+    expect("warm-up skipped: the owner's toggle, or a sender that sent before; else a new one ramps up",
+           caps.email_per_day([{"age_days": 0}], limits={"skip_warmup": True}) == 50
+           and caps.email_per_day([{"age_days": 0, "sent_before": True}]) == 50
+           and caps.email_per_day([{"age_days": 0}]) == 10
+           and caps.whatsapp_per_day([{"age_days": 0, "sent_before": True}]) == 48
+           and caps.whatsapp_per_day([{"age_days": 0}], limits={"skip_warmup": True}) == 48)
+    expect("whatsapp: the device's own limit per 25 h (25 -> 24/day) or the owner's lower setting; shared phone split",
+           caps.whatsapp_per_day([{"age_days": 99, "cap_25h": 25}]) == 24
+           and caps.whatsapp_per_day([{"age_days": 99}], limits={"whatsapp_per_phone_day": 20}) == 20
+           and caps.whatsapp_per_day([{"age_days": 99, "shared_by": 2}]) == 24)
+    expect("per_day passes the owner's limits through facts['limits']",
+           caps.per_day({"mailboxes": [{"age_days": 99}], "limits": {"email_per_mailbox_day": 7}})["email"] == 7)
+    old = facts.with_history([{"age_days": 0, "address": "quickicp@gmail.com"}, {"age_days": 5, "address": "new@x.co"},
+                              {"age_days": 0, "address": "fresh@x.co"}], "address",
+                             {"quickicp@gmail.com": "2026-10-01T10:00:00+00:00",
+                              "new@x.co": "2026-12-06T10:00:00+00:00"}, now)
+    expect("history: an address that sent (any project) before this mailbox existed = sent_before (no warm-up); a new "
+           "mailbox's own first sends do not count",
+           [m.get("sent_before") for m in old] == [True, None, None])
+    mail_rows = facts.mailbox_facts([{**ok, "daily_cap": 40, "address": "A@X.co"}], now)
+    expect("the view's daily_cap / address ride on the mailbox; phone daily_limit + digits on the phone; ceilings say "
+           "tool only when every sender's was read",
+           mail_rows[0]["cap"] == 40 and mail_rows[0]["address"] == "a@x.co"
+           and facts.phone_facts([{"status": "connected", "created_at": "2026-01-01", "phone": "+91 89565 62954",
+                                   "daily_limit": 0}], now)[0].get("cap_25h") is None
+           and facts.ceilings({"mailboxes": mail_rows, "phones": [{"age_days": 9}]}) == {"email": "tool", "whatsapp": "default"})
+    class Devices:                                 # whatsapp_devices + runs + projects for shared_phones
+        def __init__(self, devices, runs, projects=()):
+            self.data = {"whatsapp_devices": devices, "brain_customer_runs": runs, "revenueos_projects": list(projects)}
+
+        def table(self, name):
+            rows, filters, q = self.data[name], [], type("Q", (), {})()
+            q.select = lambda columns: q
+            q.eq = lambda col, value: (filters.append(lambda r, c=col, v=value: r.get(c) == v), q)[1]
+            q.neq = lambda col, value: (filters.append(lambda r, c=col, v=value: r.get(c) != v), q)[1]
+            q.in_ = lambda col, values: (filters.append(lambda r, c=col, v=values: r.get(c) in v), q)[1]
+            q.execute = lambda: type("R", (), {"data": [r for r in rows if all(f(r) for f in filters)]})()
+            return q
+    phone = [{"age_days": 99, "paused": False, "phone": "918956562954"}]
+    devices = [{"client_reference": "quickhowl-3e11e3", "phone": "+918956562954", "status": "connected"},
+               {"client_reference": "quickicp-7d996e", "phone": "918956562954", "status": "connected"}]
+    both = facts.shared_phones(Devices(devices, [{"customer": "quickhowl-3e11e3", "status": "running"}]),
+                               "quickicp-7d996e", phone)
+    idle = facts.shared_phones(Devices(devices, [{"customer": "quickhowl-3e11e3", "status": "done"}]),
+                               "quickicp-7d996e", phone)
+    gone = facts.shared_phones(Devices(devices, [{"customer": "quickhowl-3e11e3", "status": "running"}],
+                                       [{"brain_customer_key": "quickhowl-3e11e3", "archived_at": "2026-12-01"}]),
+                               "quickicp-7d996e", phone)
+    expect("a phone shared by QuickICP and Quickhowl: split only while the other has an active run, not archived",
+           both[0]["shared_by"] == 2 and idle[0]["shared_by"] == 1 and gone[0]["shared_by"] == 1)
 
     # spread: even, catch-up at most +30%, never above the daily cap
     expect("spread 52 over 5 days = 11,11,10,10,10", caps.spread(52, 50) == [11, 11, 10, 10, 10])

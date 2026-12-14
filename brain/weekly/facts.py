@@ -25,11 +25,20 @@ weekly/facts.py  -  the sending facts caps.py needs, read automatically (READ-ON
               unreadable = None (never planned blind).
               No own caller line (calls_did) is only noted: the tool then dials from its default line.
 
+    limits    the owner's Sending limits (Credentials tab, revenueos_projects.sending_limits, 0024; none / no column =
+              sending_limits.json's defaults). The tools' own ceilings ride on each sender: a mailbox's `cap`
+              (brain_email_mailboxes.daily_cap = its tenant_rate_policies row, 0024) and a phone's `cap_25h`
+              (whatsapp_devices.daily_limit); unread / not set = the config fallback (caps.py). `ceilings` says which.
+    history   brain_sender_history (0024): a mailbox address / phone that already sent (any project) before this
+              sender's own record existed has sent_before = True: no warm-up. Unreadable = everyone warms up.
+    shared    a mailbox address / phone used by other projects is split only with those that have an ACTIVE run
+              (planning / waiting_human / running) and are not archived; this project always counts itself.
+
 read_facts(customer) -> (facts, problems). A source that cannot be read is None in facts and named in problems (the
 caller refuses to plan that channel blind). The pure parts (mailbox_facts, phone_facts, call_facts) are selftested.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 MAILBOX_OK = {"connection_state": "CONNECTED", "policy_state": "ENABLED"}
 
@@ -70,22 +79,56 @@ def mailbox_facts(rows: list[dict], now: datetime) -> list[dict]:
         if not row.get("mailbox_id"):
             continue                                              # a workspace with no mailbox
         why = mailbox_hold(row, now)
-        out.append({"mailbox_id": str(row["mailbox_id"]), "age_days": _age(row.get("created_at"), now),
-                    "hold": why is not None, "why": why})
+        fact = {"mailbox_id": str(row["mailbox_id"]), "age_days": _age(row.get("created_at"), now),
+                "hold": why is not None, "why": why}
+        if row.get("daily_cap"):
+            fact["cap"] = int(row["daily_cap"])                   # the email tool's own policy for this mailbox
+        if row.get("address"):
+            fact["address"] = str(row["address"]).lower()
+        out.append(fact)
     return out
 
 
 PHONE_CONFIGURED = {"pending", "connecting"}               # linked in the tool, not connected yet: warms up once it is
 
 
+def digits(phone) -> str:
+    return "".join(ch for ch in str(phone or "") if ch.isdigit())
+
+
 def phone_facts(rows: list[dict], now: datetime) -> list[dict]:
     out = []
     for r in rows:
         if r.get("status") in PHONE_CONFIGURED:
-            out.append({"age_days": 0, "paused": False, "why": None, "new": True})
+            fact = {"age_days": 0, "paused": False, "why": None, "new": True}
         else:
-            out.append({"age_days": _age(r.get("created_at"), now), "paused": r.get("status") != "connected",
-                        "why": None if r.get("status") == "connected" else f"status {r.get('status')}"})
+            fact = {"age_days": _age(r.get("created_at"), now), "paused": r.get("status") != "connected",
+                    "why": None if r.get("status") == "connected" else f"status {r.get('status')}"}
+        if r.get("daily_limit"):
+            fact["cap_25h"] = int(r["daily_limit"])               # set on the device in the WhatsApp tool
+        if digits(r.get("phone")):
+            fact["phone"] = digits(r.get("phone"))
+        out.append(fact)
+    return out
+
+
+def with_history(senders: list[dict], key: str, first_sent: dict, now: datetime) -> list[dict]:
+    """sent_before = True for a mailbox address / phone that already sent (any project) BEFORE this sender's own record
+    existed (its age): no warm-up. A brand-new sender's own first sends never count, so it still warms up."""
+    out = []
+    for x in senders:
+        first = _when(first_sent.get(x.get(key))) if x.get(key) else None
+        created = (now - timedelta(days=int(x.get("age_days") or 0))).date()
+        out.append({**x, "sent_before": True} if first and first.date() < created else x)
+    return out
+
+
+def ceilings(facts: dict) -> dict:
+    """Per channel: 'tool' when every sender's ceiling was read from the tool, else 'default' (the config fallback)."""
+    out = {}
+    for channel, key, field in (("email", "mailboxes", "cap"), ("whatsapp", "phones", "cap_25h")):
+        senders = [x for x in facts.get(key) or [] if not x.get("new")]
+        out[channel] = "tool" if senders and all(x.get(field) for x in senders) else "default"
     return out
 
 
@@ -113,7 +156,8 @@ def with_store(mailboxes: list[dict], store: list[dict]) -> list[dict]:
     listed = {m.get("mailbox_id") for m in mailboxes}
     new = [r for r in live if tool_id(r) and tool_id(r) not in listed] + (unnamed if not mailboxes else [])
     return ([{**m, "shared_by": shared.get(m.get("mailbox_id"), guess)} for m in mailboxes]
-            + [{"age_days": 0, "hold": False, "why": None, "new": True, "shared_by": r.get("shared_by") or 1}
+            + [{"age_days": 0, "hold": False, "why": None, "new": True, "shared_by": r.get("shared_by") or 1,
+                **({"address": r["address"]} if r.get("address") else {})}
                for r in new])
 
 
@@ -179,8 +223,8 @@ def project_id(db, customer: str) -> str | None:
 
 def store_rows(db, customer: str, channel: str = "email") -> list[dict] | None:
     """
-    The project's Credentials-tab rows of one channel (0023), removed ones too; email rows get shared_by = how many
-    projects have a live row with that address. Never the secret column. None = no project or no table yet.
+    The project's Credentials-tab rows of one channel (0023), removed ones too; email rows get shared_by = 1 + the
+    OTHER projects with a live row of that address and an active run (not archived). Never the secret column. None = no project or no table yet.
     """
     try:
         pid = project_id(db, customer)
@@ -193,10 +237,85 @@ def store_rows(db, customer: str, channel: str = "email") -> list[dict] | None:
                  .is_("removed_at", "null").in_("address", live).execute().data or []) if live and channel == "email" else []
     except Exception:                                            # noqa: BLE001 -- before 0023: the old fields decide
         return None
+    others = {u["project_id"] for u in users if u.get("project_id") != pid and u.get("status") != "failed"}
+    active = active_projects(db, others)
     for row in rows:
-        row["shared_by"] = len({u["project_id"] for u in users
-                                if u.get("address") == row.get("address") and u.get("status") != "failed"}) or 1
+        row["shared_by"] = 1 + len({u["project_id"] for u in users if u.get("address") == row.get("address")
+                                    and u.get("project_id") in active and u.get("status") != "failed"})
     return rows
+
+
+ACTIVE_RUNS = ("planning", "waiting_human", "running")
+
+
+def active_customers(db, customers) -> set[str]:
+    """The customers (brain keys) with an ACTIVE run whose project is not archived. Unreadable = all of them (a shared
+    sender is then split with every user: never double-booked)."""
+    customers = sorted({c for c in customers if c})
+    if not customers:
+        return set()
+    try:
+        running = {r["customer"] for r in db.table("brain_customer_runs").select("customer")
+                   .in_("customer", customers).in_("status", list(ACTIVE_RUNS)).execute().data or []}
+        archived = {p.get("brain_customer_key") for p in db.table("revenueos_projects")
+                    .select("brain_customer_key, archived_at").in_("brain_customer_key", customers).execute().data or []
+                    if p.get("archived_at")}
+    except Exception:                                            # noqa: BLE001
+        return set(customers)
+    return running - archived
+
+
+def active_projects(db, project_ids) -> set[str]:
+    """The project ids (other projects sharing a sender) with an active run and not archived; unreadable = all."""
+    project_ids = sorted({p for p in project_ids if p})
+    if not project_ids:
+        return set()
+    try:
+        keys = {p["id"]: p.get("brain_customer_key") for p in db.table("revenueos_projects")
+                .select("id, brain_customer_key").in_("id", project_ids).execute().data or []}
+    except Exception:                                            # noqa: BLE001
+        return set(project_ids)
+    live = active_customers(db, keys.values())
+    return {pid for pid, key in keys.items() if key in live}
+
+
+def shared_phones(db, customer: str, phones: list[dict]) -> list[dict]:
+    """A phone also connected under other customers' WhatsApp accounts is split with those that have an active run.
+    shortcut: matched by digits on the other customers' connected devices; a large device table would want a view."""
+    mine = {p["phone"] for p in phones if p.get("phone")}
+    if not mine:
+        return phones
+    rows = (db.table("whatsapp_devices").select("client_reference, phone, status").eq("status", "connected")
+            .neq("client_reference", customer).execute().data) or []
+    users = {}
+    for r in rows:
+        if digits(r.get("phone")) in mine:
+            users.setdefault(digits(r["phone"]), set()).add(r.get("client_reference"))
+    live = active_customers(db, {c for refs in users.values() for c in refs})
+    return [{**p, "shared_by": 1 + len(users.get(p.get("phone"), set()) & live)} if p.get("phone") else p for p in phones]
+
+
+def sent_history(db, mailboxes: list[dict], phones: list[dict]) -> tuple[dict, dict]:
+    """{address / phone digits: first sent at} of these senders, any project (brain_sender_history, 0024)."""
+    addresses = sorted({m["address"] for m in mailboxes if m.get("address")})
+    numbers = sorted({p["phone"] for p in phones if p.get("phone")})
+    def read(channel, values):
+        if not values:
+            return {}
+        return {r["address"]: r.get("first_sent_at") for r in db.table("brain_sender_history")
+                .select("address, first_sent_at").eq("channel", channel).in_("address", values).execute().data or []}
+    return read("email", addresses), read("whatsapp", numbers)
+
+
+def read_limits(db, customer: str) -> dict | None:
+    """The project's saved Sending limits (0024), or None (not set / no project / no column yet = the defaults)."""
+    try:
+        rows = (db.table("revenueos_projects").select("sending_limits").eq("brain_customer_key", customer)
+                .execute().data) or []
+    except Exception:                                            # noqa: BLE001 -- before 0024: the defaults
+        return None
+    value = rows[0].get("sending_limits") if rows else None
+    return value if isinstance(value, dict) else None
 
 
 def sender_codes(db, customer: str) -> list[str]:
@@ -246,12 +365,13 @@ def read_facts(customer: str, now: datetime | None = None, db=None) -> tuple[dic
     now = now or datetime.now(timezone.utc)
     facts, problems = {}, []
     reads = {
-        "mailboxes": (lambda: db.table("brain_email_mailboxes").select(
+        "mailboxes": (lambda: newer_first(lambda columns: db.table("brain_email_mailboxes").select(
             "mailbox_id, workspace_status, sending_restriction_reason, connection_state, health_state, policy_state, "
-            "circuit_state, blocked_until, created_at, safety_hold").eq("customer", customer).execute().data,
+            "circuit_state, blocked_until, created_at, safety_hold" + columns).eq("customer", customer).execute().data,
+            ", address, daily_cap"),
             lambda rows: mailbox_facts(rows, now), "brain_email_mailboxes (CRM migration 028)"),
-        "phones": (lambda: db.table("whatsapp_devices").select("status, created_at")
-                   .eq("client_reference", customer).execute().data,
+        "phones": (lambda: newer_first(lambda columns: db.table("whatsapp_devices").select("status, created_at" + columns)
+                   .eq("client_reference", customer).execute().data, ", phone, daily_limit"),
                    lambda rows: phone_facts(rows, now), "whatsapp_devices"),
         "calls": (lambda: db.table("brain_call_pace").select("attempts, avg_attempt_seconds, avg_gap_seconds")
                   .eq("customer", customer).execute().data, call_facts, "brain_call_pace (CRM migration 028)"),
@@ -271,5 +391,26 @@ def read_facts(customer: str, now: datetime | None = None, db=None) -> tuple[dic
                                   facts["mailboxes"] + configured_mailboxes(sender_codes(db, customer), facts["mailboxes"]))
     except Exception as error:                                   # noqa: BLE001
         problems.append(f"sender: cannot read the stored mailboxes or the checklist's sender answers ({type(error).__name__})")
+    facts["limits"] = read_limits(db, customer)
+    try:                                                         # warm-up / sharing only: unreadable = the safe side
+        if facts["phones"]:
+            facts["phones"] = shared_phones(db, customer, facts["phones"])
+        sent_email, sent_phone = sent_history(db, facts["mailboxes"] or [], facts["phones"] or [])
+        if facts["mailboxes"]:
+            facts["mailboxes"] = with_history(facts["mailboxes"], "address", sent_email, now)
+        if facts["phones"]:
+            facts["phones"] = with_history(facts["phones"], "phone", sent_phone, now)
+    except Exception as error:                                   # noqa: BLE001
+        problems.append(f"history: cannot read brain_sender_history / shared phones (0024?) ({type(error).__name__}); "
+                        "every sender warms up")
+    facts["ceilings"] = ceilings(facts)
     facts["off"] = off_channels(facts)
     return facts, problems
+
+
+def newer_first(select, columns: str):
+    """The select with the 0024 columns; before 0024 (the column is missing) the same select without them."""
+    try:
+        return select(columns)
+    except Exception:                                            # noqa: BLE001
+        return select("")

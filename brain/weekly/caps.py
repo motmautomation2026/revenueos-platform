@@ -1,12 +1,16 @@
 """
 weekly/caps.py  -  every sending limit in one place (pure, no I/O). The brain never plans above these.
 
-    email     per mailbox: the tool's policy 50 per 24 h, at least 60 s apart, only inside the sending window;
+    email     per mailbox: the lower of the owner's Sending limit and the tool's cap (brain_email_mailboxes.daily_cap; the
+              config fallback when unread), at least 60 s apart, only inside the sending window;
               a new mailbox ramps up (WARMUP); a mailbox on a safety hold sends 0. A campaign sends from EVERY
               connected mailbox (the email tool's rotation), each warming up on its own. A mailbox shared by n
               projects (shared_by, weekly/facts.py) gives each 1/n of its cap, so it is never double-booked.
-    whatsapp  per phone: 50 per 25 h (the tool's rolling window); one campaign at most 30 a day; a new phone ramps up;
-              a paused / disconnected phone sends 0.
+    whatsapp  per phone: the lower of the owner's Sending limit and the device's limit per 25 h
+              (whatsapp_devices.daily_limit); one campaign at most 30 a day; a new phone ramps up; a paused /
+              disconnected phone sends 0. A phone shared by n projects gives each 1/n.
+    warm-up   skipped when the owner ticks "Skip warm-up" or the mailbox address / phone already sent before (any
+              project; sent_before from brain_sender_history, 0024).
     calls     09:00-19:00 Mon-Sat, one call at a time per client: the window / the real average attempt (ring + talk,
               + the gap before the next call; weekly/facts.py reads them), at most CALLS_MAX_PER_DAY.
     leads     the lead budget: people per week. One batch gets every channel, so no channel sends to more people.
@@ -17,21 +21,25 @@ spread(weekly, per_day_cap, days, behind) -> sends per working day: even, catch-
 
 import math
 
-EMAIL_PER_MAILBOX_24H = 50
-EMAIL_SPACING_SECONDS = 60
-EMAIL_WINDOW_HOURS = 8.5                 # the tool's default window 09:00-17:30
-WHATSAPP_PER_PHONE_25H = 50
-WHATSAPP_PER_CAMPAIGN_DAY = 30
-CALL_WINDOW_HOURS = 10.0                 # 09:00-19:00 (campaign_monitor.config.CALL_WINDOW)
-CALL_DAYS = 6                            # Mon-Sat
-CALL_ATTEMPT_SECONDS = 150               # until the customer has calls: ring + talk (measured 2026-12-09: 156 s)
-CALL_GAP_SECONDS = 30                    # until measured: 20-40 s preparation before each dial
-CALLS_MAX_PER_DAY = 150                  # config max, whatever the measured pace allows
-WORKING_DAYS = 5                         # email and WhatsApp
-VERSIONS = 2                             # each channel runs 2 versions (2 campaigns) a week
-CATCH_UP = 0.30                          # a day may send at most 30% more than its even share to catch up
+from sending_limits import CONFIG, owner_limits  # one config place
+
+TOOL_FALLBACK = CONFIG["tool_fallback"]                  # only when a tool's own ceiling cannot be read
+EMAIL_PER_MAILBOX_24H = TOOL_FALLBACK["email_per_mailbox_day"]
+EMAIL_SPACING_SECONDS = CONFIG["email"]["spacing_seconds"]
+EMAIL_WINDOW_HOURS = CONFIG["email"]["window_hours"]     # the tool's default window 09:00-17:30
+WHATSAPP_PER_PHONE_25H = TOOL_FALLBACK["whatsapp_per_phone_25h"]
+WHATSAPP_WINDOW_HOURS = CONFIG["whatsapp"]["window_hours"]
+WHATSAPP_PER_CAMPAIGN_DAY = CONFIG["whatsapp"]["per_campaign_day"]
+CALL_WINDOW_HOURS = CONFIG["call"]["window_hours"]       # 09:00-19:00 (campaign_monitor.config.CALL_WINDOW)
+CALL_DAYS = CONFIG["call"]["days"]                       # Mon-Sat
+CALL_ATTEMPT_SECONDS = CONFIG["call"]["attempt_seconds"]  # until the customer has calls: ring + talk
+CALL_GAP_SECONDS = CONFIG["call"]["gap_seconds"]         # until measured: preparation before each dial
+CALLS_MAX_PER_DAY = CONFIG["call"]["max_per_day"]        # config max, whatever the measured pace allows
+WORKING_DAYS = CONFIG["email"]["working_days"]           # email and WhatsApp
+VERSIONS = CONFIG["versions"]                            # each channel runs 2 versions (2 campaigns) a week
+CATCH_UP = CONFIG["catch_up"]                            # a day may send at most this share more to catch up
 # Warm-up for a new mailbox / phone: (age in days below which, max per day). Older = the full policy.
-WARMUP = ((7, 10), (14, 20), (21, 35))
+WARMUP = tuple(tuple(step) for step in CONFIG["warmup"])
 
 
 def warmup_cap(age_days: int, full: int) -> int:
@@ -41,19 +49,38 @@ def warmup_cap(age_days: int, full: int) -> int:
     return full
 
 
-def email_per_day(mailboxes: list[dict], window_hours: float = EMAIL_WINDOW_HOURS) -> int:
-    """mailboxes: [{'age_days': int, 'hold': bool, 'shared_by'?: int}]. Spacing inside the window can cap below 50
-    for short windows; a shared mailbox counts its share (floor of the total)."""
-    full = min(EMAIL_PER_MAILBOX_24H, int(window_hours * 3600 // EMAIL_SPACING_SECONDS))
-    return int(sum(0 if m.get("hold") else warmup_cap(int(m["age_days"]), full) / max(1, m.get("shared_by") or 1)
-                   for m in mailboxes) + 1e-9)                  # 1e-9: thirds add up to a whole again
+def _sender_cap(sender: dict, full: int, skip_warmup: bool) -> int:
+    """One mailbox / phone: no warm-up when the owner skips it or it already sent before (any project)."""
+    return full if skip_warmup or sender.get("sent_before") else warmup_cap(int(sender["age_days"]), full)
 
 
-def whatsapp_per_day(phones: list[dict], versions: int = VERSIONS) -> int:
-    """phones: [{'age_days': int, 'paused': bool}]. 50 per 25 h = 48 per day; all campaigns together <= 30 each."""
-    full = WHATSAPP_PER_PHONE_25H * 24 // 25
-    per_phones = sum(0 if p.get("paused") else warmup_cap(int(p["age_days"]), full) for p in phones)
-    return min(per_phones, WHATSAPP_PER_CAMPAIGN_DAY * versions)
+def email_per_day(mailboxes: list[dict], window_hours: float = EMAIL_WINDOW_HOURS, limits: dict | None = None) -> int:
+    """mailboxes: [{'age_days', 'hold', 'shared_by'?, 'cap'? (the tool's own daily cap), 'sent_before'?}].
+    Each mailbox: the lower of the owner's setting and the tool's cap (the fallback when unread), spacing inside the
+    window, warm-up; a shared mailbox counts its share (floor of the total)."""
+    limits = owner_limits(limits)
+    spacing = int(window_hours * 3600 // EMAIL_SPACING_SECONDS)
+    total = 0.0
+    for m in mailboxes:
+        if m.get("hold"):
+            continue
+        full = min(limits["email_per_mailbox_day"], m.get("cap") or EMAIL_PER_MAILBOX_24H, spacing)
+        total += _sender_cap(m, full, limits["skip_warmup"]) / max(1, m.get("shared_by") or 1)
+    return int(total + 1e-9)                                      # 1e-9: thirds add up to a whole again
+
+
+def whatsapp_per_day(phones: list[dict], versions: int = VERSIONS, limits: dict | None = None) -> int:
+    """phones: [{'age_days', 'paused', 'cap_25h'? (the device's own limit), 'shared_by'?, 'sent_before'?}].
+    The tool's limit per 25 h as a day (50 -> 48), never above the owner's setting; all campaigns <= 30 each."""
+    limits = owner_limits(limits)
+    total = 0.0
+    for p in phones:
+        if p.get("paused"):
+            continue
+        tool = (p.get("cap_25h") or WHATSAPP_PER_PHONE_25H) * 24 // WHATSAPP_WINDOW_HOURS
+        full = min(limits["whatsapp_per_phone_day"], int(tool))
+        total += _sender_cap(p, full, limits["skip_warmup"]) / max(1, p.get("shared_by") or 1)
+    return min(int(total + 1e-9), WHATSAPP_PER_CAMPAIGN_DAY * versions)
 
 
 def calls_per_day(attempt_seconds: int = CALL_ATTEMPT_SECONDS, gap_seconds: int = CALL_GAP_SECONDS,
@@ -64,10 +91,11 @@ def calls_per_day(attempt_seconds: int = CALL_ATTEMPT_SECONDS, gap_seconds: int 
 
 def per_day(facts: dict) -> dict:
     """facts: mailboxes, phones, calls {call_attempt_seconds?, call_gap_seconds?} (weekly/facts.py), versions?,
-    calls_max_per_day?, off? {channel: why it sends 0} (not chosen on the checklist, calling account not working)"""
-    calls, off = facts.get("calls") or {}, facts.get("off") or {}
-    caps = {"email": email_per_day(facts.get("mailboxes") or [], facts.get("email_window_hours", EMAIL_WINDOW_HOURS)),
-            "whatsapp": whatsapp_per_day(facts.get("phones") or [], facts.get("versions", VERSIONS)),
+    calls_max_per_day?, limits? (the owner's Sending limits), off? {channel: why it sends 0}"""
+    calls, off, limits = facts.get("calls") or {}, facts.get("off") or {}, facts.get("limits")
+    caps = {"email": email_per_day(facts.get("mailboxes") or [], facts.get("email_window_hours", EMAIL_WINDOW_HOURS),
+                                   limits),
+            "whatsapp": whatsapp_per_day(facts.get("phones") or [], facts.get("versions", VERSIONS), limits),
             "call": calls_per_day(
                 calls.get("call_attempt_seconds", CALL_ATTEMPT_SECONDS), calls.get("call_gap_seconds", CALL_GAP_SECONDS),
                 max_per_day=facts.get("calls_max_per_day", CALLS_MAX_PER_DAY))}

@@ -409,3 +409,22 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
 - **Launch with all mailboxes**: `run_for.stored_mailbox_ids` (connected store rows' `public.mailboxId`, oldest first) ->
   `EMAIL_MAILBOX_IDS` -> the launch body's `mailbox_ids` (`email_tool.mailbox_ids_setting`); none = the tool uses every
   connected mailbox of the workspace.
+
+## Sending limits (2026-12-14)
+
+- **One config place**: `brain/sending_limits.json` (loaded by `sending_limits.py`; also the platform's
+  `lib/sending-limits.ts`): owner defaults, tool fallbacks, email / WhatsApp / call pacing, warm-up steps, versions,
+  catch-up, rate defaults / prior / FITS / STRETCH / MIN_WEEK. `weekly/caps.py` and `weekly/rates.py` keep their constant
+  names, read from it. `python sending_limits.py selftest`.
+- **Owner's limits** (`revenueos_projects.sending_limits`, migration `0024_sending_limits.sql`, run by hand): email per
+  mailbox per day, WhatsApp per phone per day, skip warm-up. Caps = the lower of the owner's setting and the tool's
+  ceiling: mailbox `cap` = `brain_email_mailboxes.daily_cap` (the tool's tenant_rate_policies), phone `cap_25h` =
+  `whatsapp_devices.daily_limit`; unread = `tool_fallback` (`facts.ceilings` says which). Launches: email `daily_limit` =
+  owner per mailbox x mailboxes handed over; WhatsApp per campaign = min(30, owner per phone) (`SENDING_LIMITS` env from
+  run_for).
+- **Warm-up by real history** (`brain_sender_history`, 0024): an address / phone that sent (any project) before its
+  current record existed = `sent_before` -> no warm-up. Unreadable = warms up.
+- **Shared sender**: a mailbox address / phone used by other projects is split only with those having an ACTIVE run
+  (planning / waiting_human / running) and not archived (`facts.active_projects` / `shared_phones`; unreadable = all).
+- **brain_email_mailboxes** (0024) also lists the workspace of a project's connected Credentials-tab mailbox (no launch
+  needed). A limit change sets `realism_stale`; `recalc` also writes `lead_budget_suggestion` (advice only).

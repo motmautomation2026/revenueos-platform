@@ -7,7 +7,8 @@ import { MailboxesCard } from "@/components/brain/mailboxes-card";
 import { CallerCard } from "@/components/brain/caller-card";
 import { AccountStatusCard } from "@/components/brain/account-status-card";
 import { TestCallCard } from "@/components/brain/test-call-card";
-import { loadCredentials } from "@/lib/brain/credentials-store";
+import { loadCredentials, loadSendingLimits } from "@/lib/brain/credentials-store";
+import { SendingLimitsCard } from "@/components/brain/sending-limits-card";
 import { loadChannels } from "@/lib/brain/channels-store";
 import { loadPlanNeeds } from "@/lib/brain/request-store";
 import { loadCaller } from "@/lib/brain/caller-store";
@@ -57,9 +58,10 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
     : [null, null];
 
   let waCard: React.ReactNode = null;
-  if (whatsapp) {
+  const wa = whatsapp ? await loadWhatsApp(project.id) : null;
+  const sending = email || whatsapp ? await loadSendingLimits(project.id, wa?.clientReference ?? null) : null;
+  if (wa) {
     // The same account check and QR flow as the WhatsApp page.
-    const wa = await loadWhatsApp(project.id);
     const creds = wa.clientReference ? await loadWaCredentials(project.id) : { email: null, password: null };
     const account = wa.clientReference
       ? await waEnsureAccount(wa.clientReference, creds.email, creds.password)
@@ -105,6 +107,17 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
           <h3 className="font-semibold">WhatsApp</h3>
           {waCard}
         </section>
+      )}
+
+      {sending?.available && (
+        <SendingLimitsCard
+          projectId={project.id}
+          limits={sending.limits}
+          email={sending.email}
+          whatsapp={sending.whatsapp}
+          showEmail={email}
+          showWhatsApp={whatsapp}
+        />
       )}
 
       {calls && caller && (

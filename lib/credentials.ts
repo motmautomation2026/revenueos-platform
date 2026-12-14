@@ -91,3 +91,20 @@ const CREDENTIAL_WORDS =
 export function isCredentialQuestion(question: { category: string; question: string }): boolean {
   return CREDENTIAL_WORDS.test(question.category) || CREDENTIAL_WORDS.test(question.question);
 }
+
+/**
+ * The email-tool link a connected mailbox leaves on revenueos_brain_accounts: the reference the tool knows the account
+ * by (the brain key) and its login, so the Brain and brain_email_mailboxes find the project's account. Only filled
+ * when empty: an existing reference (the project's own, or another project's it reuses) and login are never changed.
+ * null = nothing to write.
+ */
+export function emailAccountLink(
+  account: { email_client_reference?: string | null; email_user_email?: string | null } | null,
+  reference: string,
+  login: string
+): { email_client_reference: string; email_user_email: string } | null {
+  const current = (account?.email_client_reference ?? "").trim();
+  if (!reference || !login || (current && current !== reference)) return null;
+  if (current && (account?.email_user_email ?? "").trim()) return null;
+  return { email_client_reference: reference, email_user_email: (account?.email_user_email ?? "").trim() || login };
+}

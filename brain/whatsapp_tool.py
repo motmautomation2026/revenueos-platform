@@ -60,6 +60,12 @@ class PersonalWhatsAppMessage(BaseModel):
     )
 
 
+def campaign_daily_limit() -> int:
+    """Ban-safety: one campaign sends at most the config's per-campaign day, never above the owner's per-phone
+    Sending limit (sending_limits.json + SENDING_LIMITS from run_for)."""
+    from sending_limits import CONFIG, env_limits
+    return min(CONFIG["whatsapp"]["per_campaign_day"], env_limits()["whatsapp_per_phone_day"])
+
 def _base() -> str:
     url = (os.getenv("WHATSAPP_URL") or "").strip()
     if not url:
@@ -225,7 +231,7 @@ def build_request(customer: str, recipients: list[dict], messages: list[str], de
             "weekdays": [1, 2, 3, 4, 5],
             "window_start_local": "09:30:00",
             "window_end_local": "17:30:00",
-            "daily_limit": 30,   # ban-safety: at most 30 WhatsApp messages/day for this campaign
+            "daily_limit": campaign_daily_limit(),
         },
     }
     if device is not None and str(device) != "":

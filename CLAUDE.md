@@ -128,3 +128,15 @@ repo, no patch sync): edit it directly.
   shown as the month's sum vs the target.
 - **Hot-lead CRM task** (CRM repo, `brain-feed.service.ts qualify`): own product = "Help with first search / send
   sign-up link", client = "Schedule discovery meeting" (project type read via `to_jsonb`, so a DB without 0021 = client).
+
+## Sending limits (2026-12-14)
+
+- **Credentials tab "Sending limits" card** (owner only, `components/brain/sending-limits-card.tsx`, action `saveLimits`):
+  email per mailbox per day, WhatsApp per phone per day, "Skip warm-up". Stored in `revenueos_projects.sending_limits`
+  (migration `0024_sending_limits.sql`, run by hand; until then the card is hidden). Defaults + fallbacks from
+  `brain/sending_limits.json` (`lib/sending-limits.ts`, no numbers in code). Each field shows the tool's ceiling (email
+  tool policy via `brain_email_mailboxes.daily_cap`, WhatsApp `whatsapp_devices.daily_limit`) or says it could not be
+  read and the default is used. Save -> `markRealismStale` (Brain recalculates realism + lead budget suggestion).
+- **Test & connect saves the email-tool link** (`emailAccountLink`): `email_client_reference` = brain key and
+  `email_user_email` = login, only when empty (a reused account is never changed). Older projects:
+  `npx tsx scripts/backfill-email-link.mts --dry-run`, then without the flag.

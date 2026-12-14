@@ -5,7 +5,8 @@ import { z } from "zod";
 import { requireProject } from "@/lib/auth";
 import { mailboxSchema } from "@/lib/credentials";
 import { SENDER_STYLE } from "@/lib/checklist-sender";
-import { removeMailbox, saveEmailStyle, testAndConnectMailbox } from "@/lib/brain/credentials-store";
+import { removeMailbox, saveEmailStyle, saveSendingLimits, testAndConnectMailbox } from "@/lib/brain/credentials-store";
+import { sendingLimitsSchema } from "@/lib/sending-limits";
 
 // The Credentials tab: owner only. Passwords come in here and go only to the encrypted store and the email tool.
 
@@ -50,6 +51,17 @@ export async function chooseEmailStyle(input: unknown): Promise<Result> {
   const owned = await ownedProject(parsed.data.projectId);
   if (!owned) return NOT_OWNER;
   const result = await saveEmailStyle(owned.project.id, parsed.data.style as (typeof SENDER_STYLE)[keyof typeof SENDER_STYLE]);
+  if (result.ok) revalidatePath(`/projects/${owned.project.id}`, "layout");
+  return result;
+}
+
+/** The owner's Sending limits (email per mailbox per day, WhatsApp per phone per day, skip warm-up). */
+export async function saveLimits(input: unknown): Promise<Result> {
+  const parsed = z.object({ projectId: z.uuid(), limits: sendingLimitsSchema }).safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Enter whole numbers within the allowed range." };
+  const owned = await ownedProject(parsed.data.projectId);
+  if (!owned) return NOT_OWNER;
+  const result = await saveSendingLimits(owned.project.id, parsed.data.limits);
   if (result.ok) revalidatePath(`/projects/${owned.project.id}`, "layout");
   return result;
 }

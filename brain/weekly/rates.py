@@ -13,11 +13,13 @@ and options. Every channel with capacity keeps running: a weak channel gets a di
 
 import math
 
-DEFAULTS = {"call": 0.005, "email": 0.003, "whatsapp": 0.005}
-PRIOR = 300
+from sending_limits import CONFIG
+
+DEFAULTS = dict(CONFIG["rates"]["defaults"])          # sending_limits.json (one config place)
+PRIOR = CONFIG["rates"]["prior"]
 CHANNELS = tuple(DEFAULTS)
-FITS, STRETCH = 0.8, 1.0                 # share of full capacity the target needs
-MIN_WEEK = 40                            # every channel with capacity: at least 2 versions x 20 a week
+FITS, STRETCH = CONFIG["rates"]["fits"], CONFIG["rates"]["stretch"]   # share of full capacity the target needs
+MIN_WEEK = CONFIG["rates"]["min_week"]   # every channel with capacity: at least 2 versions x 20 a week
 
 
 def rate(interested: int, sent: int, default: float) -> float:
