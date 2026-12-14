@@ -59,6 +59,7 @@ export function CreatePseoProject({ projectId, accountEmail }: { projectId: stri
   const router = useRouter();
   const [websiteUrl, setWebsiteUrl] = useState("");
   const [companyName, setCompanyName] = useState("");
+  const [aiProvider, setAiProvider] = useState("openai");
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -67,7 +68,7 @@ export function CreatePseoProject({ projectId, accountEmail }: { projectId: stri
     setError(null);
     setWarnings([]);
     startTransition(async () => {
-      const r = await createPseoProject({ projectId, websiteUrl, companyName });
+      const r = await createPseoProject({ projectId, websiteUrl, companyName, aiProvider });
       if (!r.ok) {
         setError(r.error);
         return;
@@ -110,6 +111,14 @@ export function CreatePseoProject({ projectId, accountEmail }: { projectId: stri
             placeholder="Acme Corp"
             className={inputClass}
           />
+        </label>
+        <label className="grid gap-1 text-sm">
+          <span className="font-medium">AI provider</span>
+          <select value={aiProvider} onChange={(e) => setAiProvider(e.target.value)} className={inputClass}>
+            <option value="openai">OpenAI</option>
+            <option value="claude">Claude</option>
+          </select>
+          <span className="text-xs text-muted-foreground">Writes the pages. Pick the one whose API key is set on the tool.</span>
         </label>
       </div>
       <button type="button" onClick={submit} disabled={pending} className={cn(primaryButton, "w-fit")}>

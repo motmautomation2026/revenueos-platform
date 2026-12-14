@@ -43,18 +43,23 @@ export async function ensurePseoAccount(input: unknown): Promise<PsAccountResult
 
 export type PsCreateProjectActionResult = { ok: true; projectId: string; warnings: string[] } | { ok: false; error: string };
 
+/** 'openai' is the default — the pSEO tool server currently has only OPENAI_API_KEY set. */
+const AI_PROVIDERS = new Set(["openai", "claude"]);
+
 /** Owner-only: create a pSEO project from the customer's existing website URL. */
 export async function createPseoProject(input: unknown): Promise<PsCreateProjectActionResult> {
-  const { projectId, websiteUrl, companyName } = (input ?? {}) as {
+  const { projectId, websiteUrl, companyName, aiProvider } = (input ?? {}) as {
     projectId?: string;
     websiteUrl?: string;
     companyName?: string;
+    aiProvider?: string;
   };
   if (!projectId) return { ok: false, error: "Missing project." };
   const cleanUrl = (websiteUrl ?? "").trim();
   if (!/^https?:\/\/[^\s.]+\.[^\s]+/i.test(cleanUrl)) {
     return { ok: false, error: "Enter the full website URL, e.g. https://acme.com." };
   }
+  const provider = AI_PROVIDERS.has((aiProvider ?? "").trim()) ? (aiProvider as string).trim() : "openai";
   const ctx = await context(projectId);
   if (!ctx.ok) return ctx;
 
@@ -64,6 +69,7 @@ export async function createPseoProject(input: unknown): Promise<PsCreateProject
     password: ctx.password,
     websiteUrl: cleanUrl,
     companyName: (companyName ?? "").trim() || undefined,
+    aiProvider: provider,
   });
   if (!r.ok || !r.projectId) return { ok: false, error: r.error ?? "Couldn't create the project." };
   return { ok: true, projectId: r.projectId, warnings: r.warnings };

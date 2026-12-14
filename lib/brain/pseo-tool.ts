@@ -99,6 +99,9 @@ export async function psCreateProject(input: {
   password: string;
   websiteUrl: string;
   companyName?: string;
+  /** 'openai' | 'claude'. Decides which API key the tool's generation pipeline needs. */
+  aiProvider?: string;
+  aiModel?: string;
 }): Promise<PsCreateProjectResult> {
   const r = await psFetch<{ project?: { id?: string }; warnings?: unknown; error?: string }>(`/project`, {
     method: "POST",
@@ -108,6 +111,8 @@ export async function psCreateProject(input: {
       password: input.password,
       websiteUrl: input.websiteUrl,
       companyName: input.companyName,
+      aiProvider: input.aiProvider,
+      aiModel: input.aiModel,
     }),
   });
   if (!r.ok || !r.data.project?.id) {
