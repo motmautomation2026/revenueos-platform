@@ -27,6 +27,8 @@ services:
         required: false
     environment:
       TZ: Asia/Kolkata
+      # Encrypts the Credentials tab's secrets. ONE key for both services, set in .env (see README).
+      CREDENTIALS_KEY: ${CREDENTIALS_KEY:-}
     ports:
       - "${APP_BIND:-127.0.0.1:3000}:3000"
     # `default` keeps the app reachable as before; `crm` lets it proxy /crm to the CRM containers
@@ -48,6 +50,8 @@ services:
     hostname: revenueos-worker
     environment:
       TZ: Asia/Kolkata
+      # The same key as the app (from .env), so the worker reads what the app encrypted.
+      CREDENTIALS_KEY: ${CREDENTIALS_KEY:-}
     volumes:
       - ./brain/.env:/brain/.env:ro
       - brain-customers:/brain/customers

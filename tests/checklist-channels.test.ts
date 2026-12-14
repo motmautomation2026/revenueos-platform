@@ -20,7 +20,7 @@ import {
   visibleItems,
   withFixedQuestions,
 } from "../lib/checklist-channels";
-import { SENDER_CATEGORY, SENDER_CODES } from "../lib/checklist-sender";
+import { SENDER_CATEGORY } from "../lib/checklist-sender";
 
 const question = (category: string, text: string) => ({ category, question: text, options: [] as string[], prefilled_answer: null, reason: null });
 
@@ -53,20 +53,31 @@ test("the channels question is always added first, with fixed code and options",
   assert.deepEqual(plain.map((q) => q.code), [CHANNELS_CODE, "Q-1"]);
   assert.deepEqual(plain[0].options, ["Email", "WhatsApp", "AI calls", LANDING_CHANNEL]);
 
-  const withSender = withFixedQuestions([question("Business basics", "Website?"), question(SENDER_CATEGORY, "Mailbox?")]);
-  assert.deepEqual(withSender.map((q) => q.code), [CHANNELS_CODE, "Q-1", ...SENDER_CODES]);
+  // No sender items are added any more, and the agent's own credential questions are dropped (QuickICP, 14 Dec:
+  // AI-made Q-40..Q-46 sender questions incl. "SMTP password").
+  const withSender = withFixedQuestions([
+    question("Business basics", "Website?"),
+    question(SENDER_CATEGORY, "Mailbox?"),
+    question("Email setup", "What is the SMTP password (or app password) of that mailbox?"),
+    question("Email setup", "What is the IMAP host of that mailbox?"),
+    question("Email setup", "Which sender name should prospects see?"),
+    question("Email setup", "Should each email be personalised for its recipient, or the same for everyone?"),
+    question("Tools", "What is the API key for your CRM?"),
+    question("Targets", "Goal?"),
+  ]);
+  assert.deepEqual(withSender.map((q) => q.code), [CHANNELS_CODE, "Q-1", "Q-2"]);
+  assert.deepEqual(withSender.map((q) => q.question).slice(1), ["Website?", "Goal?"]);
 });
 
-test("sender questions are hidden while Email is not ticked", () => {
+test("credential questions of older checklists are never shown (answers kept)", () => {
   const items = [
-    { id: "c", code: CHANNELS_CODE },
-    { id: "q", code: "Q-1" },
-    { id: "s", code: "SENDER-NAME" },
+    { id: "c", code: CHANNELS_CODE, category: "Outreach channels", question: "Which channels?" },
+    { id: "q", code: "Q-1", category: "Business basics", question: "Website?" },
+    { id: "s", code: "SENDER-NAME", category: SENDER_CATEGORY, question: "Sender name?" },
+    { id: "p", code: "Q-44", category: "Email setup", question: "What is the SMTP password?" },
   ];
-  assert.deepEqual(visibleItems(items, { c: "WhatsApp" }).map((i) => i.id), ["c", "q"]);
-  assert.deepEqual(visibleItems(items, { c: "Email" }).map((i) => i.id), ["c", "q", "s"]);
-  assert.deepEqual(visibleItems(items, { c: "" }).map((i) => i.id), ["c", "q", "s"]);
-  assert.equal(visibleItems(items.slice(1), {}).length, 2);
+  assert.deepEqual(visibleItems(items).map((i) => i.id), ["c", "q"]);
+  assert.deepEqual(visibleItems([{ id: "x", code: "SENDER-STYLE" }, { id: "y", code: "Q-2" }]).map((i) => i.id), ["y"]);
 });
 
 test("the plan agents get only the selected channels pinned above the checklist", () => {

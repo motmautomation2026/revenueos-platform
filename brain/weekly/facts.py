@@ -138,8 +138,23 @@ def channel_rows(db, customer: str) -> list[dict]:
     return (items.eq("code", CHANNELS_CODE).execute().data or []) if items is not None else []
 
 
+def stored_mailbox(db, customer: str) -> bool:
+    """A usable mailbox on the platform's Credentials tab (revenueos_project_credentials, 0023): not removed, not
+    failed. Status columns only: a secret is never read. No table yet = False."""
+    try:
+        projects = db.table("revenueos_projects").select("id").eq("brain_customer_key", customer).execute().data or []
+        rows = (db.table("revenueos_project_credentials").select("status, removed_at").eq("project_id", projects[0]["id"])
+                .eq("channel", "email").execute().data or []) if projects else []
+    except Exception:                                            # noqa: BLE001 -- before 0023: the checklist decides
+        return False
+    return any(not row.get("removed_at") and row.get("status") != "failed" for row in rows)
+
+
 def sender_codes(db, customer: str) -> list[str]:
-    """Which sender answers are filled in (codes only: an answer, e.g. the password, is never read)."""
+    """Which sender answers are filled in (codes only: an answer, e.g. the password, is never read). A mailbox on the
+    Credentials tab counts as both (shortcut: still ONE configured mailbox; Build 2 counts each from the store)."""
+    if stored_mailbox(db, customer):
+        return list(SENDER_NEEDED)
     items = checklist_items(db, customer, "code")
     if items is None:
         return []

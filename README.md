@@ -54,6 +54,8 @@ OPENAI_MODEL=gpt-4.1
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase → Project Settings → API. **Secret.** |
 | `OPENAI_API_KEY` | OpenAI dashboard. **Secret.** |
 | `OPENAI_MODEL` | Optional. Defaults to `gpt-4.1`. |
+| `CREDENTIALS_KEY` | Encrypts the Credentials tab's secrets: 32 random bytes, base64 (`node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`). **Secret.** The Brain worker needs the SAME key (Compose passes it from `.env` to both services). Losing it makes the stored secrets unreadable: keep a copy. Missing = "Credentials not configured", the old fields are used. |
+| `EMAIL_TOOL_URL`, `EMAIL_TOOL_KEY` | The same values as the Brain's: the Credentials tab's "Test & connect" and Remove call the email tool. **Secret** (the key). |
 
 `SUPABASE_SERVICE_ROLE_KEY` and `OPENAI_API_KEY` are server-only. Never prefix them with `NEXT_PUBLIC_` and never commit them. All `.env*` files are git-ignored.
 

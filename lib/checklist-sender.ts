@@ -1,11 +1,11 @@
 import { z } from "zod";
 
-// The details needed to send emails as the customer: the "Email sender setup" questions.
+// The details needed to send emails as the customer: the old "Email sender setup" checklist questions.
 //
-// The Checklist Agent decides WHETHER to ask them (only when email campaigns are in scope).
-// Their wording, order and codes are fixed here, because the Brain reads the answers by code
-// (brain/run_for.py, SENDER_CODES) and the email tool accepts only certain values. A test keeps
-// this file and the Brain in step.
+// New checklists never ask them (credentials live on the Credentials tab, lib/credentials.ts); older
+// checklists keep their answers, which the Brain still reads as a fallback by code (brain/run_for.py,
+// SENDER_CODES) until they are moved. Codes and the email tool's accepted values are fixed here; a test
+// keeps this file and the Brain in step.
 
 export const SENDER_CATEGORY = "Email sender setup";
 
@@ -102,35 +102,6 @@ export const SENDER_ITEMS: readonly {
 
 export const SENDER_CODES = SENDER_ITEMS.map((item) => item.code);
 export const SECRET_SENDER_KEYS: readonly SenderKey[] = ["password"];
-
-const isSenderCategory = (category: string) => /email\s+sender/i.test(category);
-
-type Question = { category: string; question: string; options: string[]; prefilled_answer?: string | null; reason?: string | null };
-
-/**
- * The agent's questions with its own sender questions (if it asked any) replaced by the fixed
- * ones. Returns each question with the code to store it under; sender questions keep their
- * fixed code, the rest are numbered as before.
- */
-export function withFixedSenderQuestions<T extends Question>(
-  questions: T[]
-): (Question & { code: string })[] {
-  const others = questions.filter((q) => !isSenderCategory(q.category));
-  const asked = others.length !== questions.length;
-  const numbered = others.map((q, index) => ({ ...q, code: `Q-${index + 1}` }));
-  if (!asked) return numbered;
-  return [
-    ...numbered,
-    ...SENDER_ITEMS.map((item) => ({
-      code: item.code,
-      category: SENDER_CATEGORY,
-      question: item.question,
-      options: [...item.options],
-      prefilled_answer: null,
-      reason: "Needed to send emails from the customer's own mailbox.",
-    })),
-  ];
-}
 
 const HOST = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i;
 const line = (max: number) => z.string().trim().max(max, `Keep it under ${max} characters.`);

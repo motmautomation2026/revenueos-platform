@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
-  SENDER_CATEGORY,
   SENDER_CODES,
   SENDER_ITEMS,
   SENDER_SECURITY,
@@ -10,11 +9,8 @@ import {
   makeSenderSchema,
   senderAnswers,
   senderSchema,
-  withFixedSenderQuestions,
 } from "../lib/checklist-sender";
 import { isSecretQuestion } from "../lib/checklist-secrets";
-
-const question = (category: string, text: string) => ({ category, question: text, options: [] as string[], prefilled_answer: null, reason: null });
 
 test("the app and the Brain's worker read the same sender codes and security choices", () => {
   const worker = readFileSync("brain/run_for.py", "utf8");
@@ -29,24 +25,6 @@ test("the app and the Brain's worker read the same sender codes and security cho
 test("only values the email tool accepts are offered", () => {
   // Read from the hosted tool's own rules as recorded in its reference: two modes, two ports.
   assert.deepEqual(Object.values(SENDER_SECURITY).map((s) => [s.mode, s.port]), [["STARTTLS", 587], ["IMPLICIT_TLS", 465]]);
-  const prompt = readFileSync("prompts/checklist.md", "utf8");
-  assert.match(prompt, /STARTTLS \(port 587\) \/ SSL\/TLS \(port 465\)/);
-  assert.doesNotMatch(prompt, /SSL \/ TLS \/ STARTTLS \/ None/);
-});
-
-test("the agent decides whether to ask; the questions themselves are fixed", () => {
-  const plain = withFixedSenderQuestions([question("Business basics", "Website?"), question("Targets", "Goal?")]);
-  assert.deepEqual(plain.map((q) => q.code), ["Q-1", "Q-2"]);
-
-  const asked = withFixedSenderQuestions([
-    question("Business basics", "Website?"),
-    question("Email sender setup", "What SMTP port?"),
-    question("Email Sender Setup", "Reply-to address?"),
-    question("Targets", "Goal?"),
-  ]);
-  assert.deepEqual(asked.map((q) => q.code), ["Q-1", "Q-2", ...SENDER_CODES]);
-  assert.ok(asked.slice(2).every((q) => q.category === SENDER_CATEGORY));
-  assert.ok(!asked.some((q) => /port\?|reply-to/i.test(q.question)), "the agent's own sender wording is dropped");
 });
 
 test("the password question is treated as a secret everywhere", () => {

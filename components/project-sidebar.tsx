@@ -8,6 +8,7 @@ import {
   FileSearch,
   FileText,
   FileUp,
+  KeyRound,
   LayoutDashboard,
   LayoutTemplate,
   ListChecks,
@@ -62,6 +63,7 @@ export function ProjectSidebar({
   planReady,
   badges,
   initiallyCollapsed = false,
+  isOwner = false,
 }: {
   projectId: string;
   /** Highest planning step reached: 1 inputs, 2 checklist, 3 plan, 4 plan finished. */
@@ -69,6 +71,8 @@ export function ProjectSidebar({
   planReady: boolean;
   badges: SidebarBadges | null;
   initiallyCollapsed?: boolean;
+  /** The Credentials tab is the owner's only. */
+  isOwner?: boolean;
 }) {
   const [collapsed, setCollapsed] = useState(initiallyCollapsed);
   const toggle = () => {
@@ -204,6 +208,23 @@ export function ProjectSidebar({
         },
       ],
     },
+    ...(isOwner
+      ? [
+          {
+            title: "Setup",
+            items: [
+              {
+                key: "credentials",
+                href: `${base}/credentials`,
+                label: "Credentials",
+                hint: "Mailboxes, WhatsApp, calling account",
+                icon: KeyRound,
+                state: "open" as const,
+              },
+            ],
+          },
+        ]
+      : []),
   ];
 
   return (

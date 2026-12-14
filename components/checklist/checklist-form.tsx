@@ -95,8 +95,8 @@ export function ChecklistForm({
   const [answers, setAnswers] = useState<Record<string, string>>(() =>
     Object.fromEntries(allItems.map((item) => [item.id, item.answer ?? ""]))
   );
-  // Sender questions are hidden while Email is not ticked (their answers are kept).
-  const items = useMemo(() => visibleItems(allItems, answers), [allItems, answers]);
+  // Credential questions of older checklists are never shown: they are set on the Credentials tab (answers kept).
+  const items = useMemo(() => visibleItems(allItems), [allItems]);
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [busy, setBusy] = useState<null | "submit" | "regenerate" | "import" | "reopen">(null);
   const [dialog, setDialog] = useState<null | "submit" | "regenerate" | "reopen">(null);

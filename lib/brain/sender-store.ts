@@ -2,6 +2,7 @@ import "server-only";
 import { cache } from "react";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { TABLES } from "@/lib/supabase/tables";
+import { storedImapAddedAt, storedMailboxSmtp } from "./credentials-store";
 import {
   SENDER_CATEGORY,
   SENDER_CODES,
@@ -231,6 +232,8 @@ export type SenderSmtp = {
  * test checks the exact mailbox that campaigns will send from.
  */
 export async function loadSenderSmtp(projectId: string): Promise<SenderSmtp | null> {
+  const stored = await storedMailboxSmtp(projectId); // the Credentials tab first; the checklist answers as fallback
+  if (stored) return stored;
   const checklist = await activeChecklist(projectId);
   if (!checklist) return null;
   const get = (code: string) => (checklist.items.find((item) => item.code === code)?.answer ?? "").trim();
@@ -248,6 +251,8 @@ export async function loadSenderSmtp(projectId: string): Promise<SenderSmtp | nu
  * when it launches a campaign, so a campaign launched before this time cannot read replies.
  */
 export async function loadImapAddedAt(projectId: string): Promise<string | null> {
+  const stored = await storedImapAddedAt(projectId).catch(() => null); // the Credentials tab first
+  if (stored) return stored;
   try {
     const admin = createAdminClient();
     const { data: checklist } = await admin

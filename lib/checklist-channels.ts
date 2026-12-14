@@ -9,7 +9,8 @@
 // channel ticked (empty, unknown, an older checklist) means Email + WhatsApp + AI calls, never the
 // landing page, so existing projects behave exactly as before.
 
-import { SENDER_CODES, withFixedSenderQuestions } from "./checklist-sender";
+import { SENDER_CODES } from "./checklist-sender";
+import { isCredentialQuestion } from "./credentials";
 
 export const CHANNELS_CODE = "CHANNELS";
 export const CHANNELS_CATEGORY = "Outreach channels";
@@ -38,13 +39,21 @@ export const CHANNELS_HINT =
   "Changes apply from the next weekly batch; running campaigns continue. A newly ticked channel may start next " +
   "month. Unticking may lower what the month target can reach.";
 
-type Question = Parameters<typeof withFixedSenderQuestions>[0][number];
+type Question = { category: string; question: string; options: string[]; prefilled_answer?: string | null; reason?: string | null };
 
-/** Every question to store: the channels question first (always asked), then the agent's and the sender ones. */
-export function withFixedQuestions<T extends Question>(questions: T[]) {
-  // The agent is told not to ask about channels; a stray question of its own in this section is dropped.
-  const own = questions.filter((q) => q.category.trim().toLowerCase() !== CHANNELS_CATEGORY.toLowerCase());
-  return [{ ...CHANNELS_ITEM, options: [...CHANNELS_ITEM.options], prefilled_answer: null }, ...withFixedSenderQuestions(own)];
+/**
+ * Every question to store: the channels question first (always asked), then the agent's own, numbered Q-1...
+ * The agent is told not to ask about channels or credentials; a stray question of its own about either is dropped
+ * (credentials, senders and the email style live on the Credentials tab).
+ */
+export function withFixedQuestions<T extends Question>(questions: T[]): (Question & { code: string })[] {
+  const own = questions.filter(
+    (q) => q.category.trim().toLowerCase() !== CHANNELS_CATEGORY.toLowerCase() && !isCredentialQuestion(q)
+  );
+  return [
+    { ...CHANNELS_ITEM, options: [...CHANNELS_ITEM.options], prefilled_answer: null },
+    ...own.map((q, index) => ({ ...q, code: `Q-${index + 1}` })),
+  ];
 }
 
 /** Only the channels really ticked, in option order; [] when none (used to validate). */
@@ -76,11 +85,18 @@ export function formatChannels(channels: readonly string[]): string {
   return CHANNEL_OPTIONS.filter((option) => channels.includes(option)).join(", ");
 }
 
-/** The questions to show: the email sender ones are hidden while Email is not ticked. */
-export function visibleItems<T extends { id: string; code: string }>(items: T[], answers: Record<string, string>): T[] {
-  const channels = items.find((item) => item.code === CHANNELS_CODE);
-  if (!channels || parseChannels(answers[channels.id]).includes("Email")) return items;
-  return items.filter((item) => !SENDER_CODES.includes(item.code));
+/**
+ * The questions to show. Credential questions of older checklists (the SENDER-* items, and the agent's own ones
+ * about SMTP, passwords...) are never shown: they are set on the Credentials tab. Their answers are kept (fallback).
+ */
+export function visibleItems<T extends { id: string; code: string; category?: string; question?: string }>(
+  items: T[]
+): T[] {
+  return items.filter(
+    (item) =>
+      !SENDER_CODES.includes(item.code) &&
+      !(item.code !== CHANNELS_CODE && isCredentialQuestion({ category: item.category ?? "", question: item.question ?? "" }))
+  );
 }
 
 /**

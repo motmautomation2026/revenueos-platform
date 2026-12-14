@@ -39,6 +39,7 @@ import { SenderCard } from "@/components/brain/sender-card";
 import { AccountStatusCard } from "@/components/brain/account-status-card";
 import { loadAccountStatus } from "@/lib/brain/account-status";
 import { loadImapAddedAt, loadSender } from "@/lib/brain/sender-store";
+import { loadCredentials } from "@/lib/brain/credentials-store";
 import {
   buildEmailReport,
   sendingProgress,
@@ -56,8 +57,28 @@ const WEEKDAYS = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 export default async function EmailPage(props: ExecutionPageProps) {
   const { project, data, base, query } = await loadExecutionPage(props);
-  const sender = await loadSender(project.id, project.owner_id);
-  const senderCard = sender.available ? <SenderCard projectId={project.id} view={sender.view} /> : null;
+  const [sender, credentials] = await Promise.all([loadSender(project.id, project.owner_id), loadCredentials(project.id)]);
+  // Mailboxes live on the Credentials tab once it is configured; until then the old Sender card (checklist answers).
+  const onCredentials = credentials.available && credentials.configured;
+  const senderCard = onCredentials ? (
+    <section aria-label="Sender account" className="grid gap-1 rounded-xl border p-5 text-sm">
+      <p className="font-semibold">Sender mailboxes</p>
+      <p className="text-muted-foreground">
+        {credentials.mailboxes.length
+          ? `${credentials.mailboxes.map((m) => m.email).join(", ")}. `
+          : credentials.legacySender
+            ? `${credentials.legacySender} (from the checklist). `
+            : "No mailbox yet. "}
+        Mailboxes are added, tested and removed on the{" "}
+        <Link href={`/projects/${project.id}/credentials`} className="font-medium text-foreground underline">
+          Credentials
+        </Link>{" "}
+        tab (project owner only).
+      </p>
+    </section>
+  ) : sender.available ? (
+    <SenderCard projectId={project.id} view={sender.view} />
+  ) : null;
   const accountStatus = await loadAccountStatus(project.id);
   const emailStatusCard = accountStatus.available ? (
     <AccountStatusCard projectId={project.id} status={accountStatus} only="email" />
@@ -77,7 +98,9 @@ export default async function EmailPage(props: ExecutionPageProps) {
 
   // Once the sender is connected, tuck its setup + status into a collapsible so the page leads with results;
   // it stays open while the sender still needs setting up.
-  const senderReady = sender.view.missing.length === 0;
+  const senderReady = onCredentials
+    ? credentials.mailboxes.some((m) => m.status !== "failed") || (!!credentials.legacySender && sender.view.missing.length === 0)
+    : sender.view.missing.length === 0;
   const setupSection = senderCard ? (
     <details className="group grid gap-4" open={!senderReady}>
       <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl border bg-background px-4 py-3 text-sm font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
