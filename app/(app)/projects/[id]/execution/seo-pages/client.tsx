@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { CheckCircle2, ExternalLink, Loader2, Plug, Rocket, ShieldCheck, Sparkles, TriangleAlert, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
+  connectLandingTarget,
   connectPublishTarget,
   createPseoOnLanding,
   createPseoProject,
@@ -326,13 +327,18 @@ export function ConnectPublishTarget({
   projectId,
   targetProjectId,
   targets,
+  landings,
 }: {
   projectId: string;
   targetProjectId: string;
   targets: PseoPublishTarget[];
+  landings: PseoLandingOption[];
 }) {
   const router = useRouter();
+  const hasLandings = landings.length > 0;
   const [open, setOpen] = useState(targets.length === 0);
+  const [manual, setManual] = useState(!hasLandings);
+  const [landingId, setLandingId] = useState(landings[0]?.id ?? "");
   const [method, setMethod] = useState(METHODS[0].value);
   const [values, setValues] = useState<Record<string, string>>({});
   const [pending, startTransition] = useTransition();
@@ -341,6 +347,19 @@ export function ConnectPublishTarget({
 
   const spec = METHODS.find((m) => m.value === method) ?? METHODS[0];
   const set = (k: string, v: string) => setValues((prev) => ({ ...prev, [k]: v }));
+  const chosenLanding = landings.find((l) => l.id === landingId) ?? null;
+
+  const connectLanding = () => {
+    setError(null);
+    setOk(null);
+    startTransition(async () => {
+      const r = await connectLandingTarget({ projectId, targetProjectId, landingId });
+      if (r.ok) {
+        setOpen(false);
+        router.refresh();
+      } else setError(r.error);
+    });
+  };
 
   // Split the entered values into config vs. the single secret `token`.
   const build = () => {
@@ -404,7 +423,38 @@ export function ConnectPublishTarget({
         </button>
       </div>
 
-      {open && (
+      {open && !manual && hasLandings && (
+        <div className="grid gap-3 pt-1">
+          <label className="grid gap-1 text-sm">
+            <span className="font-medium">Publish onto a landing page</span>
+            <select value={landingId} onChange={(e) => { setLandingId(e.target.value); setError(null); setOk(null); }} className={inputClass}>
+              {landings.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.companyName || l.id} — {l.liveUrl.replace(/^https?:\/\//, "")}
+                </option>
+              ))}
+            </select>
+            {chosenLanding && (
+              <span className="text-xs text-muted-foreground">
+                Commits pages to <span className="font-medium text-foreground">{chosenLanding.owner}/{chosenLanding.repo}</span> and
+                redeploys it — no repo or token to enter.
+              </span>
+            )}
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={connectLanding} disabled={pending || !landingId} className={cn(primaryButton, "py-1.5")}>
+              {pending ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Plug className="size-4" aria-hidden />}
+              Connect this landing page
+            </button>
+            <button type="button" onClick={() => { setManual(true); setError(null); setOk(null); }} className="text-sm text-primary hover:underline">
+              Connect a different site manually
+            </button>
+            {error && <span className="inline-flex items-center gap-1 text-xs text-destructive"><XCircle className="size-3.5" aria-hidden /> {error}</span>}
+          </div>
+        </div>
+      )}
+
+      {open && (manual || !hasLandings) && (
         <div className="grid gap-3 pt-1">
           <label className="grid gap-1 text-sm">
             <span className="font-medium">How to publish</span>
@@ -444,6 +494,11 @@ export function ConnectPublishTarget({
               {pending ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Plug className="size-4" aria-hidden />}
               Connect
             </button>
+            {hasLandings && (
+              <button type="button" onClick={() => { setManual(false); setError(null); setOk(null); }} className="text-sm text-primary hover:underline">
+                Back to landing pages
+              </button>
+            )}
             {ok && <span className="inline-flex items-center gap-1 text-xs text-emerald-600"><CheckCircle2 className="size-3.5" aria-hidden /> {ok}</span>}
             {error && <span className="inline-flex items-center gap-1 text-xs text-destructive"><XCircle className="size-3.5" aria-hidden /> {error}</span>}
           </div>

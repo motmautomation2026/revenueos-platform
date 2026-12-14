@@ -177,6 +177,45 @@ export async function publishPseoEntry(input: unknown): Promise<PsSimpleResult> 
   return { ok: true };
 }
 
+/**
+ * Owner-only: connect an EXISTING SEO site's publishing to a landing page built here — the same
+ * wiring createPseoOnLanding() does, but for a site that already exists (e.g. one added via the
+ * website-URL path). The server resolves the landing's repo/slug/appDir (never trusts client input)
+ * and injects the shared GitHub token from env, so there's nothing to type and no credential in the
+ * browser. Publishing then commits to the landing's repo and redeploys it through the shared service.
+ */
+export async function connectLandingTarget(input: unknown): Promise<PsSimpleResult> {
+  const { projectId, targetProjectId, landingId } = (input ?? {}) as {
+    projectId?: string;
+    targetProjectId?: string;
+    landingId?: string;
+  };
+  if (!projectId || !targetProjectId) return { ok: false, error: "Missing project or site." };
+  if (!landingId) return { ok: false, error: "Pick a landing page to publish onto." };
+  const ctx = await context(projectId);
+  if (!ctx.ok) return ctx;
+
+  const landing = (await loadPseoLandingOptions(projectId)).find((l) => l.id === landingId);
+  if (!landing) return { ok: false, error: "That landing page is no longer available — refresh and try again." };
+
+  const token = (process.env.PSEO_SITES_GITHUB_TOKEN ?? "").trim();
+  if (!token) {
+    return { ok: false, error: "The shared publishing token isn't set on the server (PSEO_SITES_GITHUB_TOKEN). Set it, then try again." };
+  }
+
+  const r = await psConnectPublishTarget({
+    clientRef: ctx.ref,
+    email: ctx.email,
+    password: ctx.password,
+    projectId: targetProjectId,
+    method: "github",
+    config: { owner: landing.owner, repo: landing.repo, deploySlug: landing.id, deployAppDir: landing.appDir },
+    token,
+  });
+  if (!r.ok) return { ok: false, error: r.error ?? "Couldn't connect publishing to that landing page." };
+  return { ok: true };
+}
+
 const PUBLISH_METHODS = new Set(["github", "nextjs", "vercel", "vps", "wordpress"]);
 
 function readTargetInput(input: unknown) {

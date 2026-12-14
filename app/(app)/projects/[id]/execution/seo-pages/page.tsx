@@ -75,7 +75,7 @@ export default async function SeoPagesPage({ params }: { params: Promise<{ id: s
                       </p>
                     )}
 
-                    <ConnectPublishTarget projectId={project.id} targetProjectId={p.id} targets={p.targets} />
+                    <ConnectPublishTarget projectId={project.id} targetProjectId={p.id} targets={p.targets} landings={landings} />
 
                     {p.entries.length > 0 && !p.canPublish && (
                       <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-500">
