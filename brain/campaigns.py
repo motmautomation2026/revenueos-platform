@@ -8,9 +8,14 @@ campaigns.py  -  the month plan as CAMPAIGNS (R2). The LLM writes the campaigns;
     check_campaigns(plan, facts) -> [problem]   pure; empty = the plan may be shown
     shrink(plan, facts)     after the last AI round: numbers scaled down to the caps and the budget
     realism(plan, facts)    fits | stretch | wont_fit + calculated options (code, never the LLM)
+    derive_needs(plan, facts)  what the plan needs beyond what is connected ("2 more mailboxes"): advice, never a block
+    refresh_stale(customer) a plan marked realism_stale (a credential was added / removed) gets realism, needs and
+                            channel_capacity again from fresh facts: code only, no LLM (jobs_tick.py)
     human_steps(type)       fixed templates: own_product | client
     campaigns_to_tasks(plan, facts)   C{k}-ACC -> C{k}-CON -> one outreach task per ticked channel; code writes the
-                            counts and depends_on, so the old number / dependency rules cannot break
+                            counts and depends_on, so the old number / dependency rules cannot break. A ticked channel
+                            with 0 capacity still gets its tasks, marked `waiting` ("waiting for a mailbox"): sized by
+                            the campaign's people, they start the Monday after the sender is connected
 
 Weekly link (R3): the weekly planner makes W{n}-C{k} batches per campaign (weekly/planner.py), sized by these weekly
 numbers within shared caps (was one merged W{n} batch until R3).
@@ -24,7 +29,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from weekly import caps, rates as rate_math
-from weekly.facts import NOT_CHOSEN
+from weekly.facts import NOT_CHOSEN, WAITING
 from weekly.planner import mondays, week_start
 
 OUTREACH_CHANNELS = ("email", "whatsapp", "call")
@@ -116,7 +121,7 @@ def build_facts(raw: dict) -> dict:
     for monday in starts:
         grow = max(0, (monday - today).days)          # warm-up: a mailbox / phone is older by that Monday
         aged = {**sending, "off": off,
-                "mailboxes": [{**m, "age_days": m["age_days"] + grow} for m in caps.one_mailbox(sending.get("mailboxes"))],
+                "mailboxes": [{**m, "age_days": m["age_days"] + grow} for m in sending.get("mailboxes") or []],
                 "phones": [{**p, "age_days": p["age_days"] + grow} for p in sending.get("phones") or []]}
         day, week = caps.per_day(aged), caps.weekly_capacity(aged)
         for c in channels:
@@ -136,7 +141,7 @@ def build_facts(raw: dict) -> dict:
         "senders": {"mailboxes": len([m for m in mailboxes if not m.get("new")]),
                     "mailboxes_new": len([m for m in mailboxes if m.get("new")]),
                     "mailboxes_sending": len([m for m in mailboxes if not m.get("hold") and not m.get("new")]),
-                    "mailboxes_counted": len(caps.one_mailbox(mailboxes)),
+                    "mailboxes_counted": len([m for m in mailboxes if not m.get("hold")]),
                     "phones": len([p for p in phones if not p.get("new")]),
                     "phones_new": len([p for p in phones if p.get("new")]),
                     "phones_connected": len([p for p in phones if not p.get("paused") and not p.get("new")]),
@@ -194,7 +199,8 @@ def facts_text(facts: dict) -> str:
     if "email" in facts["channels"]:
         lines.append(f"- Mailboxes: {s['mailboxes']} in the email tool, {s['mailboxes_sending']} may send; "
                      f"{s['mailboxes_new']} configured but not set up yet (counted as NEW, warming up from week 1); "
-                     f"{s['mailboxes_counted']} counted (the email tool sends a campaign from one mailbox). "
+                     f"{s['mailboxes_counted']} counted (a campaign sends from every mailbox that may send, each "
+                     "warming up on its own; a mailbox shared with another project counts its share). "
                      "One email per person: no follow-up sequences.")
     if "whatsapp" in facts["channels"]:
         lines.append(f"- WhatsApp phones: {s['phones']} linked, {s['phones_connected']} connected; {s['phones_new']} "
@@ -371,6 +377,27 @@ def new_mailbox_month(weeks: int) -> int:
     return sum(caps.warmup_cap(7 * w, full) * caps.WORKING_DAYS for w in range(weeks))
 
 
+def channel_capacity(facts: dict) -> dict:
+    """Sends this month per ticked channel at full capacity (0 = nothing can send on it yet)."""
+    return {c: sum(facts["capacity"][c]["per_week"]) for c in facts["channels"]}
+
+
+def full_capacity(facts: dict) -> float:
+    """Goal units every ticked channel's capacity (within the lead budget) yields at the measured rates."""
+    month = channel_capacity(facts)
+    return sum(min(month[c], facts["lead_budget"]) * facts["rates"][c]["rate"] for c in facts["channels"])
+
+
+def mailboxes_short(target: int, facts: dict) -> int:
+    """New mailboxes the target needs for a comfortable fit (at least 1 while email cannot send at all)."""
+    rate = facts["rates"]["email"]["rate"] if "email" in facts["channels"] else 0
+    per_box = new_mailbox_month(facts["weeks"])
+    if not rate or not per_box:
+        return 0
+    boxes = max(0, math.ceil((target / rate_math.FITS - full_capacity(facts)) / rate / per_box))
+    return max(boxes, 0 if channel_capacity(facts)["email"] else 1)
+
+
 def realism(plan: dict, facts: dict) -> dict:
     """
     Code, never the LLM. full = what every ticked channel's capacity (within the lead budget) yields at the measured
@@ -378,22 +405,20 @@ def realism(plan: dict, facts: dict) -> dict:
     """
     target = plan["goal"]["target"]
     rate = {c: facts["rates"][c]["rate"] for c in facts["channels"]}
-    month = {c: sum(facts["capacity"][c]["per_week"]) for c in facts["channels"]}
-    full = sum(min(month[c], facts["lead_budget"]) * rate[c] for c in facts["channels"])
+    month = channel_capacity(facts)
+    full = full_capacity(facts)
     expected = sum(sum(ch["weekly_sends"]) * rate[ch["channel"]] for c in plan["campaigns"] for ch in c["channels"])
     need = target / full if full else math.inf
     verdict = "fits" if need <= rate_math.FITS else "stretch" if need <= rate_math.STRETCH else "wont_fit"
     options = []
     if verdict != "fits":
-        missing = target / rate_math.FITS - full                 # goal units still needed for a comfortable fit
         if "email" in rate and rate["email"] > 0:
             per_box = new_mailbox_month(facts["weeks"])
-            boxes = math.ceil(missing / rate["email"] / per_box) if per_box else 0
+            boxes = mailboxes_short(target, facts)
             more = "more " if facts["senders"]["mailboxes_counted"] else ""
             options.append(f"connect {boxes} {more}mailbox{'es' if boxes != 1 else ''} (each adds about "
                            f"{per_box * rate['email']:.1f} {plan['goal']['unit']} this month: it sends about {per_box} "
-                           "emails while it warms up)"
-                           + ("; the email tool must first send one campaign from several mailboxes" if more else ""))
+                           "emails while it warms up)")
         if "whatsapp" in rate and rate["whatsapp"] > 0:
             options.append(("link more WhatsApp phones" if month["whatsapp"] else "link a WhatsApp phone")
                            + " (each warms up over 3 weeks)")
@@ -407,6 +432,60 @@ def realism(plan: dict, facts: dict) -> dict:
            f"ticked channel at full capacity would bring {full:.1f} at the measured rates.")
     return {"verdict": verdict, "why": why, "expected": round(expected, 1), "full_capacity": round(full, 1),
             "need_share": round(need, 2) if full else None, "options": options}
+
+
+def derive_needs(plan: dict, facts: dict) -> dict:
+    """
+    Code only. What the plan needs beyond what is connected, per ticked channel, + `lines` = only the differences
+    ("2 more mailboxes"; empty = nothing missing). Advice for the Credentials tab: it never blocks anything.
+    """
+    month, out, lines = channel_capacity(facts), {}, []
+    if "email" in facts["channels"]:
+        have = facts["senders"]["mailboxes_counted"]
+        need = have + mailboxes_short(plan["goal"]["target"], facts)
+        out.update(mailboxes_needed=need, mailboxes_connected=have)
+        if need > have:
+            lines.append(f"{need - have} {'more ' if have else ''}mailbox{'es' if need - have != 1 else ''}")
+    if "whatsapp" in facts["channels"]:
+        out["phone_linked"] = bool(month["whatsapp"])
+        if not month["whatsapp"]:
+            lines.append("a linked WhatsApp phone")
+    if "call" in facts["channels"]:
+        out["call_account"] = bool(month["call"])
+        if not month["call"]:
+            lines.append("a working call account")
+    return {**out, "lines": lines}
+
+
+STALE = "realism_stale"                    # set on the request's plan by the platform after a credential add / remove
+REQUESTS = "revenueos_brain_requests"
+
+
+def recalc(plan: dict, facts: dict) -> dict:
+    """The plan with realism, needs and channel_capacity from these facts; the campaigns and tasks stay as approved."""
+    out = {**plan, "realism": realism(plan, facts), "needs": derive_needs(plan, facts),
+           "channel_capacity": channel_capacity(facts)}
+    out.pop(STALE, None)
+    return out
+
+
+def refresh_stale(customer: str, db=None, today: date | None = None, facts_of=None) -> str:
+    """
+    jobs_tick: every request plan of this customer marked realism_stale -> recalc from fresh facts (FREE reads, code
+    only, no LLM). Facts that cannot be read leave the mark (the next tick tries again). Older task-list plans: the
+    mark is only cleared.
+    """
+    if db is None:
+        from supabase_store import db
+    rows = (db.table(REQUESTS).select("id, plan").eq("customer_key", customer).eq(f"plan->>{STALE}", "true")
+            .execute().data) or []
+    for row in rows:
+        plan = row.get("plan") or {}
+        if plan.get("format") == "campaigns" and plan.get("campaigns"):
+            project = {"project_type": plan.get("project_type"), "signup_url": plan.get("signup_url")}
+            plan = recalc(plan, (facts_of or read_facts)(customer, project, plan.get("channels"), today))
+        db.table(REQUESTS).update({"plan": {k: v for k, v in plan.items() if k != STALE}}).eq("id", row["id"]).execute()
+    return f"credentials: {len(rows)} plan(s) recalculated"
 
 
 # ================= HUMAN STEPS + TASKS (code, fixed templates) =================
@@ -441,7 +520,7 @@ def campaigns_to_tasks(plan: dict, facts: dict) -> list[dict]:
     Per campaign: C{k}-ACC -> C{k}-CON -> one outreach task per ticked channel it uses. Code writes every count and
     depends_on; each task carries campaign, audience (the segment), approach (message A's angle) and messages.
     """
-    tasks = []
+    tasks, month = [], channel_capacity(facts)
     for c in plan["campaigns"]:
         cid, seg, leads = c["id"], c["segment"], c["leads"]
         where = ", ".join(seg.get("cities") or []) or "All"
@@ -460,7 +539,11 @@ def campaigns_to_tasks(plan: dict, facts: dict) -> list[dict]:
                       "weekly_contacts": leads["weekly_contacts"],
                       "task": f"Find people for campaign {cid}: {', '.join(seg.get('titles') or [])}, about "
                               f"{seg.get('people_per_company')} per company"})
-        for ch in c["channels"]:
+        # A ticked channel with 0 capacity waits (never blocks): its task is sized by the campaign's people, so the
+        # weekly planner sends from the Monday after it is connected (within the capacity then).
+        waiting = [{"channel": name, "weekly_sends": leads["weekly_contacts"], "max_per_day": 0, "waiting": WAITING[name]}
+                   for name in facts["channels"] if not month[name]]
+        for ch in [ch for ch in c["channels"] if month.get(ch["channel"])] + waiting:
             if ch["channel"] not in facts["channels"] or not sum(ch["weekly_sends"]):
                 continue
             agent, output, code = TASK_OF[ch["channel"]]
@@ -469,6 +552,7 @@ def campaigns_to_tasks(plan: dict, facts: dict) -> list[dict]:
                           "task_types": ["outreach"], "output_type": output,
                           "target": f"{sum(ch['weekly_sends'])} {output}",
                           "weekly_sends": ch["weekly_sends"], "max_per_day": ch["max_per_day"],
+                          **({"waiting": ch["waiting"]} if ch.get("waiting") else {}),
                           "task": f"Campaign {cid} on {CHANNEL_WORDS[ch['channel']]}: messages A and B, one send per "
                                   "person" + (f", call to action: the sign-up link {facts['signup_url']}"
                                               if facts["project_type"] == "own_product" else "")})
@@ -488,7 +572,8 @@ def publish(plan: dict, facts: dict) -> dict:
             **({"signup_url": facts["signup_url"]} if facts["project_type"] == "own_product" else {}),
             "weeks": facts["weeks"], "week_starts": facts["week_starts"],
             "lead_budget": sum(c["leads"]["contacts"] for c in plan["campaigns"]),
-            "realism": realism(plan, facts), "human_steps": human_steps(facts["project_type"]),
+            "realism": realism(plan, facts), "needs": derive_needs(plan, facts),
+            "channel_capacity": channel_capacity(facts), "human_steps": human_steps(facts["project_type"]),
             "tasks": campaigns_to_tasks(plan, facts), "objectives": objectives(plan)}
 
 
@@ -520,9 +605,10 @@ def selftest() -> bool:
            and facts["capacity"]["email"]["per_week"] == [50, 100, 175, 250] and facts["lead_budget"] == 575)
     two = build_facts({**quickicp_raw, "sending": {**quickicp_raw["sending"], "mailboxes": [
         {"age_days": 2, "hold": False}, {"age_days": 90, "hold": False}, {"age_days": 400, "hold": True}]}})
-    expect("several mailboxes: only ONE is counted (the oldest that may send) until R1",
-           two["senders"]["mailboxes"] == 3 and two["senders"]["mailboxes_counted"] == 1
-           and two["capacity"]["email"]["per_day"] == [50, 50, 50, 50])
+    expect("several mailboxes: every one that may send is counted, each with its own warm-up (2 days old: 10/day "
+           "rising; 90 days: 50); a held one sends 0",
+           two["senders"]["mailboxes"] == 3 and two["senders"]["mailboxes_counted"] == 2
+           and two["capacity"]["email"]["per_day"] == [60, 70, 85, 100])
 
     def campaign(cid="C1", channels=None, contacts=400, weekly=(100, 100, 100, 100), goal=10, cta="signup_link",
                  a="time saved on list building", b="cost per lead vs agencies", accounts=200, **extra):
@@ -658,6 +744,63 @@ def selftest() -> bool:
 
     expect("the contacts task carries its campaign's weekly_contacts (the weekly planner sizes W{n}-C{k}-CON by it)",
            by["C2-CON"]["weekly_contacts"] == two_plan["campaigns"][1]["leads"]["weekly_contacts"])
+
+    # Build 2 (never-block): a ticked channel with 0 capacity waits; only "nothing can send at all" blocks approval
+    no_mail = build_facts({**quickicp_raw, "channels": ["email", "call"], "project_type": "client",
+                           "sending": {**quickicp_raw["sending"], "mailboxes": [],
+                                       "calls_account": {"status": "created", "caller_line": False}}})
+    calls_only = shrink(plan_of(campaign(cid="X", cta="reply", channels=[
+        {"channel": "email", "weekly_sends": [0, 0, 0, 0], "max_per_day": 0}, call]),
+        campaign(cid="Y", cta="book_call", channels=[call]), target=8), no_mail)
+    waiting = publish(calls_only, no_mail)
+    wby = {t["task_id"]: t for t in waiting["tasks"]}
+    expect("zero-capacity email waits while calls run: every campaign gets its email task 'waiting for a mailbox', "
+           "sized by its people (so it starts the Monday after a mailbox is connected); calls are planned as usual",
+           list(wby) == ["C1-ACC", "C1-CON", "C1-CALL", "C1-EMAIL", "C2-ACC", "C2-CON", "C2-CALL", "C2-EMAIL"]
+           and wby["C1-EMAIL"]["waiting"] == "waiting for a mailbox" and "waiting" not in wby["C1-CALL"]
+           and wby["C2-EMAIL"]["weekly_sends"] == calls_only["campaigns"][1]["leads"]["weekly_contacts"]
+           and sum(wby["C1-CALL"]["weekly_sends"]) > 0 and waiting["channel_capacity"]["email"] == 0
+           and waiting["channel_capacity"]["call"] > 0)
+    expect("...and it may be approved (the compulsory email step is there, waiting; calls can send)",
+           platform_approval.compulsory_problems({**waiting, "channels": ["email", "call"],
+                                                  "channels_source": "checklist"}, []) == [])
+    expect("derive_needs: only the differences, code only (no mailbox -> 'N mailboxes'; calls fine -> nothing)",
+           waiting["needs"]["mailboxes_connected"] == 0 and waiting["needs"]["mailboxes_needed"] >= 1
+           and waiting["needs"]["call_account"] is True
+           and waiting["needs"]["lines"] == [f"{waiting['needs']['mailboxes_needed']} mailbox"
+                                             + ("es" if waiting["needs"]["mailboxes_needed"] != 1 else "")])
+    alone = publish(nothing, zero)
+    expect("every ticked channel at 0 (email only, no mailbox): blocked with the exact 'connect' message",
+           platform_approval.compulsory_problems({**alone, "channels": ["email"], "channels_source": "checklist"}, [])
+           == ["Nothing can send yet: connect a mailbox (Credentials > Email)."]
+           and alone["tasks"][2]["waiting"] == "waiting for a mailbox")
+    expect("derive_needs with enough mailboxes: no line; WhatsApp ticked with no phone: 'a linked WhatsApp phone'",
+           derive_needs({"goal": {"target": 1}}, fits)["lines"] == []
+           and "a linked WhatsApp phone" in derive_needs(
+               replay, build_facts({**quickicp_raw, "channels": ["email", "whatsapp"]}))["lines"])
+
+    class Requests:                                # fake revenueos_brain_requests: the select filter + the update
+        def __init__(self, rows):
+            self.rows, self.updates, self.filters = rows, [], []
+
+        def table(self, name):
+            q, me = SimpleNamespace(), self
+            q.select = lambda cols: q
+            q.eq = lambda col, value: (me.filters.append((col, value)), q)[1]
+            q.update = lambda fields: (me.updates.append(fields), q)[1]
+            q.execute = lambda: SimpleNamespace(data=[r for r in me.rows if (r["plan"] or {}).get(STALE)])
+            return q
+    stale_db = Requests([{"id": "r1", "plan": {**alone, "channels": ["email"], STALE: True}},
+                         {"id": "r2", "plan": {"tasks": [], STALE: True}}])
+    said = refresh_stale("quickicp", db=stale_db, facts_of=lambda customer, project, channels, today: new_box)
+    fresh = stale_db.updates[0]["plan"]
+    expect("realism_stale -> refresh_stale recalculates realism + needs + channel_capacity from fresh facts (a mailbox "
+           "was connected), code only; the mark is cleared, the campaigns and tasks stay; an old plan only loses the mark",
+           said == "credentials: 2 plan(s) recalculated" and ("plan->>realism_stale", "true") in stale_db.filters
+           and fresh["channel_capacity"]["email"] > 0 and STALE not in fresh
+           and fresh["realism"]["full_capacity"] == 1.7 and fresh["tasks"] == alone["tasks"]
+           and stale_db.updates[1] == {"plan": {"tasks": []}}
+           and platform_approval.compulsory_problems({**fresh, "channels_source": "checklist"}, []) == [])
 
     print(f"\n{'ALL PASSED' if not failed else f'{len(failed)} FAILED'}")
     return not failed

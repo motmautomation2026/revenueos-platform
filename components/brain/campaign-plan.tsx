@@ -105,6 +105,14 @@ export function CampaignPlan({ plan }: { plan: CampaignPlanView }) {
                   <dd>{c.changeRule}</dd>
                 </>
               )}
+              {c.waiting.length > 0 && (
+                <>
+                  <dt className="text-muted-foreground">Waiting</dt>
+                  <dd className="text-amber-900">
+                    {c.waiting.join("; ")}: starts the Monday after it is connected (Credentials)
+                  </dd>
+                </>
+              )}
             </dl>
             {weeks > 0 && (
               <div className="overflow-x-auto">

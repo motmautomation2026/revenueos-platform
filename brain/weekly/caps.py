@@ -2,7 +2,9 @@
 weekly/caps.py  -  every sending limit in one place (pure, no I/O). The brain never plans above these.
 
     email     per mailbox: the tool's policy 50 per 24 h, at least 60 s apart, only inside the sending window;
-              a new mailbox ramps up (WARMUP); a mailbox on a safety hold sends 0.
+              a new mailbox ramps up (WARMUP); a mailbox on a safety hold sends 0. A campaign sends from EVERY
+              connected mailbox (the email tool's rotation), each warming up on its own. A mailbox shared by n
+              projects (shared_by, weekly/facts.py) gives each 1/n of its cap, so it is never double-booked.
     whatsapp  per phone: 50 per 25 h (the tool's rolling window); one campaign at most 30 a day; a new phone ramps up;
               a paused / disconnected phone sends 0.
     calls     09:00-19:00 Mon-Sat, one call at a time per client: the window / the real average attempt (ring + talk,
@@ -40,9 +42,11 @@ def warmup_cap(age_days: int, full: int) -> int:
 
 
 def email_per_day(mailboxes: list[dict], window_hours: float = EMAIL_WINDOW_HOURS) -> int:
-    """mailboxes: [{'age_days': int, 'hold': bool}]. Spacing inside the window can cap below 50 for short windows."""
+    """mailboxes: [{'age_days': int, 'hold': bool, 'shared_by'?: int}]. Spacing inside the window can cap below 50
+    for short windows; a shared mailbox counts its share (floor of the total)."""
     full = min(EMAIL_PER_MAILBOX_24H, int(window_hours * 3600 // EMAIL_SPACING_SECONDS))
-    return sum(0 if m.get("hold") else warmup_cap(int(m["age_days"]), full) for m in mailboxes)
+    return int(sum(0 if m.get("hold") else warmup_cap(int(m["age_days"]), full) / max(1, m.get("shared_by") or 1)
+                   for m in mailboxes) + 1e-9)                  # 1e-9: thirds add up to a whole again
 
 
 def whatsapp_per_day(phones: list[dict], versions: int = VERSIONS) -> int:
@@ -94,11 +98,3 @@ def spread(weekly: int, per_day_cap: int, days: int = WORKING_DAYS, behind: int 
         behind -= max(room, 0)
     return out
 
-
-def one_mailbox(mailboxes: list[dict] | None) -> list[dict]:
-    """
-    shortcut: the email tool sends one campaign from ONE mailbox (revenueos_launch._usable_mailbox), so only the
-    oldest mailbox that may send is counted; count them all once R1 attaches every mailbox to a campaign.
-    """
-    ok = [m for m in mailboxes or [] if not m.get("hold")]
-    return [max(ok, key=lambda m: m["age_days"])] if ok else []

@@ -77,6 +77,22 @@ def required_steps(channels) -> tuple:
     """accounts + contacts + one outreach step per ticked channel; no known channel = the old rule."""
     chosen = [c for c in OUTREACH_STEPS if c in (channels or ())] or list(LEGACY_CHANNELS)
     return REQUIRED_STEPS + tuple(OUTREACH_STEPS[c] for c in chosen)
+# Never-block (Build 2): a ticked channel with 0 capacity only waits ("waiting for a mailbox"); a plan is blocked only
+# when NO ticked channel can send at all (plan.channel_capacity, campaigns.publish / refresh_stale). The platform's
+# noSenderProblem (lib/brain/requests.ts) has the same words; a platform test keeps them in step.
+CONNECT = {"email": "connect a mailbox (Credentials > Email)",
+           "whatsapp": "link a WhatsApp phone (Credentials > WhatsApp)",
+           "call": "set up the call account (Credentials > AI calls)"}
+
+
+def no_sender_problem(plan: dict | None) -> list[str]:
+    """['Nothing can send yet: connect ...'] when every ticked channel has 0 capacity; [] otherwise (or unknown)."""
+    capacity = (plan or {}).get("channel_capacity")
+    if not isinstance(capacity, dict) or not capacity or any(capacity.values()):
+        return []
+    return ["Nothing can send yet: " + " or ".join(CONNECT[c] for c in OUTREACH_STEPS if c in capacity) + "."]
+
+
 COMPULSORY_ERRORS = re.compile(r"has no number\. Tool tasks run by a count|which does not exist|"
                                r"is not enabled for this customer|only has:")
 
@@ -116,7 +132,8 @@ def compulsory_problems(plan: dict | None, errors: list[str]) -> list[str]:
     missing = [f"{task_id} ({NEEDS_PEOPLE_WORDS[task.get('agent')]}) has no earlier "
                "step that finds people's email and phone. A QuickICP contacts task must come before it."
                for task_id, task in tasks.items() if task.get("agent") in NEEDS_PEOPLE and not finds_people_before(task)]
-    return steps + order + missing + [error for error in errors or [] if COMPULSORY_ERRORS.search(error)]
+    return (no_sender_problem(plan) + steps + order + missing
+            + [error for error in errors or [] if COMPULSORY_ERRORS.search(error)])
 
 
 class Stop(Exception):
@@ -315,6 +332,9 @@ class PlatformReader:
                 self._sleep(self._poll)
                 continue
 
+            if isinstance(request.get("plan"), dict):    # recalculated after a credential change (refresh_stale)
+                self._payload["plan"] = request["plan"]
+                self._compulsory = compulsory_problems(request["plan"], self._errors)
             text = (request.get("answer_text") or "").strip()
             who = ((request.get("answered_by") or "").strip() or "platform user")[:APPROVER_MAX]
             typed = {"yes": "yes", "override": "override"}.get(answer, text)
@@ -322,7 +342,8 @@ class PlatformReader:
 
             if self._compulsory and choice.action in ("approve", "override"):
                 # A task in this plan could never run: it is changed, never approved (not even anyway).
-                self._publish("This plan is missing a compulsory step and cannot be approved: "
+                self._publish(self._compulsory[0] + " Nothing was approved." if no_sender_problem(self._payload["plan"])
+                              else "This plan is missing a compulsory step and cannot be approved: "
                               + " ".join(self._compulsory[:3]) + " Ask for changes.")
                 continue
             if answer == "changes" and choice.action != "feedback":
@@ -544,6 +565,29 @@ def selftest() -> None:
            read("Approve?") == "plan: add a contacts task" and read.approved_by is None)
     expect("the refusal is shown in the platform",
            any("compulsory step" in (w.get("brain_message") or "") for w in store.writes))
+
+    # never-block: one ticked channel with 0 capacity waits; only "nothing can send at all" blocks, with the exact words
+    both = {**ticked("email", "call"), "tasks": fixed["tasks"]}
+    expect("email at 0 capacity while calls can send: approvable (the email tasks wait)",
+           compulsory_problems({**both, "channel_capacity": {"email": 0, "call": 600}}, []) == [])
+    blocked = {**both, "channel_capacity": {"email": 0, "call": 0}}
+    expect("every ticked channel at 0: blocked with the exact message",
+           compulsory_problems(blocked, [])[0] == "Nothing can send yet: connect a mailbox (Credentials > Email) or set "
+                                                  "up the call account (Credentials > AI calls)."
+           and no_sender_problem({**blocked, "channel_capacity": {"email": 0, "whatsapp": 0}})
+           == ["Nothing can send yet: connect a mailbox (Credentials > Email) or link a WhatsApp phone "
+               "(Credentials > WhatsApp)."]
+           and no_sender_problem({"tasks": []}) == [])
+    store = MemoryRequests({"id": "r1", "status": "planning"})
+    answers = [{"answer": "yes", "answered_by": "A"},
+               {"answer": "yes", "answered_by": "A", "plan": {**blocked, "channel_capacity": {"email": 200, "call": 0}}}]
+    read = PlatformReader(store, "r1", {"plan": blocked, "plan_errors": []}, [], decide,
+                          sleep=lambda seconds: answers and store.row.update(answers.pop(0)))
+    expect("'yes' while nothing can send is refused with the connect message; once the plan is recalculated after a "
+           "mailbox is connected (refresh_stale), 'yes' approves",
+           read("Approve?") == "yes" and read.approved_by == "A"
+           and any((w.get("brain_message") or "").startswith("Nothing can send yet: connect a mailbox")
+                   for w in store.writes))
 
     # the store's guard
     store = MemoryRequests({"id": "r1", "status": "cancelled"})

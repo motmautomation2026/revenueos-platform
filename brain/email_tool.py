@@ -654,7 +654,15 @@ def build_launch_request(rows: list[dict], *, understanding: dict, work_order: d
         body["client_reference"] = os.getenv("CLIENT_REFERENCE")    # existing account: no smtp
     else:
         body["smtp"] = smtp_settings()                              # brand-new client
+    mailbox_ids = mailbox_ids_setting()
+    if mailbox_ids:                     # the project's connected mailboxes (Credentials tab): the campaign sends from all
+        body["mailbox_ids"] = mailbox_ids
     return body, [person_id for person_id, _ in pairs]
+
+
+def mailbox_ids_setting() -> list[str]:
+    """EMAIL_MAILBOX_IDS (run_for, from the Credentials tab) as a list; empty = the tool uses every connected one."""
+    return [part.strip() for part in (os.getenv("EMAIL_MAILBOX_IDS") or "").split(",") if part.strip()]
 
 
 # ================= TOOL CALLS =================
