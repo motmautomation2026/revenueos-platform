@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, Loader2, MessageCircle, QrCode, Send, TriangleAlert, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { pollWhatsAppDevice, sendTestWhatsApp, startWhatsAppLink } from "./actions";
+import { ensureWhatsAppAccount, pollWhatsAppDevice, sendTestWhatsApp, startWhatsAppLink } from "./actions";
 
 type Account = {
   exists: boolean;
@@ -12,6 +12,7 @@ type Account = {
   email: string | null;
   connected: boolean;
   devices: { id: number; name: string; phone: string | null; status: string }[];
+  error?: string | null;
 };
 
 type Phase = "idle" | "starting" | "waiting" | "connected" | "error";
@@ -85,6 +86,15 @@ export function WhatsAppLinkCard({
     pollRef.current = setInterval(poll, 1500);
   }, [projectId, poll, stopPolling]);
 
+  const [retrying, startRetry] = useTransition();
+  const [retryError, setRetryError] = useState<string | null>(null);
+  const retry = () =>
+    startRetry(async () => {
+      const r = await ensureWhatsAppAccount({ projectId });
+      setRetryError(r.ok ? null : r.error ?? null);
+      router.refresh();
+    });
+
   const cancel = useCallback(() => {
     stopPolling();
     setQr(null);
@@ -119,11 +129,22 @@ export function WhatsAppLinkCard({
           Can&apos;t reach the WhatsApp tool right now. Check it&apos;s deployed and the key is set, then reload.
         </p>
       ) : !account.exists ? (
-        <p className="flex items-start gap-2 text-sm text-amber-800">
-          <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
-          No WhatsApp account exists for this project yet. It uses the project&apos;s own email &amp; password (same as
-          Email and Calls) — once it&apos;s provisioned, link a phone here.
-        </p>
+        <div className="grid gap-2">
+          <p className="flex items-start gap-2 text-sm text-amber-800">
+            <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+            <span>
+              No WhatsApp account exists for this project yet. It uses the project&apos;s own email &amp; password (same
+              as Email and Calls) — once it&apos;s provisioned, link a phone here.
+              {(retryError ?? account.error) && (
+                <span className="mt-1 block font-medium">{retryError ?? account.error}</span>
+              )}
+            </span>
+          </p>
+          <button type="button" onClick={retry} disabled={retrying} className={cn(buttonClass, "w-fit")}>
+            {retrying && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
+            Try again
+          </button>
+        </div>
       ) : (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <CheckCircle2 className="size-4 shrink-0 text-emerald-600" aria-hidden />

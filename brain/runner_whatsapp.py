@@ -7,8 +7,8 @@ Wraps whatsapp_tool.py (the RevenueOS WhatsApp tool integration API) with the br
 
 FLOW (each step recorded in brain_tool_calls)
 ----
-    0. account   FREE  a phone must be LINKED for this customer (platform WhatsApp tab -> scan QR). None ->
-                       STOPPED ("connect a phone, then retry"): a task_failed decision, the human links + retries.
+    0. account   FREE  a phone must be LINKED for this customer (platform WhatsApp tab -> scan QR). No account or
+                       no phone -> WAITS (task stays 'running', nothing sent); the next 'run' starts it once linked.
     1. contacts  FREE  the people T4 recorded for THIS run that have a phone number. CRM-handled leads are
                        dropped (contacts_split). TEST_MODE: the phones are replaced by WHATSAPP_TEST_NUMBERS.
     2. message   FREE  one short template message (LLM), with {name}/{company} the tool fills per recipient.
@@ -30,7 +30,7 @@ PLAN DATA
 
 DEBUGGING
 ---------
-    "STOPPED: no WhatsApp phone is linked"      -> connect one on the project's WhatsApp tab, then retry
+    "waiting: no WhatsApp phone is linked"      -> connect one on the project's WhatsApp tab; the next run starts it
     "STOPPED: no phone number among ... people" -> none of T4's people has a phone
     "STOPPED: TEST_MODE but WHATSAPP_TEST_NUMBERS is not set" -> add it to the Brain env (safety)
     Every call: Supabase brain_tool_calls where idempotency_key like '<run_key>:T*:%' (tool 'whatsapp').
@@ -257,11 +257,14 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
     """One call of the WhatsApp runner. Returns done / waiting / stopped / failed / running (or dry)."""
     task, customer = ctx.task, ctx.run["customer"]
 
-    # 0. a phone must be linked (platform WhatsApp tab). None -> fail so the human connects one, then retries.
+    # 0. a phone must be linked (platform WhatsApp tab). No account / no phone -> WAIT (like CrmWait): the task
+    #    stays 'running' and the next 'run' re-checks, so it starts by itself once a phone is linked.
     account = tools.account(customer)
     if not account or not account.get("connected"):
-        raise ToolError("STOPPED: no WhatsApp phone is linked for this customer. Connect one on the project's "
-                        "WhatsApp tab (scan the QR), then answer retry.")
+        return RunnerResult.running(
+            "waiting: " + ("no WhatsApp account exists for this customer yet" if not account
+                           else "no WhatsApp phone is linked for this customer")
+            + ". Link one on the project's Credentials or WhatsApp tab (scan the QR); the next run starts it.")
     # Send from the CONNECTED device (the account may hold several; the tool rejects an ambiguous launch).
     device = next((d.get("id") for d in (account.get("devices") or []) if d.get("status") == "connected"), None)
 

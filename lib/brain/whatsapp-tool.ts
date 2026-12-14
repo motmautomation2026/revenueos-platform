@@ -39,7 +39,15 @@ export type WaAccount = {
   email: string | null;
   devices: WaDeviceLite[];
   connected: boolean;
+  /** Why the tool refused to create the account (shown on the card), when it did. */
+  error?: string | null;
 };
+
+/** The tool's create-account refusal in plain words. 403/409 = this email is already another project's account. */
+export function waAccountError(status: number, error: unknown): string {
+  if (status === 403 || status === 409) return "This login email already has a WhatsApp account from another project.";
+  return `${typeof error === "string" && error ? error : "The WhatsApp tool refused to create the account"} (HTTP ${status}).`;
+}
 
 /** Live account + device status for the acknowledgement card. Never throws. */
 export async function waAccount(clientRef: string): Promise<WaAccount> {
@@ -77,7 +85,8 @@ export async function waEnsureAccount(clientRef: string, email: string | null, p
   }
   // 0/503 = tool unreachable or not configured → we don't know. 4xx (e.g. missing creds) = known, not set up.
   const unreachable = r.status === 0 || r.status === 503;
-  return { exists: false, known: !unreachable, email: null, devices: [], connected: false };
+  const error = unreachable ? null : waAccountError(r.status, (r.data as { error?: unknown }).error);
+  return { exists: false, known: !unreachable, email: null, devices: [], connected: false, error };
 }
 
 export type WaDeviceState = { deviceId: number | null; status: string; qr: string | null; phone: string | null };

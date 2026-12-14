@@ -121,6 +121,17 @@ def selftest_calls() -> bool:
                "without the tool's format) -> the same config_digest; a body that cannot be rebuilt -> None (LLM)",
                copied.campaign_name == "Acme - CFO - Dec 2026" and copied.emails[0].subject == "Hi"
                and "email_format" not in copied.objective.model_dump() and email_tool.copied_content({}) is None)
+        from runner_kit import RunnerContext as _Ctx
+        from runner_whatsapp import FakeWhatsAppTools, run_whatsapp
+
+        class _NoAccount(FakeWhatsAppTools):
+            def account(self, customer):
+                return None
+        wa_ctx = _Ctx(run={"customer": "selftest-wa"}, task={"id": 0, "task_id": "W1-WA-A"}, lock_holder=None)
+        no_phone, no_account = run_whatsapp(wa_ctx, FakeWhatsAppTools([], connected=False)), run_whatsapp(wa_ctx, _NoAccount([]))
+        expect("Q3f WhatsApp: no linked phone / no account yet -> WAIT (task stays running, re-checked next run), not STOPPED",
+               no_phone.kind == "running" and "no WhatsApp phone is linked" in no_phone.note
+               and no_account.kind == "running" and "no WhatsApp account exists" in no_account.note)
         b = {"task_id": "W1-WA-B", "week": 1, "week_start": "2026-12-14", "split": [1, 2], "variant": "B",
              "target": "20 messages", "instructions": ["x"], "challenge": "new angle"}
         a = {"task_id": "W2-WA-A", "week": 2, "week_start": "2026-12-21", "split": [0, 2], "variant": "A",
