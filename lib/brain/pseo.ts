@@ -43,6 +43,16 @@ export type PseoEntry = {
   createdAt: string | null;
 };
 
+export type PseoPublishTarget = {
+  id: string;
+  method: string;
+  /** pending | verified | failed */
+  status: string;
+  /** Non-secret config summary (repo/host), never the credential. */
+  label: string | null;
+  verifiedAt: string | null;
+};
+
 export type PseoProject = {
   id: string;
   companyName: string | null;
@@ -53,6 +63,10 @@ export type PseoProject = {
   entries: PseoEntry[];
   /** Whether a plan has been generated for this project yet. */
   hasPlan: boolean;
+  /** Publishing targets connected to this site (a verified one is needed to go live). */
+  targets: PseoPublishTarget[];
+  /** True once a verified target exists — only then does Publish actually deploy. */
+  canPublish: boolean;
 };
 
 export type PseoView = {
@@ -151,11 +165,42 @@ export async function loadPseo(projectId: string): Promise<PseoView> {
       }
     }
 
+    // Publishing targets (non-secret columns only — never encrypted_credentials).
+    const targetsByProject: Record<string, PseoPublishTarget[]> = {};
+    if (ids.length) {
+      const { data: targetRows } = await db
+        .from("pseo_publish_targets")
+        .select("id, project_id, method, config, status, verified_at")
+        .in("project_id", ids)
+        .order("created_at", { ascending: true });
+      for (const t of targetRows ?? []) {
+        const pid = String(t.project_id ?? "");
+        if (!pid) continue;
+        const cfg = (t.config ?? {}) as Record<string, unknown>;
+        const label =
+          (cfg.owner && cfg.repo ? `${cfg.owner}/${cfg.repo}` : null) ??
+          (cfg.fullName as string) ??
+          (cfg.host as string) ??
+          (cfg.sshHost as string) ??
+          (cfg.url as string) ??
+          (cfg.webhookUrl as string) ??
+          null;
+        (targetsByProject[pid] ??= []).push({
+          id: String(t.id),
+          method: (t.method as string) ?? "",
+          status: (t.status as string) ?? "pending",
+          label: label ? String(label) : null,
+          verifiedAt: (t.verified_at as string) ?? null,
+        });
+      }
+    }
+
     let totalEntries = 0;
     let totalPublished = 0;
     for (const p of projRows ?? []) {
       const pid = String(p.id);
       const entries = entriesByProject[pid] ?? [];
+      const targets = targetsByProject[pid] ?? [];
       totalEntries += entries.length;
       totalPublished += entries.filter((e) => e.status === "published" || e.generationStatus === "live").length;
       projects.push({
@@ -167,6 +212,8 @@ export async function loadPseo(projectId: string): Promise<PseoView> {
         createdAt: (p.created_at as string) ?? null,
         entries,
         hasPlan: (planCount[pid] ?? 0) > 0,
+        targets,
+        canPublish: targets.some((t) => t.status === "verified"),
       });
     }
 

@@ -4,10 +4,12 @@ import { requireProject } from "@/lib/auth";
 import { brainCustomerFor } from "@/lib/brain/read";
 import { loadPseoCredentials, loadPseoEntry, type PseoEntryStatus } from "@/lib/brain/pseo";
 import {
+  psConnectPublishTarget,
   psCreateProject,
   psEnsureAccount,
   psGeneratePlan,
   psPublish,
+  psVerifyPublishTarget,
   type PsAccount,
 } from "@/lib/brain/pseo-tool";
 
@@ -108,6 +110,70 @@ export async function publishPseoEntry(input: unknown): Promise<PsSimpleResult> 
     regenerate: regenerate === true,
   });
   if (!r.ok) return { ok: false, error: r.error ?? "Couldn't publish the page." };
+  return { ok: true };
+}
+
+const PUBLISH_METHODS = new Set(["github", "nextjs", "vercel", "vps", "wordpress"]);
+
+function readTargetInput(input: unknown) {
+  const { projectId, targetProjectId, method, config, token } = (input ?? {}) as {
+    projectId?: string;
+    targetProjectId?: string;
+    method?: string;
+    config?: Record<string, unknown>;
+    token?: string;
+  };
+  const cleanMethod = (method ?? "").trim();
+  return {
+    projectId,
+    targetProjectId,
+    method: cleanMethod,
+    config: config && typeof config === "object" ? config : {},
+    token: typeof token === "string" ? token : undefined,
+    valid: PUBLISH_METHODS.has(cleanMethod),
+  };
+}
+
+export type PsVerifyTargetResult =
+  | { ok: true; repository: string | null; host: string | null }
+  | { ok: false; error: string };
+
+/** Owner-only: read-only check that a publishing target's credentials are valid (nothing saved). */
+export async function verifyPublishTarget(input: unknown): Promise<PsVerifyTargetResult> {
+  const t = readTargetInput(input);
+  if (!t.projectId) return { ok: false, error: "Missing project." };
+  if (!t.valid) return { ok: false, error: "Pick a publishing method." };
+  const ctx = await context(t.projectId);
+  if (!ctx.ok) return ctx;
+  const r = await psVerifyPublishTarget({
+    clientRef: ctx.ref,
+    email: ctx.email,
+    password: ctx.password,
+    method: t.method,
+    config: t.config,
+    token: t.token,
+  });
+  if (!r.ok) return { ok: false, error: r.error };
+  return { ok: true, repository: r.repository, host: r.host };
+}
+
+/** Owner-only: connect (verify + save) a publishing target to one pSEO site. */
+export async function connectPublishTarget(input: unknown): Promise<PsSimpleResult> {
+  const t = readTargetInput(input);
+  if (!t.projectId || !t.targetProjectId) return { ok: false, error: "Missing project or site." };
+  if (!t.valid) return { ok: false, error: "Pick a publishing method." };
+  const ctx = await context(t.projectId);
+  if (!ctx.ok) return ctx;
+  const r = await psConnectPublishTarget({
+    clientRef: ctx.ref,
+    email: ctx.email,
+    password: ctx.password,
+    projectId: t.targetProjectId,
+    method: t.method,
+    config: t.config,
+    token: t.token,
+  });
+  if (!r.ok) return { ok: false, error: r.error ?? "Couldn't connect the publishing target." };
   return { ok: true };
 }
 

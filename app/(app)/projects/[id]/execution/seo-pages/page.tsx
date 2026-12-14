@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, TriangleAlert } from "lucide-react";
 import { requireProject } from "@/lib/auth";
 import { loadPseo } from "@/lib/brain/pseo";
 import { EmptyTool, SectionTitle, StatTile, dateTime, number } from "@/components/brain/parts";
 import { cn } from "@/lib/utils";
-import { CreatePseoProject, GeneratePlanButton, PublishEntryButton, SetupPseoAccount } from "./client";
+import { ConnectPublishTarget, CreatePseoProject, GeneratePlanButton, PublishEntryButton, SetupPseoAccount } from "./client";
 
 export const metadata: Metadata = { title: "SEO Pages" };
 
@@ -72,6 +72,15 @@ export default async function SeoPagesPage({ params }: { params: Promise<{ id: s
                     {p.sourceUrl && (
                       <p className="text-xs text-muted-foreground">
                         Built from <span className="break-all">{p.sourceUrl.replace(/^https?:\/\//, "")}</span>
+                      </p>
+                    )}
+
+                    <ConnectPublishTarget projectId={project.id} targetProjectId={p.id} targets={p.targets} />
+
+                    {p.entries.length > 0 && !p.canPublish && (
+                      <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-500">
+                        <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                        Pages generate and validate, but won&apos;t go live until a publishing target above is connected and verified.
                       </p>
                     )}
 

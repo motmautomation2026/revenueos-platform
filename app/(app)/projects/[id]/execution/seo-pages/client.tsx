@@ -2,9 +2,18 @@
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, ExternalLink, Loader2, Rocket, Sparkles, TriangleAlert, XCircle } from "lucide-react";
+import { CheckCircle2, ExternalLink, Loader2, Plug, Rocket, ShieldCheck, Sparkles, TriangleAlert, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { createPseoProject, ensurePseoAccount, generatePseoPlan, pollPseoEntry, publishPseoEntry } from "./actions";
+import {
+  connectPublishTarget,
+  createPseoProject,
+  ensurePseoAccount,
+  generatePseoPlan,
+  pollPseoEntry,
+  publishPseoEntry,
+  verifyPublishTarget,
+} from "./actions";
+import type { PseoPublishTarget } from "@/lib/brain/pseo";
 
 const buttonClass =
   "inline-flex items-center gap-1.5 rounded-lg border bg-background px-3 py-1.5 text-sm font-medium outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-60";
@@ -174,6 +183,195 @@ export function GeneratePlanButton({
       </button>
       {error && <span className="text-xs text-destructive">{error}</span>}
     </span>
+  );
+}
+
+// Per-method config fields. `secret: true` is the credential (sent as `token`,
+// stored encrypted by the tool); everything else goes in `config`.
+type Field = { key: string; label: string; placeholder?: string; secret?: boolean; optional?: boolean; hint?: string };
+const METHODS: { value: string; label: string; blurb: string; fields: Field[] }[] = [
+  {
+    value: "vps",
+    label: "Our VPS (SFTP)",
+    blurb: "Write pages straight into a landing site we host. Best fit for a page we built.",
+    fields: [
+      { key: "sshHost", label: "SSH host", placeholder: "srv.forgegrowth.agency" },
+      { key: "sshUsername", label: "SSH username", placeholder: "deploy" },
+      { key: "remotePath", label: "Served folder (absolute path)", placeholder: "/var/www/<site>/pseo-pages" },
+      { key: "pageUrlTemplate", label: "Public URL template", placeholder: "https://<site>/{slug}", hint: "Must contain {slug}." },
+      { key: "hostKeyFingerprint", label: "Host key fingerprint", placeholder: "SHA256:…", hint: "ssh-keyscan <host> | ssh-keygen -lf -" },
+      { key: "token", label: "SSH private key", secret: true, hint: "Key-only auth; kept encrypted." },
+    ],
+  },
+  {
+    value: "github",
+    label: "GitHub repo",
+    blurb: "Commit pages into a repo. Goes live only if that repo auto-deploys the site.",
+    fields: [
+      { key: "owner", label: "Owner / org", placeholder: "motm-websites" },
+      { key: "repo", label: "Repository", placeholder: "acme-landing" },
+      { key: "branch", label: "Branch", placeholder: "main", optional: true },
+      { key: "pseoOutputFolder", label: "Output folder", placeholder: "pseo-pages", optional: true },
+      { key: "token", label: "GitHub token", secret: true, optional: true, hint: "Leave blank to try the tool's shared token." },
+    ],
+  },
+  {
+    value: "wordpress",
+    label: "WordPress",
+    blurb: "Publish into a WordPress site via its REST API.",
+    fields: [
+      { key: "url", label: "Site URL", placeholder: "https://acme.com" },
+      { key: "username", label: "WP username", placeholder: "editor" },
+      { key: "token", label: "Application password", secret: true },
+    ],
+  },
+  {
+    value: "vercel",
+    label: "Vercel",
+    blurb: "Deploy pages to a Vercel project.",
+    fields: [
+      { key: "projectId", label: "Project ID", placeholder: "prj_…" },
+      { key: "projectName", label: "Project name", placeholder: "acme", optional: true },
+      { key: "token", label: "Vercel token", secret: true },
+    ],
+  },
+];
+
+function targetStatusTone(status: string) {
+  if (status === "verified") return "text-emerald-600";
+  if (status === "failed") return "text-destructive";
+  return "text-muted-foreground";
+}
+
+/** Connect / show a site's publishing target. A verified target is required before Publish deploys. */
+export function ConnectPublishTarget({
+  projectId,
+  targetProjectId,
+  targets,
+}: {
+  projectId: string;
+  targetProjectId: string;
+  targets: PseoPublishTarget[];
+}) {
+  const router = useRouter();
+  const [open, setOpen] = useState(targets.length === 0);
+  const [method, setMethod] = useState(METHODS[0].value);
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [pending, startTransition] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  const [ok, setOk] = useState<string | null>(null);
+
+  const spec = METHODS.find((m) => m.value === method) ?? METHODS[0];
+  const set = (k: string, v: string) => setValues((prev) => ({ ...prev, [k]: v }));
+
+  // Split the entered values into config vs. the single secret `token`.
+  const build = () => {
+    const config: Record<string, string> = {};
+    let token: string | undefined;
+    for (const f of spec.fields) {
+      const v = (values[f.key] ?? "").trim();
+      if (f.secret) token = v || undefined;
+      else if (v) config[f.key] = v;
+    }
+    return { config, token };
+  };
+
+  const missing = spec.fields.some((f) => !f.optional && !(values[f.key] ?? "").trim());
+
+  const test = () => {
+    setError(null);
+    setOk(null);
+    const { config, token } = build();
+    startTransition(async () => {
+      const r = await verifyPublishTarget({ projectId, targetProjectId, method, config, token });
+      if (r.ok) setOk(r.repository || r.host ? `Reachable — ${r.repository || r.host}` : "Connection looks good.");
+      else setError(r.error);
+    });
+  };
+
+  const connect = () => {
+    setError(null);
+    setOk(null);
+    const { config, token } = build();
+    startTransition(async () => {
+      const r = await connectPublishTarget({ projectId, targetProjectId, method, config, token });
+      if (r.ok) {
+        setValues({});
+        setOpen(false);
+        router.refresh();
+      } else setError(r.error);
+    });
+  };
+
+  return (
+    <div className="grid gap-2 rounded-lg border bg-muted/20 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Plug className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="text-sm font-medium">Publishing</span>
+        {targets.length > 0 ? (
+          <span className="flex flex-wrap items-center gap-2 text-xs">
+            {targets.map((t) => (
+              <span key={t.id} className={cn("inline-flex items-center gap-1", targetStatusTone(t.status))}>
+                {t.status === "verified" ? <ShieldCheck className="size-3.5" aria-hidden /> : <TriangleAlert className="size-3.5" aria-hidden />}
+                {t.method}
+                {t.label ? ` · ${t.label}` : ""} ({t.status})
+              </span>
+            ))}
+          </span>
+        ) : (
+          <span className="text-xs text-muted-foreground">Not connected — pages can be generated but not published live yet.</span>
+        )}
+        <button type="button" onClick={() => setOpen((o) => !o)} className={cn(buttonClass, "ml-auto py-1 text-xs")}>
+          {open ? "Hide" : targets.length ? "Add / change" : "Connect"}
+        </button>
+      </div>
+
+      {open && (
+        <div className="grid gap-3 pt-1">
+          <label className="grid gap-1 text-sm">
+            <span className="font-medium">How to publish</span>
+            <select value={method} onChange={(e) => { setMethod(e.target.value); setValues({}); setError(null); setOk(null); }} className={inputClass}>
+              {METHODS.map((m) => (
+                <option key={m.value} value={m.value}>{m.label}</option>
+              ))}
+            </select>
+            <span className="text-xs text-muted-foreground">{spec.blurb}</span>
+          </label>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            {spec.fields.map((f) => (
+              <label key={f.key} className="grid gap-1 text-sm">
+                <span className="font-medium">
+                  {f.label} {f.optional && <span className="text-muted-foreground">(optional)</span>}
+                </span>
+                <input
+                  type={f.secret ? "password" : "text"}
+                  value={values[f.key] ?? ""}
+                  onChange={(e) => set(f.key, e.target.value)}
+                  placeholder={f.placeholder}
+                  autoComplete="off"
+                  className={inputClass}
+                />
+                {f.hint && <span className="text-xs text-muted-foreground">{f.hint}</span>}
+              </label>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={test} disabled={pending || missing} className={cn(buttonClass)}>
+              {pending ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <ShieldCheck className="size-3.5" aria-hidden />}
+              Test connection
+            </button>
+            <button type="button" onClick={connect} disabled={pending || missing} className={cn(primaryButton, "py-1.5")}>
+              {pending ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Plug className="size-4" aria-hidden />}
+              Connect
+            </button>
+            {ok && <span className="inline-flex items-center gap-1 text-xs text-emerald-600"><CheckCircle2 className="size-3.5" aria-hidden /> {ok}</span>}
+            {error && <span className="inline-flex items-center gap-1 text-xs text-destructive"><XCircle className="size-3.5" aria-hidden /> {error}</span>}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -151,6 +151,65 @@ export async function psGeneratePlan(input: {
   return { ok: false, error: r.data?.error ?? (r.status === 0 ? "pSEO tool unreachable" : "Couldn't generate the plan") };
 }
 
+export type PsTargetVerifyResult =
+  | { ok: true; repository: string | null; host: string | null; private: boolean | null }
+  | { ok: false; error: string };
+
+/** Read-only check that a publishing target's credentials/config are valid (nothing saved). */
+export async function psVerifyPublishTarget(input: {
+  clientRef: string;
+  email: string;
+  password: string;
+  method: string;
+  config: Record<string, unknown>;
+  token?: string;
+}): Promise<PsTargetVerifyResult> {
+  const r = await psFetch<{ connected?: boolean; repository?: string; host?: string; private?: boolean; error?: string }>(
+    `/publish-target/verify`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        client_reference: input.clientRef,
+        email: input.email,
+        password: input.password,
+        method: input.method,
+        config: input.config,
+        token: input.token,
+      }),
+    }
+  );
+  if (r.ok && r.data.connected) {
+    return { ok: true, repository: r.data.repository ?? null, host: r.data.host ?? null, private: r.data.private ?? null };
+  }
+  return { ok: false, error: r.data?.error ?? (r.status === 0 ? "pSEO tool unreachable" : "The connection could not be verified") };
+}
+
+/** Connect (verify + save) a publishing target to a pSEO project. Publishing then deploys through it. */
+export async function psConnectPublishTarget(input: {
+  clientRef: string;
+  email: string;
+  password: string;
+  projectId: string;
+  method: string;
+  config: Record<string, unknown>;
+  token?: string;
+}): Promise<{ ok: boolean; status?: string; error?: string }> {
+  const r = await psFetch<{ status?: string; method?: string; error?: string }>(`/publish-target`, {
+    method: "POST",
+    body: JSON.stringify({
+      client_reference: input.clientRef,
+      email: input.email,
+      password: input.password,
+      projectId: input.projectId,
+      method: input.method,
+      config: input.config,
+      token: input.token,
+    }),
+  });
+  if (r.ok) return { ok: true, status: r.data.status };
+  return { ok: false, error: r.data?.error ?? (r.status === 0 ? "pSEO tool unreachable" : "Couldn't connect the publishing target") };
+}
+
 export type PsPublishResult = { ok: boolean; error?: string };
 
 /**
