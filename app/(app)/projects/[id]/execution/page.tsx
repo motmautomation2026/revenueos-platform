@@ -38,6 +38,7 @@ import type { ExecutionView } from "@/lib/brain/view";
 import { cn } from "@/lib/utils";
 import { loadExecutionPage, type ExecutionPageProps } from "./load";
 import { requireUser } from "@/lib/auth";
+import { credentialsHref } from "@/lib/credentials";
 import { ReplanButton } from "@/components/brain/replan-button";
 import { rerunTask, replanExecutionWithPlan } from "./actions";
 
@@ -67,7 +68,7 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
     <ChannelsCard projectId={project.id} saved={channels.channels} planNote={channels.planNote} />
   );
   // Never-block (Build 2): only when no ticked channel can send at all; one missing sender only waits.
-  const accountsHref = gaps.nothingCanSend ? `${base}/credentials` : undefined;
+  const accountsHref = gaps.nothingCanSend ? credentialsHref(project.id) : undefined;
   const saved = readStaging(project);
   const staging = saved.available ? saved : undefined;
   const autoApprove = readAutoApprove(project as { auto_approve_seconds?: number | null });

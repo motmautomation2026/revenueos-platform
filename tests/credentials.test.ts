@@ -74,3 +74,18 @@ test("credential questions are recognised; ordinary ones are not", () => {
   for (const q of ["What is your website?", "Who receives hot leads?", "Average order value in ₹?", "Which cities do you serve?"])
     assert.ok(!isCredentialQuestion({ category: "Business basics", question: q }), q);
 });
+
+test("every link to the Credentials tab uses the real route", async () => {
+  const { existsSync, readdirSync } = await import("node:fs");
+  const { credentialsHref } = await import("../lib/credentials");
+  assert.equal(credentialsHref("p1"), "/projects/p1/credentials");
+  assert.ok(existsSync("app/(app)/projects/[id]/credentials/page.tsx"));
+  // No hand-built credentials hrefs (the execution page once linked /execution/credentials: a 404).
+  const files = ["app", "components", "lib"].flatMap((dir) =>
+    readdirSync(dir, { recursive: true, encoding: "utf8" })
+      .filter((f) => /\.tsx?$/.test(f))
+      .map((f) => `${dir}/${f.replaceAll("\\", "/")}`),
+  );
+  const handBuilt = files.filter((f) => f !== "lib/credentials.ts" && /(\}|\/projects\/[^/"'`]*)\/credentials[`"'?#]/.test(readFileSync(f, "utf8")));
+  assert.deepEqual(handBuilt, []);
+});

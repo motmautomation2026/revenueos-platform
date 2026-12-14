@@ -22,6 +22,7 @@ import {
   UsersRound,
   type LucideIcon,
 } from "lucide-react";
+import { credentialsHref } from "@/lib/credentials";
 import { SIDEBAR_COOKIE } from "@/lib/sidebar";
 import { cn } from "@/lib/utils";
 
@@ -215,7 +216,7 @@ export function ProjectSidebar({
             items: [
               {
                 key: "credentials",
-                href: `${base}/credentials`,
+                href: credentialsHref(projectId),
                 label: "Credentials",
                 hint: "Mailboxes, WhatsApp, calling account",
                 icon: KeyRound,
