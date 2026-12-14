@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { ExternalLink, TriangleAlert } from "lucide-react";
 import { requireProject } from "@/lib/auth";
-import { loadPseo } from "@/lib/brain/pseo";
+import { loadPseo, loadPseoLandingOptions } from "@/lib/brain/pseo";
 import { EmptyTool, SectionTitle, StatTile, dateTime, number } from "@/components/brain/parts";
 import { cn } from "@/lib/utils";
 import { ConnectPublishTarget, CreatePseoProject, GeneratePlanButton, PublishEntryButton, SetupPseoAccount } from "./client";
@@ -13,7 +13,7 @@ const TOOL_URL = process.env.PSEO_TOOL_URL ?? "https://revenueospseo.forgegrowth
 export default async function SeoPagesPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const { project } = await requireProject(id);
-  const ps = await loadPseo(project.id);
+  const [ps, landings] = await Promise.all([loadPseo(project.id), loadPseoLandingOptions(project.id)]);
 
   const header = (
     <div className="grid gap-1">
@@ -33,7 +33,7 @@ export default async function SeoPagesPage({ params }: { params: Promise<{ id: s
         <SetupPseoAccount projectId={project.id} toolUrl={TOOL_URL} />
       ) : (
         <>
-          <CreatePseoProject projectId={project.id} accountEmail={ps.accountEmail} />
+          <CreatePseoProject projectId={project.id} accountEmail={ps.accountEmail} landings={landings} />
 
           {ps.projects.length === 0 ? (
             <EmptyTool>No SEO site yet. Add one above — paste a website URL and we&apos;ll read it, then you can plan pages.</EmptyTool>

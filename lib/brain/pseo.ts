@@ -230,6 +230,71 @@ export async function loadPseo(projectId: string): Promise<PseoView> {
   }
 }
 
+/**
+ * A landing page (built by the Landing Page tool, on the same client_reference) that an SEO site
+ * can be published ONTO. We commit the generated pages into the landing's own GitHub repo and
+ * redeploy it through the shared VPS deploy service — so the SEO pages go live under the landing's
+ * own domain, with no new hosting credentials. `id` is the deploy-service slug.
+ */
+export type PseoLandingOption = {
+  /** The landing page's id — this IS the VPS deploy service's slug. */
+  id: string;
+  companyName: string | null;
+  /** The live site the SEO pages are built from and published onto. */
+  liveUrl: string;
+  /** GitHub owner/org (e.g. "revenueos-sites"). */
+  owner: string;
+  /** GitHub repository name (e.g. "client-quickhowl"). */
+  repo: string;
+  /** Sub-directory the deploy service builds from ("" for a repo-root static site). */
+  appDir: string;
+};
+
+/**
+ * The landing pages this project's account has already built here — the candidates an SEO site can
+ * publish onto. Resolved from the SAME client_reference as everything else (landingpage_accounts →
+ * landingpage_projects). Only pages that have both a GitHub repo (owner/repo parseable) and a live
+ * URL qualify, since those are what the publish + redeploy need. Fails open to [].
+ */
+export async function loadPseoLandingOptions(projectId: string): Promise<PseoLandingOption[]> {
+  const ref = await brainCustomerFor(projectId);
+  if (!ref) return [];
+  const db = createAdminClient();
+  try {
+    const { data: acct } = await db
+      .from("landingpage_accounts")
+      .select("user_id")
+      .eq("client_reference", ref)
+      .maybeSingle<{ user_id: string }>();
+    if (!acct) return [];
+    const { data: rows } = await db
+      .from("landingpage_projects")
+      .select("id, company_name, live_url, github_repo, app_dir")
+      .eq("user_id", acct.user_id)
+      .not("github_repo", "is", null)
+      .not("live_url", "is", null)
+      .order("created_at", { ascending: false });
+    const out: PseoLandingOption[] = [];
+    for (const r of rows ?? []) {
+      const repoFull = String(r.github_repo ?? "").trim();
+      const liveUrl = String(r.live_url ?? "").trim();
+      const slash = repoFull.indexOf("/");
+      if (slash <= 0 || slash === repoFull.length - 1 || !liveUrl) continue;
+      out.push({
+        id: String(r.id),
+        companyName: (r.company_name as string) ?? null,
+        liveUrl,
+        owner: repoFull.slice(0, slash),
+        repo: repoFull.slice(slash + 1),
+        appDir: typeof r.app_dir === "string" ? r.app_dir : "",
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export type PseoEntryStatus = {
   found: boolean;
   status: string | null;

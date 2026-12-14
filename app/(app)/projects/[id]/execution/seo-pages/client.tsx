@@ -6,6 +6,7 @@ import { CheckCircle2, ExternalLink, Loader2, Plug, Rocket, ShieldCheck, Sparkle
 import { cn } from "@/lib/utils";
 import {
   connectPublishTarget,
+  createPseoOnLanding,
   createPseoProject,
   ensurePseoAccount,
   generatePseoPlan,
@@ -13,7 +14,7 @@ import {
   publishPseoEntry,
   verifyPublishTarget,
 } from "./actions";
-import type { PseoPublishTarget } from "@/lib/brain/pseo";
+import type { PseoLandingOption, PseoPublishTarget } from "@/lib/brain/pseo";
 
 const buttonClass =
   "inline-flex items-center gap-1.5 rounded-lg border bg-background px-3 py-1.5 text-sm font-medium outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-60";
@@ -63,9 +64,25 @@ export function SetupPseoAccount({ projectId, toolUrl }: { projectId: string; to
   );
 }
 
-/** Create a pSEO site FROM an existing website URL (the customer's live site, or a landing page). */
-export function CreatePseoProject({ projectId, accountEmail }: { projectId: string; accountEmail: string | null }) {
+/**
+ * Add an SEO site. Primary path: build onto a landing page published here — one click wires the
+ * whole thing (create + connect GitHub publishing + deploy slug), nothing to type. Fallback: paste
+ * any other website URL (the customer's own live site), which creates the site only; publishing is
+ * then connected per-site below.
+ */
+export function CreatePseoProject({
+  projectId,
+  accountEmail,
+  landings,
+}: {
+  projectId: string;
+  accountEmail: string | null;
+  landings: PseoLandingOption[];
+}) {
   const router = useRouter();
+  const hasLandings = landings.length > 0;
+  const [mode, setMode] = useState<"landing" | "url">(hasLandings ? "landing" : "url");
+  const [landingId, setLandingId] = useState(landings[0]?.id ?? "");
   const [websiteUrl, setWebsiteUrl] = useState("");
   const [companyName, setCompanyName] = useState("");
   const [aiProvider, setAiProvider] = useState("openai");
@@ -77,7 +94,10 @@ export function CreatePseoProject({ projectId, accountEmail }: { projectId: stri
     setError(null);
     setWarnings([]);
     startTransition(async () => {
-      const r = await createPseoProject({ projectId, websiteUrl, companyName, aiProvider });
+      const r =
+        mode === "landing"
+          ? await createPseoOnLanding({ projectId, landingId, aiProvider })
+          : await createPseoProject({ projectId, websiteUrl, companyName, aiProvider });
       if (!r.ok) {
         setError(r.error);
         return;
@@ -96,44 +116,99 @@ export function CreatePseoProject({ projectId, accountEmail }: { projectId: stri
         <span className="font-semibold">Add an SEO site</span>
         {accountEmail && <span className="text-sm text-muted-foreground">· {accountEmail}</span>}
       </div>
-      <p className="text-sm text-muted-foreground">
-        We build SEO pages onto an existing website — the customer&apos;s live site, or a landing page you published
-        here. Paste its URL; we read it, then you plan and publish keyword pages below.
-      </p>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="grid gap-1 text-sm">
-          <span className="font-medium">Website URL</span>
-          <input
-            value={websiteUrl}
-            onChange={(e) => setWebsiteUrl(e.target.value)}
-            placeholder="https://acme.com"
-            className={inputClass}
-          />
-        </label>
-        <label className="grid gap-1 text-sm">
-          <span className="font-medium">
-            Company name <span className="text-muted-foreground">(optional)</span>
-          </span>
-          <input
-            value={companyName}
-            onChange={(e) => setCompanyName(e.target.value)}
-            placeholder="Acme Corp"
-            className={inputClass}
-          />
-        </label>
-        <label className="grid gap-1 text-sm">
-          <span className="font-medium">AI provider</span>
-          <select value={aiProvider} onChange={(e) => setAiProvider(e.target.value)} className={inputClass}>
-            <option value="openai">OpenAI</option>
-            <option value="claude">Claude</option>
-          </select>
-          <span className="text-xs text-muted-foreground">Writes the pages. Pick the one whose API key is set on the tool.</span>
-        </label>
+
+      {mode === "landing" ? (
+        <>
+          <p className="text-sm text-muted-foreground">
+            Build SEO pages onto a <span className="font-medium text-foreground">landing page you published here</span>. The
+            pages are committed to the landing&apos;s own site and go live under its domain — no hosting or credentials to set
+            up. Publishing is wired automatically.
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="grid gap-1 text-sm">
+              <span className="font-medium">Landing page</span>
+              <select value={landingId} onChange={(e) => setLandingId(e.target.value)} className={inputClass}>
+                {landings.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.companyName || l.id} — {l.liveUrl.replace(/^https?:\/\//, "")}
+                  </option>
+                ))}
+              </select>
+              <span className="text-xs text-muted-foreground">We read this site, then plan and publish keyword pages onto it.</span>
+            </label>
+            <label className="grid gap-1 text-sm">
+              <span className="font-medium">AI provider</span>
+              <select value={aiProvider} onChange={(e) => setAiProvider(e.target.value)} className={inputClass}>
+                <option value="openai">OpenAI</option>
+                <option value="claude">Claude</option>
+              </select>
+              <span className="text-xs text-muted-foreground">Writes the pages. Pick the one whose API key is set on the tool.</span>
+            </label>
+          </div>
+        </>
+      ) : (
+        <>
+          <p className="text-sm text-muted-foreground">
+            Build SEO pages onto an existing website — the customer&apos;s own live site. Paste its URL; we read it, then you
+            plan pages below. You&apos;ll connect publishing for it from the Publishing card.
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="grid gap-1 text-sm">
+              <span className="font-medium">Website URL</span>
+              <input
+                value={websiteUrl}
+                onChange={(e) => setWebsiteUrl(e.target.value)}
+                placeholder="https://acme.com"
+                className={inputClass}
+              />
+            </label>
+            <label className="grid gap-1 text-sm">
+              <span className="font-medium">
+                Company name <span className="text-muted-foreground">(optional)</span>
+              </span>
+              <input
+                value={companyName}
+                onChange={(e) => setCompanyName(e.target.value)}
+                placeholder="Acme Corp"
+                className={inputClass}
+              />
+            </label>
+            <label className="grid gap-1 text-sm">
+              <span className="font-medium">AI provider</span>
+              <select value={aiProvider} onChange={(e) => setAiProvider(e.target.value)} className={inputClass}>
+                <option value="openai">OpenAI</option>
+                <option value="claude">Claude</option>
+              </select>
+              <span className="text-xs text-muted-foreground">Writes the pages. Pick the one whose API key is set on the tool.</span>
+            </label>
+          </div>
+        </>
+      )}
+
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          onClick={submit}
+          disabled={pending || (mode === "landing" && !landingId)}
+          className={cn(primaryButton, "w-fit")}
+        >
+          {pending ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Rocket className="size-4" aria-hidden />}
+          Add site
+        </button>
+        {hasLandings && (
+          <button
+            type="button"
+            onClick={() => {
+              setMode((m) => (m === "landing" ? "url" : "landing"));
+              setError(null);
+              setWarnings([]);
+            }}
+            className="text-sm text-primary hover:underline"
+          >
+            {mode === "landing" ? "Use another website URL instead" : "Build onto a landing page instead"}
+          </button>
+        )}
       </div>
-      <button type="button" onClick={submit} disabled={pending} className={cn(primaryButton, "w-fit")}>
-        {pending ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Rocket className="size-4" aria-hidden />}
-        Add site
-      </button>
       {error && (
         <p className="flex items-center gap-2 text-sm text-destructive">
           <XCircle className="size-4 shrink-0" aria-hidden /> {error}
@@ -191,9 +266,24 @@ export function GeneratePlanButton({
 type Field = { key: string; label: string; placeholder?: string; secret?: boolean; optional?: boolean; hint?: string };
 const METHODS: { value: string; label: string; blurb: string; fields: Field[] }[] = [
   {
+    value: "github",
+    label: "GitHub repo",
+    blurb:
+      "Commit pages into the site's repo. For a landing page we host, add its deploy slug so we redeploy it after each commit; otherwise it goes live only if the repo auto-deploys.",
+    fields: [
+      { key: "owner", label: "Owner / org", placeholder: "revenueos-sites" },
+      { key: "repo", label: "Repository", placeholder: "client-acme" },
+      { key: "branch", label: "Branch", placeholder: "main", optional: true },
+      { key: "pseoOutputFolder", label: "Output folder", placeholder: "pseo-pages", optional: true },
+      { key: "deploySlug", label: "VPS deploy slug", placeholder: "acme", optional: true, hint: "The landing page's id — set it to redeploy our VPS after each commit." },
+      { key: "deployAppDir", label: "Build sub-directory", placeholder: "(repo root)", optional: true, hint: "Leave blank for a repo-root static site." },
+      { key: "token", label: "GitHub token", secret: true, hint: "A token with write (push) access to this repo." },
+    ],
+  },
+  {
     value: "vps",
     label: "Our VPS (SFTP)",
-    blurb: "Write pages straight into a landing site we host. Best fit for a page we built.",
+    blurb: "Write pages over SFTP into a site whose files are served directly (not rebuilt from git on deploy).",
     fields: [
       { key: "sshHost", label: "SSH host", placeholder: "srv.forgegrowth.agency" },
       { key: "sshUsername", label: "SSH username", placeholder: "deploy" },
@@ -201,18 +291,6 @@ const METHODS: { value: string; label: string; blurb: string; fields: Field[] }[
       { key: "pageUrlTemplate", label: "Public URL template", placeholder: "https://<site>/{slug}", hint: "Must contain {slug}." },
       { key: "hostKeyFingerprint", label: "Host key fingerprint", placeholder: "SHA256:…", hint: "ssh-keyscan <host> | ssh-keygen -lf -" },
       { key: "token", label: "SSH private key", secret: true, hint: "Key-only auth; kept encrypted." },
-    ],
-  },
-  {
-    value: "github",
-    label: "GitHub repo",
-    blurb: "Commit pages into a repo. Goes live only if that repo auto-deploys the site.",
-    fields: [
-      { key: "owner", label: "Owner / org", placeholder: "motm-websites" },
-      { key: "repo", label: "Repository", placeholder: "acme-landing" },
-      { key: "branch", label: "Branch", placeholder: "main", optional: true },
-      { key: "pseoOutputFolder", label: "Output folder", placeholder: "pseo-pages", optional: true },
-      { key: "token", label: "GitHub token", secret: true, optional: true, hint: "Leave blank to try the tool's shared token." },
     ],
   },
   {

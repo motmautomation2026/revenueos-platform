@@ -2,7 +2,7 @@
 
 import { requireProject } from "@/lib/auth";
 import { brainCustomerFor } from "@/lib/brain/read";
-import { loadPseoCredentials, loadPseoEntry, type PseoEntryStatus } from "@/lib/brain/pseo";
+import { loadPseoCredentials, loadPseoEntry, loadPseoLandingOptions, type PseoEntryStatus } from "@/lib/brain/pseo";
 import {
   psConnectPublishTarget,
   psCreateProject,
@@ -75,6 +75,70 @@ export async function createPseoProject(input: unknown): Promise<PsCreateProject
   });
   if (!r.ok || !r.projectId) return { ok: false, error: r.error ?? "Couldn't create the project." };
   return { ok: true, projectId: r.projectId, warnings: r.warnings };
+}
+
+/**
+ * Owner-only: create an SEO site that publishes ONTO a landing page built here, wired end-to-end.
+ *
+ * One click does what the manual URL + GitHub-target flow does, but with nothing to type: it reads
+ * the landing page the user picked (server-side authority — never trusts a client-sent owner/repo),
+ * creates the pSEO project from the landing's live URL, then connects a verified `github` publish
+ * target carrying the landing's own repo + the deploy-service slug/appDir, so each published page is
+ * committed to that repo and the site is redeployed through the shared VPS deploy service. The
+ * GitHub write token is the shared one held in env (PSEO_SITES_GITHUB_TOKEN) — no per-customer
+ * credential. If the project is created but the target can't be connected, the project is still
+ * returned (with a warning) so the user can finish it from the Publishing card.
+ */
+export async function createPseoOnLanding(input: unknown): Promise<PsCreateProjectActionResult> {
+  const { projectId, landingId, aiProvider } = (input ?? {}) as {
+    projectId?: string;
+    landingId?: string;
+    aiProvider?: string;
+  };
+  if (!projectId) return { ok: false, error: "Missing project." };
+  if (!landingId) return { ok: false, error: "Pick a landing page to build onto." };
+  const provider = AI_PROVIDERS.has((aiProvider ?? "").trim()) ? (aiProvider as string).trim() : "openai";
+  const ctx = await context(projectId);
+  if (!ctx.ok) return ctx;
+
+  const landings = await loadPseoLandingOptions(projectId);
+  const landing = landings.find((l) => l.id === landingId);
+  if (!landing) return { ok: false, error: "That landing page is no longer available — refresh and try again." };
+
+  const created = await psCreateProject({
+    clientRef: ctx.ref,
+    email: ctx.email,
+    password: ctx.password,
+    websiteUrl: landing.liveUrl,
+    companyName: landing.companyName ?? undefined,
+    aiProvider: provider,
+  });
+  if (!created.ok || !created.projectId) return { ok: false, error: created.error ?? "Couldn't create the SEO site." };
+
+  const warnings = [...created.warnings];
+  const token = (process.env.PSEO_SITES_GITHUB_TOKEN ?? "").trim();
+  if (!token) {
+    warnings.push(
+      "The SEO site was created, but the shared publishing token isn't set on the server (PSEO_SITES_GITHUB_TOKEN), so it can't go live yet. Connect publishing below once it's set."
+    );
+    return { ok: true, projectId: created.projectId, warnings };
+  }
+
+  const connect = await psConnectPublishTarget({
+    clientRef: ctx.ref,
+    email: ctx.email,
+    password: ctx.password,
+    projectId: created.projectId,
+    method: "github",
+    config: { owner: landing.owner, repo: landing.repo, deploySlug: landing.id, deployAppDir: landing.appDir },
+    token,
+  });
+  if (!connect.ok) {
+    warnings.push(
+      `The SEO site was created, but connecting publishing to ${landing.owner}/${landing.repo} failed: ${connect.error}. Fix it from the Publishing card below.`
+    );
+  }
+  return { ok: true, projectId: created.projectId, warnings };
 }
 
 export type PsSimpleResult = { ok: true } | { ok: false; error: string };
