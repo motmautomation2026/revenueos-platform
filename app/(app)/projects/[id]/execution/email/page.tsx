@@ -40,6 +40,7 @@ import { AccountStatusCard } from "@/components/brain/account-status-card";
 import { loadAccountStatus } from "@/lib/brain/account-status";
 import { loadImapAddedAt, loadSender } from "@/lib/brain/sender-store";
 import { loadCredentials } from "@/lib/brain/credentials-store";
+import { credentialsHref } from "@/lib/credentials";
 import {
   buildEmailReport,
   sendingProgress,
@@ -70,7 +71,7 @@ export default async function EmailPage(props: ExecutionPageProps) {
             ? `${credentials.legacySender} (from the checklist). `
             : "No mailbox yet. "}
         Mailboxes are added, tested and removed on the{" "}
-        <Link href={`/projects/${project.id}/credentials`} className="font-medium text-foreground underline">
+        <Link href={credentialsHref(project.id)} className="font-medium text-foreground underline">
           Credentials
         </Link>{" "}
         tab (project owner only).

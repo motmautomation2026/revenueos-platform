@@ -5,6 +5,9 @@ import { SENDER_SECURITY, SENDER_STYLE, makeSenderSchema } from "./checklist-sen
 // the store is lib/brain/credentials-store.ts. Secrets are encrypted (lib/credentials-crypto.ts) and never reach the
 // browser or any AI input.
 
+/** The Credentials tab: app/(app)/projects/[id]/credentials. Every link to it uses this. */
+export const credentialsHref = (projectId: string) => `/projects/${projectId}/credentials`;
+
 /** The mailbox form: the sender fields of the old Sender card. An empty password on edit keeps the saved one. */
 export const mailboxSchema = (passwordRequired: boolean) =>
   makeSenderSchema(passwordRequired).omit({ loginEmail: true, style: true });
