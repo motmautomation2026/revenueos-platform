@@ -1,0 +1,90 @@
+import { z } from "zod";
+import { SENDER_SECURITY, SENDER_STYLE, makeSenderSchema } from "./checklist-sender";
+
+// The project's sending credentials (Credentials tab; table revenueos_project_credentials, 0023). Pure parts only:
+// the store is lib/brain/credentials-store.ts. Secrets are encrypted (lib/credentials-crypto.ts) and never reach the
+// browser or any AI input.
+
+/** The mailbox form: the sender fields of the old Sender card. An empty password on edit keeps the saved one. */
+export const mailboxSchema = (passwordRequired: boolean) =>
+  makeSenderSchema(passwordRequired).omit({ loginEmail: true, style: true });
+export type MailboxInput = z.infer<ReturnType<typeof mailboxSchema>>;
+
+/** What a mailbox row keeps in the clear (`public`). The email tool's ids come from "Test & connect". */
+export type MailboxPublic = {
+  name: string;
+  email: string;
+  host: string;
+  security: string;
+  imapHost: string;
+  workspaceId?: string;
+  mailboxId?: string;
+};
+
+export type CredentialStatus = "saved" | "connected" | "failed";
+
+/** What the browser is given for one mailbox: never the password. */
+export type MailboxView = MailboxPublic & {
+  id: string;
+  status: CredentialStatus;
+  lastError: string | null;
+  testedAt: string | null;
+  /** The email tool's own state when it differs from plain "connected": safety hold, warming up (day N)... */
+  toolState: string | null;
+};
+
+export type CallSecrets = { calls_user_password?: string; calls_vobiz_auth_token?: string };
+export const CALL_SECRET_COLUMNS = ["calls_user_password", "calls_vobiz_auth_token"] as const;
+export const CALL_ADDRESS = "calls";
+
+export const EMAIL_STYLES = SENDER_STYLE; // label -> HYPER_PERSONALIZED | STANDARD
+export type EmailStyle = (typeof SENDER_STYLE)[keyof typeof SENDER_STYLE];
+
+/** The `smtp` block the email tool's provisioning takes (as brain/email_tool.py smtp_settings builds it). */
+export function smtpBlock(mailbox: Pick<MailboxPublic, "name" | "email" | "host" | "security" | "imapHost">, password: string) {
+  const { mode, port } = SENDER_SECURITY[mailbox.security as keyof typeof SENDER_SECURITY];
+  const email = mailbox.email.trim().toLowerCase();
+  return {
+    host: mailbox.host.trim(),
+    port,
+    security_mode: mode,
+    username: email,
+    password,
+    email_address: email,
+    sender_display_name: mailbox.name.trim(),
+    ...(mailbox.imapHost.trim()
+      ? { imap_host: mailbox.imapHost.trim(), imap_port: 993, imap_security_mode: "IMPLICIT_TLS" }
+      : {}),
+  };
+}
+
+/**
+ * The secrets after an update: a string sets, null clears, a missing key keeps. Empty = nothing left to store.
+ */
+export function mergeCallSecrets(saved: CallSecrets, update: Partial<Record<keyof CallSecrets, string | null>>): CallSecrets {
+  const next: CallSecrets = { ...saved };
+  for (const column of CALL_SECRET_COLUMNS) {
+    const value = update[column];
+    if (value === null) delete next[column];
+    else if (typeof value === "string" && value) next[column] = value;
+  }
+  return next;
+}
+
+/** The old row with the stored secrets put over its plain-text columns (the store wins; the old field is the fallback). */
+export function withStoredSecrets<T extends Record<string, unknown> | null>(row: T, secrets: CallSecrets | null): T {
+  if (!secrets || !Object.keys(secrets).length) return row;
+  return { ...(row ?? {}), ...secrets } as T;
+}
+
+/**
+ * Checklist questions about sending accounts are never asked: credentials live on the Credentials tab and the email
+ * style on its email card. Matched on the category and the question (the AI made "SMTP password" questions on
+ * QuickICP's checklist, 14 Dec, outside the fixed SENDER-* items).
+ */
+const CREDENTIAL_WORDS =
+  /\b(smtp|imap|passwords?|pass ?codes?|app passwords?|credentials?|log ?in details|sender|sending (mail)?box|mailbox(es)?|personali[sz](ed|ation|e)|api keys?|auth(entication)? tokens?)\b|email sender/i;
+
+export function isCredentialQuestion(question: { category: string; question: string }): boolean {
+  return CREDENTIAL_WORDS.test(question.category) || CREDENTIAL_WORDS.test(question.question);
+}

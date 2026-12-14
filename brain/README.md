@@ -106,6 +106,8 @@ Create `.env` (never commit it). Ask us for the values; the key names are:
   `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_DISPLAY_NAME`
 - **Quickhowl:** `QUICKHOWL_URL`, `QUICKHOWL_KEY`, `QUICKHOWL_CLIENT_REFERENCE`, `QUICKHOWL_USER_EMAIL`,
   `QUICKHOWL_USER_PASSWORD`, `QUICKHOWL_USER_FULL_NAME`, `QUICKHOWL_USER_COMPANY`, `QUICKHOWL_DND_HANDLED`
+- **Credentials store:** `CREDENTIALS_KEY` (the platform's own key; Compose passes it from the root `.env`), read
+  by `run_for.py` before the old checklist / account fields (`credentials_crypto.py`)
 - **Test mode:** `TEST_RECIPIENTS`, `TEST_WORKSPACE_NAME`, `TEST_CALL_NUMBERS`, `TEST_TARGET_OVERRIDE` (optional)
 
 ## Files

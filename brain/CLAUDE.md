@@ -373,3 +373,14 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   (`<channel>:<campaign ref>:…`, the tool's campaign, not the task id) do not parse task ids: unchanged.
 - `python -m weekly selftest` (`campaign_weeks`): two campaigns, shared caps, per-campaign winner + ladder, review notes,
   old ids.
+
+## Credentials store (Build 1, 2026-12-14)
+
+- `run_for.read_setup` reads the platform's `revenueos_project_credentials` FIRST (`read_credentials`, select only,
+  decrypted with `CREDENTIALS_KEY` by `credentials_crypto.py`; `python credentials_crypto.py selftest` has the vector
+  shared with the platform). Any email row (a removed one too) = the store is the truth for the sender
+  (`stored_sender`: oldest connected, else oldest saved; never failed / removed); the `call` row's
+  `calls_user_password` / `calls_vobiz_auth_token` win over the plain columns. No key, no table, or a row the key
+  cannot open = the old fields exactly as before. Email style: `revenueos_projects.email_style`, else SENDER-STYLE.
+- Still ONE mailbox per campaign (`caps.one_mailbox`); `weekly/facts.py` still counts the configured SENDER-* sender
+  (moving it to the store is Build 2).

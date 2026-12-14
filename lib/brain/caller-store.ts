@@ -10,11 +10,13 @@ import {
   type CallerInput,
   type CallerView,
 } from "./caller";
+import { withCallSecrets, writeCallSecrets } from "./credentials-store";
 
 // The app's side of a customer's calling account and caller line (revenueos_brain_accounts).
 // Service-role client, and only after the caller has checked that the signed-in user owns the
-// project (requireProject). The Vobiz auth token and an existing account's password are written
-// here and read by the Brain; they are never returned to the browser.
+// project (requireProject). The Vobiz auth token and an existing account's password are stored encrypted
+// (credentials-store; the plain columns only when credentials are not configured) and read by the Brain; they are
+// never returned to the browser.
 
 const TABLE = "revenueos_brain_accounts";
 const LINE_COLUMNS = Object.keys(CALLER_LINE_SETTINGS);
@@ -56,7 +58,11 @@ export const loadCaller = cache(async (projectId: string, ownerId: string): Prom
     const own = (projects ?? []).find((project) => project.id === projectId);
     return {
       available: true,
-      view: buildCallerView(row as Record<string, string | null> | null, !!own?.customer_email?.trim(), options),
+      view: buildCallerView(
+        await withCallSecrets(projectId, row as Record<string, string | null> | null),
+        !!own?.customer_email?.trim(),
+        options
+      ),
     };
   } catch {
     return empty;
@@ -87,12 +93,11 @@ export async function saveCaller(
       .eq("project_id", source.id)
       .maybeSingle<Record<string, string | null>>();
     if (!account?.calls_client_reference?.trim()) return { ok: false, error: "That project has no calling account to use." };
+    const sourceAccount = await withCallSecrets(source.id, account);
 
-    const copied = Object.fromEntries(CALLS_ACCOUNT_COLUMNS.map((column) => [column, account[column] ?? null]));
+    const copied = Object.fromEntries(CALLS_ACCOUNT_COLUMNS.map((column) => [column, sourceAccount[column] ?? null]));
     const cleared = Object.fromEntries(LINE_COLUMNS.map((column) => [column, null]));
-    const { error } = await admin
-      .from(TABLE)
-      .upsert({ project_id: projectId, updated_by: ownerId, ...copied, ...cleared }, { onConflict: "project_id" });
+    const { error } = await writeRow(projectId, ownerId, { ...copied, ...cleared });
     if (error) return failed;
     return { ok: true, message: `Calls will go out from ${source.customer_name}'s calling account.` };
   }
@@ -104,9 +109,24 @@ export async function saveCaller(
     calls_did: normaliseDid(input.did),
   };
   if (input.authToken) line.calls_vobiz_auth_token = input.authToken; // empty keeps the saved one
-  const { error } = await admin
-    .from(TABLE)
-    .upsert({ project_id: projectId, updated_by: ownerId, ...cleared, ...line }, { onConflict: "project_id" });
+  const { error } = await writeRow(projectId, ownerId, { ...cleared, ...line });
   if (error) return failed;
   return { ok: true, message: "Caller line saved. It is connected with this customer's next call campaign." };
+}
+
+/** Upsert the project's row; its two secrets go through the encrypted store (null = cleared there and here). */
+async function writeRow(projectId: string, ownerId: string, values: Record<string, string | null>): Promise<{ error: unknown }> {
+  const { calls_user_password, calls_vobiz_auth_token, ...plain } = values;
+  const secrets = await writeCallSecrets(
+    projectId,
+    ownerId,
+    Object.fromEntries(
+      Object.entries({ calls_user_password, calls_vobiz_auth_token }).filter(([, value]) => value !== undefined)
+    )
+  );
+  if (!secrets.ok) return { error: "secrets" };
+  const { error } = await createAdminClient()
+    .from(TABLE)
+    .upsert({ project_id: projectId, updated_by: ownerId, ...plain, ...secrets.columns }, { onConflict: "project_id" });
+  return { error };
 }

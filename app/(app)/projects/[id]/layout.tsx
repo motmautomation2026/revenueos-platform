@@ -157,6 +157,7 @@ export default async function ProjectLayout({
             planReady={planReady}
             badges={badges}
             initiallyCollapsed={sidebarCollapsed}
+            isOwner={isOwner}
           />
         </Suspense>
         <div className="min-w-0 rounded-xl border bg-background p-4 sm:p-6 xl:p-8 print:border-0 print:p-0">

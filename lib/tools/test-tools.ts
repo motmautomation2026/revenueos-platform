@@ -3,6 +3,7 @@ import nodemailer from "nodemailer";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { TABLES } from "@/lib/supabase/tables";
 import { loadSenderSmtp } from "@/lib/brain/sender-store";
+import { withCallSecrets } from "@/lib/brain/credentials-store";
 import { brainCustomerFor } from "@/lib/brain/read";
 import { callScriptOf, type CallScript } from "@/lib/brain/tools";
 
@@ -83,7 +84,7 @@ async function loadAccount(projectId: string): Promise<AccountRow | null> {
     )
     .eq("project_id", projectId)
     .maybeSingle<AccountRow>();
-  return data ?? null;
+  return withCallSecrets(projectId, data ?? null);
 }
 
 type ProjectRow = { brain_customer_key: string | null; customer_name: string | null; customer_email: string | null };

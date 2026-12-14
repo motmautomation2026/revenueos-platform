@@ -1,0 +1,382 @@
+import "server-only";
+import { cache } from "react";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { TABLES } from "@/lib/supabase/tables";
+import { SENDER_SECURITY } from "@/lib/checklist-sender";
+import { credentialsKey, decryptSecret, encryptSecret } from "@/lib/credentials-crypto";
+import {
+  CALL_ADDRESS,
+  CALL_SECRET_COLUMNS,
+  mergeCallSecrets,
+  smtpBlock,
+  withStoredSecrets,
+  type CallSecrets,
+  type CredentialStatus,
+  type EmailStyle,
+  type MailboxInput,
+  type MailboxPublic,
+  type MailboxView,
+} from "@/lib/credentials";
+
+// The project's sending credentials (revenueos_project_credentials, 0023). Service-role client, and only after the
+// caller has checked that the signed-in user OWNS the project. Secrets are encrypted with CREDENTIALS_KEY before they
+// are written and decrypted only to hand them to the email tool; they are never returned to the browser.
+// Missing key or table = "not configured": every reader falls back to the old fields, nothing crashes.
+
+const TABLE = "revenueos_project_credentials";
+
+type Row = {
+  id: string;
+  channel: "email" | "call";
+  address: string;
+  public: Partial<MailboxPublic>;
+  secret: string;
+  status: CredentialStatus;
+  last_error: string | null;
+  tested_at: string | null;
+  removed_at: string | null;
+  created_at: string;
+};
+
+type Result = { ok: true; message: string } | { ok: false; error: string };
+
+const NOT_CONFIGURED = "Credentials are not configured on this server (CREDENTIALS_KEY). Ask the administrator.";
+
+/** The rows of one project and channel, oldest first; null when the table is not there yet (0023 not applied). */
+async function rows(projectId: string, channel: "email" | "call"): Promise<Row[] | null> {
+  const { data, error } = await createAdminClient()
+    .from(TABLE)
+    .select("id, channel, address, public, secret, status, last_error, tested_at, removed_at, created_at")
+    .eq("project_id", projectId)
+    .eq("channel", channel)
+    .order("created_at")
+    .returns<Row[]>();
+  return error ? null : (data ?? []);
+}
+
+function openSecret<T>(row: Row, key: Buffer): T | null {
+  try {
+    return JSON.parse(decryptSecret(row.secret, key)) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** The email tool's base URL and key (the Brain's EMAIL_TOOL_URL / EMAIL_TOOL_KEY), or null when not set here. */
+function emailTool(): { base: string; key: string } | null {
+  const url = process.env.EMAIL_TOOL_URL?.trim();
+  const key = process.env.EMAIL_TOOL_KEY?.trim();
+  return url && key ? { base: url.split("/api/")[0].replace(/\/+$/, ""), key } : null;
+}
+
+async function callEmailTool(method: "POST" | "DELETE", path: string, body?: unknown) {
+  const tool = emailTool();
+  if (!tool) return { status: 0, reply: { error: { message: "The email tool is not configured on this server." } } };
+  try {
+    const response = await fetch(`${tool.base}/api/v1${path}`, {
+      method,
+      headers: { "X-RevenueOS-Key": tool.key, "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(90_000),
+      cache: "no-store",
+    });
+    const reply = await response.json().catch(() => ({}));
+    return { status: response.status, reply: reply as Record<string, unknown> };
+  } catch {
+    return { status: 0, reply: { error: { message: "The email tool did not answer. Try again." } } };
+  }
+}
+
+const toolError = (reply: Record<string, unknown>) =>
+  ((reply.error as { message?: string } | undefined)?.message ?? "The email tool refused it.").slice(0, 300);
+
+export type CredentialsState = {
+  /** CREDENTIALS_KEY is set (else the tab says "Credentials not configured"). */
+  configured: boolean;
+  /** 0023 is applied. */
+  available: boolean;
+  /** EMAIL_TOOL_URL / EMAIL_TOOL_KEY are set on the platform, so "Test & connect" can reach the email tool. */
+  emailTool: boolean;
+  mailboxes: MailboxView[];
+  emailStyle: EmailStyle | null;
+  /** The account's login: the project's customer email (set on the Edit page). */
+  login: string;
+  /** Set when this project reuses another project's email account: mailboxes are added there. */
+  reusedReference: string | null;
+  /** The old checklist sender (SENDER-EMAIL) while no mailbox is in this store yet: shown, used by the Brain. */
+  legacySender: string | null;
+  calls: { passwordSaved: boolean; tokenSaved: boolean };
+};
+
+/** Everything the Credentials tab shows. Never a secret. */
+export const loadCredentials = cache(async (projectId: string): Promise<CredentialsState> => {
+  const admin = createAdminClient();
+  const [emailRows, callRows, project, account] = await Promise.all([
+    rows(projectId, "email"),
+    rows(projectId, "call"),
+    admin.from(TABLES.projects).select("customer_email, brain_customer_key, email_style").eq("id", projectId).maybeSingle(),
+    admin.from("revenueos_brain_accounts").select("email_client_reference").eq("project_id", projectId).maybeSingle(),
+  ]);
+  // email_style comes with 0023; before it the select fails, so read the rest again without it.
+  const projectRow = (project.error
+    ? (await admin.from(TABLES.projects).select("customer_email, brain_customer_key").eq("id", projectId).maybeSingle()).data
+    : project.data) as { customer_email?: string | null; brain_customer_key?: string | null; email_style?: EmailStyle | null } | null;
+  const reference = ((account.data as { email_client_reference?: string | null } | null)?.email_client_reference ?? "").trim();
+  const key = credentialsKey();
+  const callSecrets = key && callRows?.[0] ? openSecret<CallSecrets>(callRows[0], key) : null;
+
+  let legacySender: string | null = null;
+  if (!emailRows?.length) {
+    const { data: checklist } = await admin.from(TABLES.checklists).select("id").eq("project_id", projectId).eq("is_active", true).maybeSingle<{ id: string }>();
+    if (checklist) {
+      const { data: item } = await admin
+        .from(TABLES.checklistItems)
+        .select("answer")
+        .eq("checklist_id", checklist.id)
+        .eq("code", "SENDER-EMAIL")
+        .maybeSingle<{ answer: string | null }>();
+      legacySender = item?.answer?.trim() || null;
+    }
+  }
+
+  const mailboxes = (emailRows ?? []).filter((row) => !row.removed_at);
+  const live = await mailboxStates(mailboxes.map((row) => row.public.mailboxId).filter((id): id is string => !!id));
+
+  return {
+    configured: !!key,
+    available: emailRows !== null,
+    emailTool: !!emailTool(),
+    mailboxes: mailboxes.map((row) => ({
+        id: row.id,
+        name: row.public.name ?? "",
+        email: row.public.email ?? row.address,
+        host: row.public.host ?? "",
+        security: row.public.security ?? "",
+        imapHost: row.public.imapHost ?? "",
+        workspaceId: row.public.workspaceId,
+        mailboxId: row.public.mailboxId,
+        status: row.status,
+        lastError: row.last_error,
+        testedAt: row.tested_at,
+        toolState: (row.public.mailboxId && live.get(row.public.mailboxId)) || null,
+      })),
+    emailStyle: projectRow?.email_style ?? null,
+    login: (projectRow?.customer_email ?? "").trim(),
+    reusedReference: reference && reference !== (projectRow?.brain_customer_key ?? "").trim() ? reference : null,
+    legacySender,
+    calls: { passwordSaved: !!callSecrets?.calls_user_password, tokenSaved: !!callSecrets?.calls_vobiz_auth_token },
+  };
+});
+
+/**
+ * What the email tool says of each mailbox now (CRM 028 view brain_email_mailboxes, service role): "Safety hold",
+ * "Not connected (…)", "Warming up (day N)" for its first 21 days (the Brain's warm-up ramp), else nothing. Unreadable
+ * = nothing (the row's own status still shows).
+ */
+async function mailboxStates(ids: string[]): Promise<Map<string, string>> {
+  const states = new Map<string, string>();
+  if (!ids.length) return states;
+  const { data } = await createAdminClient()
+    .from("brain_email_mailboxes")
+    .select("mailbox_id, connection_state, created_at, safety_hold")
+    .in("mailbox_id", ids)
+    .returns<{ mailbox_id: string; connection_state: string | null; created_at: string | null; safety_hold: boolean | null }[]>();
+  for (const m of data ?? []) {
+    const day = m.created_at ? Math.floor((Date.now() - Date.parse(m.created_at)) / 86_400_000) + 1 : null;
+    states.set(
+      m.mailbox_id,
+      m.safety_hold
+        ? "Safety hold"
+        : m.connection_state && m.connection_state !== "CONNECTED"
+          ? `Not connected (${m.connection_state.toLowerCase()})`
+          : day !== null && day <= 21
+            ? `Warming up (day ${day})`
+            : ""
+    );
+  }
+  return states;
+}
+
+/**
+ * "Test & connect": hand the mailbox to the email tool's provisioning (POST /integrations/revenueos/users with an
+ * `smtp` block). A project with no email-tool account yet gets it created first, in the same call, under exactly
+ * the identity the Brain uses for a new account (run_for.environment_for: reference = the brain key, user = the
+ * customer email, workspace = the customer name, first password = workspace_password), so the Brain's later launch
+ * finds the same account. Saved only when the tool says connected / updated.
+ */
+export async function testAndConnectMailbox(projectId: string, userId: string, input: MailboxInput, id?: string): Promise<Result> {
+  const key = credentialsKey();
+  if (!key) return { ok: false, error: NOT_CONFIGURED };
+  const existing = id ? (await rows(projectId, "email"))?.find((row) => row.id === id && !row.removed_at) : undefined;
+  if (id && !existing) return { ok: false, error: "That mailbox is not there any more. Reload the page." };
+  const address = input.email.trim().toLowerCase();
+  if (existing && existing.address !== address) {
+    return { ok: false, error: "The address of a mailbox cannot change: add a new mailbox and remove this one." };
+  }
+  const password = input.password || (existing ? openSecret<{ password?: string }>(existing, key)?.password : "") || "";
+  if (!password) return { ok: false, error: "Enter the SMTP password." };
+
+  const admin = createAdminClient();
+  const [{ data: project }, { data: account }] = await Promise.all([
+    admin.from(TABLES.projects).select("customer_name, customer_email, brain_customer_key").eq("id", projectId).maybeSingle<{
+      customer_name: string;
+      customer_email: string | null;
+      brain_customer_key: string | null;
+    }>(),
+    admin.from("revenueos_brain_accounts").select("email_client_reference, workspace_password").eq("project_id", projectId).maybeSingle<{
+      email_client_reference: string | null;
+      workspace_password: string | null;
+    }>(),
+  ]);
+  const reference = (project?.brain_customer_key ?? "").trim();
+  const login = (project?.customer_email ?? "").trim().toLowerCase();
+  const reused = (account?.email_client_reference ?? "").trim();
+  if (reused && reused !== reference) {
+    return { ok: false, error: `This project uses an existing email account (${reused}). Add mailboxes on the project that owns it.` };
+  }
+  if (!reference) return { ok: false, error: "This project has no Brain key yet. Ask the administrator." };
+  if (!login) return { ok: false, error: "Add the client's email on the project's Edit page first: it is the email account's login." };
+
+  const pub: MailboxPublic = { name: input.name.trim(), email: address, host: input.host.trim(), security: input.security, imapHost: input.imapHost.trim() };
+  const workspacePassword = (account?.workspace_password ?? "").trim();
+  const { status, reply } = await callEmailTool("POST", "/integrations/revenueos/users", {
+    reference,
+    email: login,
+    workspace_name: project!.customer_name,
+    role: "ADMIN",
+    ...(workspacePassword ? { password: workspacePassword } : {}),
+    smtp: smtpBlock(pub, password),
+  });
+  if (status < 200 || status >= 300) return { ok: false, error: toolError(reply) };
+  const mailboxStatus = reply.mailbox_status as string | undefined;
+  if (mailboxStatus !== "connected" && mailboxStatus !== "updated") {
+    // A refused update leaves the tool's mailbox on its old, working details: nothing here changes either.
+    return { ok: false, error: `The mailbox did not connect: ${String(reply.mailbox_error ?? "no reason given")}`.slice(0, 300) };
+  }
+
+  const { error } = await admin.from(TABLE).upsert(
+    {
+      project_id: projectId,
+      channel: "email",
+      address,
+      public: { ...pub, workspaceId: String(reply.workspace_id ?? ""), mailboxId: String(reply.mailbox_id ?? "") },
+      secret: encryptSecret(JSON.stringify({ password }), key),
+      status: "connected",
+      last_error: null,
+      tested_at: new Date().toISOString(),
+      removed_at: null,
+      updated_by: userId,
+      ...(existing ? {} : { created_by: userId }),
+    },
+    { onConflict: "project_id,channel,address" }
+  );
+  if (error) return { ok: false, error: "The mailbox connected, but it could not be saved here. Try again." };
+  return { ok: true, message: `${address} is connected.` };
+}
+
+/**
+ * Remove a mailbox: disconnect it in the email tool, then mark it removed here (the secret is emptied). The row stays
+ * so the Brain keeps reading this store, not the old checklist answers.
+ */
+export async function removeMailbox(projectId: string, userId: string, id: string): Promise<Result> {
+  const key = credentialsKey();
+  if (!key) return { ok: false, error: NOT_CONFIGURED };
+  const row = (await rows(projectId, "email"))?.find((r) => r.id === id && !r.removed_at);
+  if (!row) return { ok: true, message: "Removed." };
+  let note = "";
+  if (row.public.mailboxId && row.public.workspaceId) {
+    const { status, reply } = await callEmailTool(
+      "DELETE",
+      `/workspaces/${encodeURIComponent(row.public.workspaceId)}/integrations/revenueos/mailboxes/${encodeURIComponent(row.public.mailboxId)}`
+    );
+    // 404: the tool has no such mailbox (any more): nothing left to disconnect.
+    if (status !== 404 && (status < 200 || status >= 300)) return { ok: false, error: `Not removed: ${toolError(reply)}` };
+  } else {
+    note = " It was never connected from this page: if the email tool has it, disconnect it there too.";
+  }
+  const { error } = await createAdminClient()
+    .from(TABLE)
+    .update({ removed_at: new Date().toISOString(), secret: encryptSecret("{}", key), status: "saved", updated_by: userId })
+    .eq("id", row.id)
+    .eq("project_id", projectId);
+  if (error) return { ok: false, error: "It could not be removed here. Try again." };
+  return { ok: true, message: `${row.address} removed.${note}` };
+}
+
+export async function saveEmailStyle(projectId: string, style: EmailStyle): Promise<Result> {
+  const { error } = await createAdminClient().from(TABLES.projects).update({ email_style: style }).eq("id", projectId);
+  if (error) return { ok: false, error: "The email style could not be saved. Is 0023_project_credentials.sql applied?" };
+  return { ok: true, message: "Email style saved." };
+}
+
+/** True when the project has a mailbox in this store the Brain can use (not removed). */
+export async function hasStoredMailbox(projectId: string): Promise<boolean> {
+  return !!(await rows(projectId, "email"))?.some((row) => !row.removed_at && row.status !== "failed");
+}
+
+/**
+ * The first usable mailbox of this store (oldest; connected before saved) as direct SMTP settings for the sender test,
+ * or null. The same mailbox the Brain hands the email tool (run_for.read_sender).
+ */
+export async function storedMailboxSmtp(
+  projectId: string
+): Promise<{ name: string; email: string; host: string; port: number; secure: boolean; password: string } | null> {
+  const key = credentialsKey();
+  const usable = key ? ((await rows(projectId, "email")) ?? []).filter((row) => !row.removed_at && row.status !== "failed") : [];
+  const row = usable.find((r) => r.status === "connected") ?? usable[0];
+  const password = row && key ? openSecret<{ password?: string }>(row, key)?.password : undefined;
+  if (!row || !password || !((row.public.security ?? "") in SENDER_SECURITY)) return null;
+  const smtp = smtpBlock({ name: "", email: row.address, host: "", imapHost: "", ...row.public } as MailboxPublic, password);
+  return { name: row.public.name || "RevenueOS", email: smtp.email_address, host: smtp.host, port: smtp.port, secure: smtp.security_mode === "IMPLICIT_TLS", password };
+}
+
+/** When a stored mailbox with an IMAP host was first saved (null: none). Replies are read only from then on. */
+export async function storedImapAddedAt(projectId: string): Promise<string | null> {
+  const usable = ((await rows(projectId, "email")) ?? []).filter((row) => !row.removed_at && row.public.imapHost);
+  return usable[0]?.created_at ?? null;
+}
+
+/** This project's stored call secrets, or null (no key, no table, no row). */
+export async function readCallSecrets(projectId: string): Promise<CallSecrets | null> {
+  const key = credentialsKey();
+  const row = key ? (await rows(projectId, "call"))?.[0] : undefined;
+  return key && row ? openSecret<CallSecrets>(row, key) : null;
+}
+
+/** An old revenueos_brain_accounts row with the stored call secrets over its plain-text columns (store first). */
+export async function withCallSecrets<T extends Record<string, unknown> | null>(projectId: string, row: T): Promise<T> {
+  return withStoredSecrets(row, await readCallSecrets(projectId));
+}
+
+/**
+ * Save call secrets encrypted: a string sets, null clears, a missing key keeps. Returns the columns the caller must
+ * still write in revenueos_brain_accounts: none of the secrets when they were stored here; all of them (the old way)
+ * when credentials are not configured. A clear (null) is always written to the old column too, so the old field can
+ * never bring a cleared secret back as the fallback.
+ */
+export async function writeCallSecrets(
+  projectId: string,
+  userId: string,
+  update: Partial<Record<(typeof CALL_SECRET_COLUMNS)[number], string | null>>
+): Promise<{ ok: true; columns: Record<string, string | null> } | { ok: false }> {
+  const key = credentialsKey();
+  const existing = key ? await rows(projectId, "call") : null;
+  if (!key || existing === null) return { ok: true, columns: Object.fromEntries(Object.entries(update)) };
+  const saved = existing[0] ? (openSecret<CallSecrets>(existing[0], key) ?? {}) : {};
+  const next = mergeCallSecrets(saved, update);
+  const { error } = await createAdminClient()
+    .from(TABLE)
+    .upsert(
+      {
+        project_id: projectId,
+        channel: "call",
+        address: CALL_ADDRESS,
+        secret: encryptSecret(JSON.stringify(next), key),
+        updated_by: userId,
+        ...(existing[0] ? {} : { created_by: userId }),
+      },
+      { onConflict: "project_id,channel,address" }
+    );
+  if (error) return { ok: false };
+  return { ok: true, columns: Object.fromEntries(Object.entries(update).filter(([, value]) => value === null)) };
+}

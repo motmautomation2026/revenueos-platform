@@ -3,6 +3,7 @@ import { loadAccounts } from "./account-store";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { loadSender } from "./sender-store";
 import { loadChannels } from "./channels-store";
+import { hasStoredMailbox, withCallSecrets } from "./credentials-store";
 
 /**
  * What a customer still needs before the Brain can run it. The Brain's own setup check demands
@@ -23,7 +24,9 @@ export async function loadSetupGaps(projectId: string): Promise<{ email: boolean
   ]);
   if (!accounts.available) return { email: false, calls: false, known: false };
   const existingEmailAccount = !accounts.view.missing.some((label) => label.startsWith("Email:"));
-  const senderReady = sender.available && sender.view.missing.length === 0;
+  // A mailbox on the Credentials tab, or the old checklist sender details (fallback), with the customer email.
+  const senderReady =
+    sender.available && (sender.view.missing.length === 0 || (!!sender.view.loginEmail && (await hasStoredMailbox(projectId))));
   return {
     email: channels.includes("Email") && !(existingEmailAccount || senderReady),
     calls:
@@ -36,11 +39,12 @@ export async function loadSetupGaps(projectId: string): Promise<{ email: boolean
 
 /** True when the project's own caller line is complete. Also true before 0009_caller_line.sql is applied, so nothing is blocked by it. */
 async function hasCallerLine(projectId: string): Promise<boolean> {
-  const { data, error } = await createAdminClient()
+  const { data: row, error } = await createAdminClient()
     .from("revenueos_brain_accounts")
     .select("calls_vobiz_auth_id, calls_vobiz_auth_token, calls_did")
     .eq("project_id", projectId)
     .maybeSingle<Record<string, string | null>>();
   if (error) return true;
+  const data = await withCallSecrets(projectId, row);
   return !!(data?.calls_vobiz_auth_id?.trim() && data.calls_vobiz_auth_token?.trim() && data.calls_did?.trim());
 }

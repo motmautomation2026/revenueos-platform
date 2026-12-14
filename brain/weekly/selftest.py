@@ -101,6 +101,30 @@ def selftest() -> bool:
                {"age_days": 0, "hold": False, "why": None, "new": True}]
            and facts.configured_mailboxes(["SENDER-EMAIL"], []) == []
            and facts.configured_mailboxes(["SENDER-EMAIL", "SENDER-SMTP-PASSWORD"], got) == [])
+    class Store:
+        def __init__(self, rows):
+            self.rows, self.read = rows, []
+
+        def table(self, name):
+            if name == "revenueos_checklists":
+                raise OSError("no checklist in this fake")
+            data = {"revenueos_projects": [{"id": "p1"}], "revenueos_project_credentials": self.rows}[name]
+            reply = type("Q", (), {})()
+            reply.select = lambda columns: (self.read.append(columns), reply)[1]
+            reply.eq = lambda *_: reply
+            reply.execute = lambda: type("R", (), {"data": data})()
+            return reply
+    class NoTable:
+        def table(self, name):
+            raise OSError("relation does not exist")
+    tab = Store([{"status": "connected", "removed_at": None}])
+    expect("a mailbox on the Credentials tab counts as the configured sender; removed / failed ones do not; "
+           "the secret column is never selected",
+           facts.sender_codes(tab, "acme") == list(facts.SENDER_NEEDED)
+           and not any("secret" in columns for columns in tab.read)
+           and facts.stored_mailbox(Store([{"status": "saved", "removed_at": "2026-12-01"},
+                                           {"status": "failed", "removed_at": None}]), "acme") is False
+           and facts.stored_mailbox(NoTable(), "x") is False)
     saved = facts.calls_account([{"calls_account_status": None, "configured": True}])
     expect("calling account: credentials saved, no status yet = configured (counted); an error stays off",
            "call" not in facts.off_channels({"channels": None, "calls_account": saved})

@@ -24,8 +24,7 @@ repo, no patch sync): edit it directly.
   channel or misses a ticked one (`planMismatch`; only once a channel is really ticked), the Channels card and the
   plan page say "Plan doesn't match your channels — regenerate?"; the button uses the plan page's existing re-run.
 - **Unticked = no setup needed**: `loadSetupGaps` skips the sender check when Email is unticked and the
-  calling-account check when AI calls is unticked; the checklist hides the SENDER-* questions while Email is unticked
-  (answers kept).
+  calling-account check when AI calls is unticked. (SENDER-* questions are never shown since the Credentials tab.)
 - The plan agents get a code-pinned first line in the filled checklist: `SELECTED OUTREACH CHANNELS: Email.` — ONLY the
   ticked channels, never a list of unticked ones (the model read that list as channels to use; QuickICP, 2026-12-11).
   The CHANNELS item's own line (its question names every tool) and all SENDER-* items are left out of agent inputs
@@ -58,6 +57,37 @@ repo, no patch sync): edit it directly.
   change rule), the realism verdict + options, and the human steps. The plan still carries the code-built `tasks`, so
   `compulsoryProblems` works unchanged. The target field is labelled with the plan's goal unit (sign-ups for an own
   product); the lead budget = the campaigns' people.
+
+## Credentials tab (Build 1 = R1 + R4 rounds A-C, 2026-12-14)
+
+- **Project sidebar "Credentials"** (`app/(app)/projects/[id]/credentials`), **owner only** (no admin role). One card per
+  TICKED channel: Email (mailboxes + email style), WhatsApp (the existing QR `WhatsAppLinkCard`), AI calls (the existing
+  `CallerCard` + status + test call). The Email page's Sender card becomes a link to it (the old card, and its
+  reuse-another-account chooser, only while credentials are not configured).
+- **Store**: `revenueos_project_credentials` (migration `0023_project_credentials.sql`, run by hand; also
+  `revenueos_projects.email_style`). One row per mailbox (address lower case), one `call` row per project. Secrets
+  AES-256-GCM `v1.<iv>.<tag>.<ct>` (`lib/credentials-crypto.ts` = `brain/credentials_crypto.py`, shared test vector),
+  key `CREDENTIALS_KEY` in the app AND worker (Compose passes the root `.env` value to both). Service role only (RLS,
+  no policies, no grants); a secret never goes to the browser or any AI input. Removed = `removed_at` + secret emptied
+  (the row stays so the old checklist answers never come back).
+- **Test & connect** (`credentials-store.testAndConnectMailbox`): the email tool's `POST /integrations/revenueos/users`
+  with an `smtp` block, under the Brain's NEW-account identity (reference = brain key, user = customer email,
+  workspace = customer name, first password = workspace_password), so a project with no account gets it created first.
+  Saved only on `connected` / `updated`. Not offered when the project reuses another project's account. Remove =
+  `DELETE /workspaces/{ws}/integrations/revenueos/mailboxes/{id}` (email tool, branch credentials-1), then `removed_at`.
+  The platform needs `EMAIL_TOOL_URL` / `EMAIL_TOOL_KEY` for it.
+- **Store first, old fields as fallback (one release)**: run_for (`read_credentials` -> sender, calls password, caller
+  token), `setup.ts` gaps, the sender test, the Calls / Tool accounts editors (`writeCallSecrets`: secrets go to the
+  store; the plain columns only when not configured; a clear is written to both). No key / no table / a different
+  key = the old fields, never a crash. `workspace_password` is NOT moved (every tool reads it).
+- **Moving old secrets**: `npx tsx scripts/migrate-credentials.mts --dry-run`, then without the flag (SENDER-* answers
+  -> a `saved` mailbox, calls password + Vobiz token -> the `call` row, SENDER-STYLE -> email_style; read-back check).
+  Overwriting the old plain text is a separate, later step (go-ahead needed).
+- **Checklist**: no SENDER-* items for new checklists; the prompt forbids credential / sender / SMTP / IMAP / password /
+  personalisation questions and `withFixedQuestions` drops any the AI still writes (`isCredentialQuestion`); the form
+  never shows SENDER-* or such items of older checklists (answers kept as the fallback).
+- Still one mailbox per campaign (`caps.one_mailbox`, `run_for.stored_sender` picks the oldest connected): multi-mailbox
+  sending, `derive_needs` and never-block approval are Build 2.
 
 ## Checklist secrets
 

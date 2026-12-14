@@ -261,12 +261,92 @@ def sender_of(customer_email: str | None, items: list[dict]) -> dict | None:
             "campaign_type": SENDER_STYLE.get(found.get("style") or "", "HYPER_PERSONALIZED")}
 
 
-def read_sender(client, project_id: str) -> dict | None:
+# The platform's Credentials tab (revenueos_project_credentials, supabase/migrations/0023_project_credentials.sql):
+# secrets encrypted with CREDENTIALS_KEY (credentials_crypto.py). Read FIRST; the old fields (checklist SENDER-*
+# answers, revenueos_brain_accounts' plain secret columns) are the fallback for one release.
+CREDENTIALS = "revenueos_project_credentials"
+CALL_SECRET_COLUMNS = ("calls_user_password", "calls_vobiz_auth_token")
+
+
+def read_credentials(client, project_id: str) -> dict | None:
     """
-    This project's sender details from its active checklist plus its customer email, or None when
-    they are not complete (or the database has no customer email yet:
-    supabase/migrations/0005_project_customer_email.sql). Select only; never printed or saved.
+    {"email": [mailbox rows, oldest first, removed ones too], "call": {secret columns}} with the secrets decrypted, or
+    None when there is no CREDENTIALS_KEY or no table yet (then only the old fields are used). Select only; the
+    secrets are only ever handed to the step's process, never printed or saved. A row that cannot be decrypted
+    (a different key) makes the whole store unread, as with no key.
     """
+    from credentials_crypto import credentials_key, decrypt_secret
+    key = credentials_key()
+    if key is None:
+        return None
+    try:
+        rows = (client.table(CREDENTIALS).select("channel, address, public, secret, status, removed_at, created_at")
+                .eq("project_id", project_id).execute().data) or []
+    except Exception:
+        return None
+
+    def opened(row: dict) -> dict | None:
+        try:
+            return json.loads(decrypt_secret(row.get("secret") or "", key))
+        except ValueError:
+            return None
+
+    rows = [{**row, "secret": opened(row)} for row in sorted(rows, key=lambda row: row.get("created_at") or "")]
+    if any(row["secret"] is None for row in rows):
+        return None                       # a different key than the one that wrote them: treated as no key at all
+    call = next((row["secret"] for row in rows if row.get("channel") == "call"), {})
+    return {"email": [row for row in rows if row.get("channel") == "email"],
+            "call": {column: call[column] for column in CALL_SECRET_COLUMNS if (call.get(column) or "").strip()}}
+
+
+def stored_sender(customer_email: str | None, mailboxes: list[dict], style: str | None) -> dict | None:
+    """
+    The sending mailbox from the Credentials tab, in sender_of's shape, or None when none is usable. The oldest
+    connected one first, else the oldest saved one (moved, not tested yet); removed and failed ones never.
+    shortcut: one mailbox, as the email tool sends a campaign from one (caps.one_mailbox); Build 2 hands it all.
+    """
+    login = (customer_email or "").strip().lower()
+    usable = [m for m in mailboxes if not m.get("removed_at") and m.get("status") != "failed"
+              and (m.get("secret") or {}).get("password")]
+    usable.sort(key=lambda m: m.get("status") != "connected")              # stable: oldest first within each
+    for mailbox in usable:
+        public = mailbox.get("public") or {}
+        security = SENDER_SECURITY.get(public.get("security") or "")
+        if login and security and public.get("name") and public.get("host"):
+            return {"login_email": login, "name": public["name"], "email": mailbox["address"], "host": public["host"],
+                    "password": mailbox["secret"]["password"], "mode": security[0], "port": security[1],
+                    "imap_host": public.get("imapHost") or "",
+                    "campaign_type": style if style in SENDER_STYLE.values() else "HYPER_PERSONALIZED"}
+    return None
+
+
+def read_email_style(client, project_id: str) -> str | None:
+    """The project's email style from the Credentials tab (0023), or None (not chosen, or no column yet)."""
+    try:
+        rows = client.table(PROJECTS).select("email_style").eq("id", project_id).execute().data or []
+    except Exception:
+        return None
+    return (rows[0].get("email_style") if rows else None) or None
+
+
+def read_sender(client, project_id: str, stored: dict | None = None) -> dict | None:
+    """
+    This project's sender: from the Credentials tab when it has ANY mailbox row there (a removed one too: the store
+    is then the truth, so a removed mailbox never comes back from the checklist), else from its active checklist
+    (fallback, one release), plus its customer email; None when not complete (or the database has no customer email
+    yet: supabase/migrations/0005_project_customer_email.sql). Select only; never printed or saved.
+    """
+    if stored and stored.get("email"):
+        style = read_email_style(client, project_id)
+        if style is None:
+            old = read_checklist_sender(client, project_id)
+            style = old["campaign_type"] if old else None
+        return stored_sender(read_customer_email(client, project_id), stored["email"], style)
+    return read_checklist_sender(client, project_id)
+
+
+def read_checklist_sender(client, project_id: str) -> dict | None:
+    """The old sender details from the active checklist's SENDER-* answers (see read_sender)."""
     try:
         project = client.table(PROJECTS).select("customer_email").eq("id", project_id).execute().data or []
         checklist = (client.table("revenueos_checklists").select("id")
@@ -301,7 +381,7 @@ CALLER_LINE_SETTINGS = {
 }
 
 
-def read_caller_line(client, project_id: str) -> dict | None:
+def read_caller_line(client, project_id: str, stored: dict | None = None) -> dict | None:
     """
     The project's own caller line from the platform (Tools > Calls), or None when it has none or the
     database has no such columns yet (supabase/migrations/0009_caller_line.sql). Select only; the
@@ -312,7 +392,8 @@ def read_caller_line(client, project_id: str) -> dict | None:
                 .eq("project_id", project_id).execute().data) or []
     except Exception:
         return None
-    line = {column: (rows[0].get(column) or "").strip() for column in CALLER_LINE_SETTINGS} if rows else {}
+    secrets = (stored or {}).get("call") or {}                # the Credentials store first, the old column as fallback
+    line = {column: (secrets.get(column) or rows[0].get(column) or "").strip() for column in CALLER_LINE_SETTINGS} if rows else {}
     return line if line and all(line.values()) else None       # a half-filled line is never sent
 
 
@@ -350,9 +431,13 @@ def read_project_type(client, project_id: str) -> dict | None:
 
 def read_setup(client, project_id: str) -> dict:
     """Everything the tools need about ONE customer's accounts, as keyword arguments for environment_for."""
-    return {"accounts": read_accounts(client, project_id), "sender": read_sender(client, project_id),
+    stored = read_credentials(client, project_id)
+    accounts = read_accounts(client, project_id)
+    if accounts is not None and stored and stored["call"].get("calls_user_password"):
+        accounts = {**accounts, "calls_user_password": stored["call"]["calls_user_password"]}   # the store first
+    return {"accounts": accounts, "sender": read_sender(client, project_id, stored),
             "customer_email": read_customer_email(client, project_id), "staging": read_staging(client, project_id),
-            "caller_line": read_caller_line(client, project_id), "project": read_project_type(client, project_id)}
+            "caller_line": read_caller_line(client, project_id, stored), "project": read_project_type(client, project_id)}
 
 
 def read_accounts(client, project_id: str) -> dict | None:
@@ -1334,6 +1419,68 @@ def selftest() -> None:
     expect("one read gives a customer's whole setup",
            setup == {"accounts": None, "sender": sender, "customer_email": "owner@new.co", "staging": None,
                      "caller_line": None, "project": None})
+
+    # ---- the Credentials tab first (revenueos_project_credentials), the old fields as fallback ----
+    from credentials_crypto import VECTOR_KEY, encrypt_secret, credentials_key
+    saved_key = os.environ.get("CREDENTIALS_KEY")
+    os.environ["CREDENTIALS_KEY"] = VECTOR_KEY
+    try:
+        key = credentials_key()
+        box = {"project_id": new["id"], "channel": "email", "status": "connected", "removed_at": None,
+               "public": {"name": "Tab Sales", "email": "tab@new.co", "host": "smtp.tab.co",
+                          "security": "STARTTLS (port 587)", "imapHost": "imap.tab.co"}}
+        mailboxes = [
+            {**box, "address": "late@new.co", "created_at": "2026-12-14T10:00:00Z", "secret": encrypt_secret('{"password": "late"}', key)},
+            {**box, "address": "saved@new.co", "status": "saved", "created_at": "2026-12-13T09:00:00Z",
+             "secret": encrypt_secret('{"password": "moved"}', key)},
+            {**box, "address": "tab@new.co", "created_at": "2026-12-14T09:00:00Z", "secret": encrypt_secret('{"password": "tab-pw"}', key)},
+            {**box, "address": "gone@new.co", "created_at": "2026-12-01T09:00:00Z", "removed_at": "2026-12-02T00:00:00Z",
+             "secret": encrypt_secret("{}", key)},
+        ]
+        call_row = {"project_id": new["id"], "channel": "call", "address": "calls", "created_at": "2026-12-14T09:00:00Z",
+                    "secret": encrypt_secret('{"calls_user_password": "stored-pw", "calls_vobiz_auth_token": "stored-tok"}', key)}
+        tables = {**sender_client.tables, CREDENTIALS: mailboxes + [call_row],
+                  PROJECTS: [{**new, "customer_email": "owner@new.co", "email_style": "STANDARD"}],
+                  ACCOUNTS: [{"project_id": new["id"], "calls_user_password": "plain-pw", "calls_vobiz_auth_id": "MA_1",
+                             "calls_vobiz_auth_token": "plain-tok", "calls_did": "+918065382389"}]}
+        stored_client = FakeClient(tables)
+        stored = read_setup(stored_client, new["id"])
+        expect("the Credentials tab wins over the checklist: the oldest CONNECTED mailbox, with the project's email style",
+               stored["sender"] == {"login_email": "owner@new.co", "name": "Tab Sales", "email": "tab@new.co",
+                                    "host": "smtp.tab.co", "password": "tab-pw", "mode": "STARTTLS", "port": "587",
+                                    "imap_host": "imap.tab.co", "campaign_type": "STANDARD"})
+        expect("its call secrets win over the old plain-text columns, with selects only",
+               stored["accounts"]["calls_user_password"] == "stored-pw"
+               and stored["caller_line"]["calls_vobiz_auth_token"] == "stored-tok"
+               and all(call[1] == "select" for call in stored_client.calls))
+        only_removed = FakeClient({**tables, CREDENTIALS: [mailboxes[3]]})
+        expect("a mailbox removed on the tab never comes back from the old checklist answers",
+               read_sender(only_removed, new["id"], read_credentials(only_removed, new["id"])) is None)
+        opened = {m["address"]: m for m in read_credentials(stored_client, new["id"])["email"]}
+        expect("a saved (moved, not tested) mailbox is used when none is connected; a failed one never",
+               stored_sender("o@new.co", [opened["saved@new.co"], {**opened["late@new.co"], "status": "failed"}], None)["email"]
+               == "saved@new.co"
+               and stored_sender("o@new.co", [{**opened["late@new.co"], "status": "failed"}], None) is None)
+        no_style = FakeClient({**tables, PROJECTS: [{**new, "customer_email": "owner@new.co"}],
+                               "revenueos_checklist_items": [{**a, "checklist_id": "c-1"} for a in answers]
+                                                            + [{"code": "SENDER-STYLE", "answer": "Same email for everyone", "checklist_id": "c-1"}]})
+        expect("no style chosen on the tab: the old checklist style, else personalised",
+               read_setup(no_style, new["id"])["sender"]["campaign_type"] == "STANDARD"
+               and stored_sender("o@new.co", list(opened.values()), None)["campaign_type"] == "HYPER_PERSONALIZED")
+        os.environ["CREDENTIALS_KEY"] = ""
+        expect("no CREDENTIALS_KEY: the old fields, exactly as before (never a crash)",
+               read_setup(stored_client, new["id"])["sender"] == sender
+               and read_setup(stored_client, new["id"])["accounts"]["calls_user_password"] == "plain-pw")
+        os.environ["CREDENTIALS_KEY"] = "A" * 43 + "="                     # another 32-byte key (all zeros)
+        expect("a different key: treated as no key, the old fields (nothing half-read)",
+               read_setup(stored_client, new["id"])["sender"] == sender)
+        expect("no table yet (0023 not applied): the old fields",
+               read_credentials(sender_client, new["id"]) is None)
+    finally:
+        if saved_key is None:
+            os.environ.pop("CREDENTIALS_KEY", None)
+        else:
+            os.environ["CREDENTIALS_KEY"] = saved_key
 
     # ---- a customer's own caller line ----
     line_row = {"project_id": new["id"], "calls_vobiz_auth_id": "MA_123", "calls_vobiz_auth_token": " tok-secret ", "calls_did": "+918065382389"}
