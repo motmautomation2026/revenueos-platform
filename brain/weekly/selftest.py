@@ -148,6 +148,7 @@ def selftest() -> bool:
 
     targets_and_planner(flat)
     channel_choice()
+    campaign_weeks()
     print(f"\nweekly SELFTEST: {'OK' if not failures else 'FAILED'} ({len(failures)} failed)")
     return not failures
 
@@ -538,3 +539,132 @@ def manager_rules(reads, w1: dict) -> None:
     reads.rate = 0.005
 
     review.selftest(expect)
+
+
+class CampaignReads(FakeReads):
+    """A campaign plan (R3): C1 (email) and C2 (email + calls, starting week 2) in December, email + calls chosen,
+    two mailboxes (a campaign counts ONE: 250 a week)."""
+
+    def __init__(self):
+        super().__init__()
+        self.channels = ["email", "call"]
+        self.run = {**self.run, "plan": {"targets": {"target_interested": 2, "lead_budget": 1000, "source": "approved"},
+                                         "week_starts": ["2026-12-07", "2026-12-14", "2026-12-21", "2026-12-28"]}}
+        msgs = lambda k: {"A": {"angle": f"{k} saves time"}, "B": {"angle": f"{k} costs less"}}
+        rows = [("C1-ACC", "QuickICP", "accounts", {}), ("C1-CON", "QuickICP", "contacts", {"weekly_contacts": [100] * 4}),
+                ("C1-EMAIL", "Email Agent", "emails", {"weekly_sends": [200] * 4}),
+                ("C2-ACC", "QuickICP", "accounts", {}),
+                ("C2-CON", "QuickICP", "contacts", {"weekly_contacts": [0, 150, 150, 150]}),
+                ("C2-EMAIL", "Email Agent", "emails", {"weekly_sends": [0, 200, 200, 200]}),
+                ("C2-CALL", "Quickhowl", "calls", {"weekly_sends": [0, 100, 100, 100]})]
+        self.task_rows = [{"id": 10 + i, "task_id": t, "agent": a, "output_type": o, "status": "pending",
+                           "depends_on": [t[:2] + ("-ACC" if o == "contacts" else "-CON")] if o != "accounts" else [],
+                           "target_number": None, "achieved_number": None,
+                           "work_order": {"task_id": t, "agent": a, "output_type": o, "target": "x",
+                                          "campaign": {"id": t[:2], "name": t[:2]}, "messages": msgs(t[:2]),
+                                          "approach": msgs(t[:2])["A"]["angle"], **extra}}
+                          for i, (t, a, o, extra) in enumerate(rows)]
+        self.step_rows, self.decision_rows = {}, []
+
+    def runs(self, customer):
+        return [self.run]
+
+
+def campaign_weeks() -> None:
+    """R3: per-campaign weekly batches, one shared pool per channel, winner + ladder per campaign and channel, the
+    review per campaign, and the old W{n}-EMAIL-A ids still read."""
+    from datetime import date
+    from weekly import manager, planner, review
+
+    count = lambda target: int(target.split()[0])
+    reads = CampaignReads()
+    w1 = planner.plan_customer("acme", reads, date(2026, 12, 14))
+    by = {wo["task_id"]: wo for wo in w1["add"]}
+    expect("campaigns: W{n}-C{k}-ACC -> CON -> EMAIL / CALL A + B per campaign (no merged batch, no WhatsApp: not chosen)",
+           list(by) == ["W1-C1-ACC", "W1-C1-CON", "W1-C1-EMAIL-A", "W1-C1-EMAIL-B", "W1-C2-ACC", "W1-C2-CON",
+                        "W1-C2-EMAIL-A", "W1-C2-EMAIL-B", "W1-C2-CALL-A", "W1-C2-CALL-B"])
+    emails = sum(count(by[t]["target"]) for t in by if "-EMAIL-" in t)
+    expect("shared caps: the week's plan wants 200 + 200 emails, ONE mailbox sends 250 -> 125 / 125 pro rata, "
+           "never over-booked", emails == 250 and w1["channels"]["C1-EMAIL"]["size"] == 125
+           and w1["channels"]["C2-EMAIL"]["size"] == 125 and by["W1-C1-EMAIL-A"]["target"] == "63 emails")
+    expect("sizes from the campaign's own weekly numbers (week 2 of the plan): C2 calls 100, C2 people 150, C1 people "
+           "= its biggest send 125",
+           by["W1-C2-CALL-A"]["target"] == "50 calls" and by["W1-C2-CON"]["target"] == "150 contacts"
+           and by["W1-C1-CON"]["target"] == "125 contacts")
+    expect("each campaign's outreach waits for its own contacts; its versions are its messages A / B",
+           by["W1-C2-CALL-B"]["depends_on"] == ["W1-C2-CON"] and by["W1-C1-CON"]["depends_on"] == ["W1-C1-ACC"]
+           and by["W1-C1-EMAIL-A"]["approach"] == "C1 saves time" and "C1 costs less" in by["W1-C1-EMAIL-B"]["challenge"]
+           and by["W1-C2-EMAIL-A"]["campaign"]["id"] == "C2")
+    expect("the plan's C{k} tasks are replaced by the weekly batches",
+           sorted(t["task_id"] for t in w1["replace"]["tasks"]) == sorted(t["task_id"] for t in reads.task_rows))
+
+    tight = CampaignReads()
+    tight.mailboxes = [{"age_days": 3}]                   # a new mailbox: 10 a day = 50 a week for every campaign
+    small = planner.plan_customer("acme", tight, date(2026, 12, 14))
+    expect("shared caps: a warming mailbox (50 a week) is shared 25 / 25 by the two campaigns",
+           [small["channels"][k]["size"] for k in ("C1-EMAIL", "C2-EMAIL")] == [25, 25])
+
+    # W2: the winner and the ladder per campaign + channel
+    for i, wo in enumerate(w1["add"]):
+        reads.task_rows.append({"id": 100 + i, "task_id": wo["task_id"], "agent": wo["agent"],
+                                "output_type": wo["output_type"], "status": "done", "depends_on": wo["depends_on"],
+                                "work_order": wo, "target_number": count(wo["target"]),
+                                "achieved_number": count(wo["target"])})
+    rows = {t["task_id"]: t for t in reads.task_rows}
+    res = lambda sent, replied: {"results": {"sent": sent, "replied": replied, "interested": 0}}
+    for t, replied in (("W1-C1-EMAIL-A", 1), ("W1-C1-EMAIL-B", 3), ("W1-C2-EMAIL-A", 5), ("W1-C2-EMAIL-B", 1)):
+        rows[t]["result"] = res(125, replied)
+        if t.startswith("W1-C1"):                        # C1 already on the timing rung with 250 sends, no signal
+            rows[t]["work_order"] = {**rows[t]["work_order"], "manager": {"state": {"step": 1, "sent": 250, "signal": 0}}}
+    reads.decision_rows.append({"id": 70, "kind": "manager_change", "status": "open", "task_row_id": None,
+                                "question": {"reason": "ladder", "channel": "email", "campaign": "C2"}})
+    w2 = planner.plan_customer("acme", reads, date(2026, 12, 21))
+    by2 = {wo["task_id"]: wo for wo in w2["add"]}
+    expect("winner per campaign: C1 email B won (W2-C1-EMAIL-A copies W1-C1-EMAIL-B), C2 email A kept",
+           by2["W2-C1-EMAIL-A"]["content_from"] == rows["W1-C1-EMAIL-B"]["id"]
+           and by2["W2-C2-EMAIL-A"]["content_from"] == rows["W1-C2-EMAIL-A"]["id"]
+           and by2["W2-C1-EMAIL-A"]["manager"]["winner"] == "B" and by2["W2-C2-EMAIL-A"]["manager"]["winner"] == "A")
+    asks = [a["question"] for a in w2["ask"] if a["question"]["reason"] == "ladder"]
+    expect("ladder per campaign: C1 email (500 sends, no signal) -> audience, asked for C1 only; C2's own state untouched",
+           by2["W2-C1-EMAIL-A"]["manager"]["state"]["step"] == 2 and len(asks) == 1 and asks[0]["campaign"] == "C1"
+           and asks[0]["task"] == "W1-C1-EMAIL" and asks[0]["text"].startswith("C1 email")
+           and by2["W2-C2-EMAIL-A"]["manager"]["state"]["step"] == -1)
+    expect("W2 keeps each campaign's order: C{k}-ACC -> C{k}-CON -> its outreach",
+           by2["W2-C1-CON"]["depends_on"] == ["W2-C1-ACC"] and by2["W2-C2-CALL-A"]["depends_on"] == ["W2-C2-CON"])
+    answered = [{"id": 71, "kind": "manager_change", "status": "answered", "answer": "audience", "reason": "CFOs",
+                 "question": {"reason": "ladder", "channel": "email", "step": "audience", "campaign": "C1"}}]
+    state = {"manager": {"state": {"step": 1, "sent": 300, "signal": 0}}}
+    last = {"A": {"id": 1, "result": res(10, 0), "work_order": state}, "B": {"id": 2, "result": res(10, 0), "work_order": state}}
+    c1 = manager.channel_week("email", last, answered, campaign="C1")
+    c2 = manager.channel_week("email", last, answered, campaign="C2")
+    expect("an answered audience change goes to that campaign's version B only",
+           "CFOs" in c1["challenge"] and "CFOs" not in c2["challenge"])
+
+    # the review per campaign; old ids (W1-EMAIL-A) still read the same
+    data = review.numbers(reads.task_rows, 1, 2, 4)
+    old = review.numbers([{"task_id": "W1-EMAIL-A", "agent": "Email Agent", "output_type": "emails",
+                           "work_order": {"week_start": "2026-12-14"}, "result": {"results": res(40, 2)["results"]}}], 1, 2, 4)
+    expect("review: per campaign, channel and version (C1 email B 3 replies; C2 email A 5); old W1-EMAIL-A ids still read",
+           data["campaigns"]["C1"]["email"]["B"]["replied"] == 3 and data["campaigns"]["C2"]["email"]["A"]["replied"] == 5
+           and data["channels"]["email"]["A"]["replied"] == 6 and old["channels"]["email"]["A"]["replied"] == 2
+           and old["campaigns"] == {})
+    seen = []
+
+    def ask(schema, text, name):
+        seen.append(text)
+        return schema(cause="C1 email B got 3 replies.", next_step="Keep B.", campaigns=[
+            {"campaign": "C1", "explanation": "B got 3 replies, A 1.", "change": "audience", "why": "0 interested."},
+            {"campaign": "C2", "explanation": "A got 5 replies.", "change": "keep", "why": "A works."},
+            {"campaign": "C9", "explanation": "x", "change": "keep", "why": "x"}])
+    said = review.review(data, ask)
+    expect("Monday review: the AI explains each campaign; audience / offer only proposed (a person decides), unknown "
+           "campaigns dropped", [(c["campaign"], c["change"], c["needs_person"]) for c in said["campaigns"]]
+           == [("C1", "audience", True), ("C2", "keep", False)] and "DATA.campaigns" in seen[0])
+    bad = review.review(data, lambda schema, text, name: schema(cause="ok", next_step="ok", campaigns=[
+        {"campaign": "C1", "explanation": "A 17% reply rate.", "change": "keep", "why": "ok"}]))
+    expect("Monday review: an invented number in a campaign note rejects the text", bad["rejected"] == ["17"])
+    summary = review.manager_summary(w2["add"], w2["notes"])
+    expect("manager's note per campaign + channel ('C1 email'); the ladder note names the campaign",
+           summary["channels"]["C1 email"]["winner"] == "B" and summary["channels"]["C2 email"]["winner"] == "A"
+           and any(x.startswith("C1 email:") and "next approach" in x for x in summary["ladder"]))
+

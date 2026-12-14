@@ -33,6 +33,8 @@ import {
 import { MAX_ANSWER_TEXT, MAX_MONTH_NUMBER } from "@/lib/brain/requests";
 import { recordAnswer, type AnswerResult } from "@/lib/brain/write";
 import { rerunFrom, type RerunResult } from "@/lib/brain/rerun";
+import { MAX_SIGNUPS, periods } from "@/lib/brain/results";
+import { saveSignups } from "@/lib/brain/results-store";
 
 /**
  * Re-run a step and everything downstream of it. Owner only. Resets the task + its dependents to
@@ -393,6 +395,24 @@ export async function refreshToolAccountStatus(
   const { user, project } = await requireProject(parsed.data.projectId);
   const result = await refreshAccountStatus(project.id, user.id);
   if (!result.ok) return result;
+  revalidatePath(`/projects/${project.id}/execution`, "layout");
+  return { ok: true };
+}
+
+/**
+ * The owner types this week's sign-ups (an own product's app counts them; the Brain cannot read it yet). Saved for
+ * this week's Monday (India time, decided here, not by the browser); typing again replaces it. Owner only.
+ */
+export async function saveWeeklySignups(input: unknown): Promise<{ ok: true } | { ok: false; error: string }> {
+  const parsed = z
+    .object({ projectId: z.uuid(), signups: z.number().int().min(0).max(MAX_SIGNUPS) })
+    .safeParse(input);
+  if (!parsed.success) return { ok: false, error: `Enter a whole number from 0 to ${MAX_SIGNUPS}.` };
+  const { user, project } = await requireProject(parsed.data.projectId);
+  if (project.owner_id !== user.id) return { ok: false, error: "Only the project owner can enter sign-ups." };
+  if (!(await saveSignups(project.id, user.id, periods().monday, parsed.data.signups))) {
+    return { ok: false, error: "That could not be saved. Ask an admin to run migration 0022, then try again." };
+  }
   revalidatePath(`/projects/${project.id}/execution`, "layout");
   return { ok: true };
 }

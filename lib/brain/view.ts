@@ -188,7 +188,15 @@ export type ExecutionView = {
   weeklyReviews: { week: number | null; at: string; text: string; behind: string | null }[];
   /** The manager's note from the latest Monday review (null before the first one). */
   managerNote: ManagerNote | null;
-  plan: { objectives: string[]; blocked: string[]; kpisToTrack: string[]; revenue: Stat[] };
+  plan: {
+    objectives: string[];
+    blocked: string[];
+    kpisToTrack: string[];
+    revenue: Stat[];
+    /** The approved month target (weekly mode: plan.targets) and its unit (campaign plans: plan.goal.unit). */
+    target: number | null;
+    goalUnit: string;
+  };
 };
 
 export type ManagerNote = {
@@ -208,6 +216,9 @@ export type ManagerNote = {
   channels: { channel: string; winner: string | null; why: string; nextChange: string }[];
   ladder: string[];
   listClean: { reason: string; count: number }[];
+  /** The AI manager's note per campaign (R3): what happened and the one change it proposes. needsPerson = audience /
+   * offer, which a person approves (manager_change); message / timing / volume the manager does itself. */
+  campaigns: { campaign: string; explanation: string; change: string; why: string; needsPerson: boolean }[];
 };
 
 const CHANNEL_NAMES: Record<string, string> = { email: "Email", call: "Calls", whatsapp: "WhatsApp" };
@@ -242,13 +253,21 @@ export function managerNoteOf(decisions: BrainDecisionRow[]): ManagerNote | null
     behind: str(numbers.first_behind) || null,
     cause: str(q.cause),
     nextStep: str(q.next_step),
+    // "C1 email" (campaign plans, R3) or "email"
     channels: Object.entries(channels).map(([channel, v]) => ({
-      channel: CHANNEL_NAMES[channel] ?? words(channel),
+      channel: channel.split(" ").map((part) => CHANNEL_NAMES[part] ?? (/^C\d+$/.test(part) ? part : words(part))).join(" "),
       winner: str(obj(v).winner) || null,
       why: str(obj(v).why),
       nextChange: str(obj(v).next_change),
     })),
     ladder: strings(obj(q.manager).ladder),
+    campaigns: list(q.campaigns).map((c) => ({
+      campaign: str(obj(c).campaign),
+      explanation: str(obj(c).explanation),
+      change: str(obj(c).change),
+      why: str(obj(c).why),
+      needsPerson: obj(c).needs_person === true,
+    })).filter((c) => c.campaign),
     listClean: Object.entries(obj(numbers.list_clean_dropped))
       .map(([reason, count]) => ({ reason: CLEAN_REASONS[reason] ?? words(reason), count: num(count) ?? 0 }))
       .filter((r) => r.count > 0),
@@ -596,6 +615,8 @@ export function buildExecutionView(input: {
       blocked: strings(plan.blocked_items),
       kpisToTrack: strings(plan.kpis_to_track),
       revenue: revenueStats,
+      target: num(obj(plan.targets).target_interested),
+      goalUnit: str(obj(plan.goal).unit) || "interested leads",
     },
   };
 }

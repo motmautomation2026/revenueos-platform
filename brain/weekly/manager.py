@@ -7,7 +7,7 @@ orch/week.py writes what comes back). No LLM, no writes, never stops or suggests
               a tie (or no numbers yet) keeps the current winner, A. W{n}-A gets the winner's content (content_from
               = its task row; the runner copies the saved content, so its approval can be reused); W{n}-B is a new
               challenger.
-    ladder    per channel, stored in the W tasks' work order ('manager'): after NO_SIGNAL_SENDS sends with 0
+    ladder    per channel (campaign plans: per campaign + channel), stored in the W tasks' work order ('manager'): after NO_SIGNAL_SENDS sends with 0
               interested AND 0 warm since the last change (or clearly weak: WEAK_SENDS with at most WEAK_SIGNALS),
               the next rung: message -> timing (automatic; email only, no timing knob elsewhere) -> audience -> offer
               (a person decides: manager_change) -> shift some volume (automatic; the channel keeps at least
@@ -66,19 +66,21 @@ def pick(channel: str, a: dict, b: dict) -> tuple[str, str]:
     return "A", f"A kept on {by} ({a[by]} vs {b[by]}{', a tie' if a[by] == b[by] else ''})"
 
 
-def answered_change(decisions: list[dict], channel: str, step: str) -> dict | None:
-    """The latest answered manager_change for this channel's rung (not 'keep')."""
+def answered_change(decisions: list[dict], channel: str, step: str, campaign: str | None = None) -> dict | None:
+    """The latest answered manager_change for this (campaign's) channel's rung (not 'keep')."""
     found = [d for d in decisions if d["kind"] == "manager_change" and d["status"] == "answered"
              and (d.get("question") or {}).get("channel") == channel and (d.get("question") or {}).get("step") == step
-             and d.get("answer") != "keep"]
+             and (d.get("question") or {}).get("campaign") == campaign and d.get("answer") != "keep"]
     return found[-1] if found else None
 
 
-def channel_week(channel: str, last: dict, decisions: list[dict], alone: bool = False) -> dict:
+def channel_week(channel: str, last: dict, decisions: list[dict], alone: bool = False,
+                 campaign: str | None = None) -> dict:
     """
     last: {'A': task, 'B': task} of last week (either may be missing). -> what W{n} does on this channel:
     {winner, why, content_from, state, challenge, timing, share, ask, notes}.
     alone: the customer chose only this channel, so the shift rung (volume to the others) is skipped.
+    campaign: a campaign plan's campaign (C{k}): its own ladder (state on its W tasks) and its own answered changes.
     """
     a, b = last.get("A"), last.get("B")
     state = dict(((a or b or {}).get("work_order") or {}).get("manager", {}).get("state")
@@ -111,7 +113,7 @@ def channel_week(channel: str, last: dict, decisions: list[dict], alone: bool = 
     step = LADDER[state["step"]] if state["step"] >= 0 else None
     out["challenge"] = CHALLENGE.get(step)
     if step in ASK:
-        answer = answered_change(decisions, channel, step)
+        answer = answered_change(decisions, channel, step, campaign)
         out["challenge"] = (f"Version B tests a NEW {step.upper()} chosen by the manager (decision #{answer['id']}): "
                             f"{answer['reason']}") if answer else CHALLENGE[None]
     if step == "timing":
@@ -148,14 +150,14 @@ def forecast_question(target: int, so_far: int, before: float, after: float, mon
             "forecast_before": round(before, 2), "forecast": round(after, 2), "allowed_answers": list(OPTIONS)}
 
 
-def ladder_question(channel: str, step: str, monday, task_id: str) -> dict:
+def ladder_question(channel: str, step: str, monday, task_id: str, campaign: str | None = None) -> dict:
     what = "audience (who to contact instead)" if step == "audience" else "offer (what to propose instead)"
-    return {"text": f"{channel}: about {NO_SIGNAL_SENDS} sends with no interested or warm reply after the message "
+    return {"text": f"{campaign + ' ' if campaign else ''}{channel}: about {NO_SIGNAL_SENDS} sends with no interested or warm reply after the message "
                     f"{'and timing ' if channel in TIMING_CHANNELS else ''}changes. Version B should next try a "
                     f"different {what}. {step} = write it in the note (it goes to version B from next week), "
                     "keep = change nothing. The channel keeps running either way.",
             "reason": "ladder", "channel": channel, "step": step, "week": monday.isoformat(), "task": task_id,
-            "allowed_answers": [step, "keep"]}
+            **({"campaign": campaign} if campaign else {}), "allowed_answers": [step, "keep"]}
 
 
 def number_problem(question: dict, answer: str, number) -> str | None:

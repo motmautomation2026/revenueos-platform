@@ -29,6 +29,8 @@ import { readStaging } from "@/lib/brain/staging";
 import { readAutoApprove } from "@/lib/brain/auto-approve";
 import { loadPaidStep } from "@/lib/brain/paid-steps";
 import { loadCustomerTotals } from "@/lib/brain/read";
+import { loadResults } from "@/lib/brain/results-store";
+import { ResultsCard } from "@/components/brain/results-card";
 import { loadRequest, planChangedSince } from "@/lib/brain/request-store";
 import { buildFunnel, toolsInRun } from "@/lib/brain/tools";
 import { applyTotals, interestedLine } from "@/lib/brain/totals";
@@ -129,7 +131,9 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
   // Results are the customer's numbers across ALL runs (lib/brain/totals.ts), the same the sidebar and the
   // tool pages show; targets stay this month plan's. Not the Brain's achieved_number, which counts what
   // it launched (e.g. 242 enrolled), not what the tools confirm.
-  const totals = await loadCustomerTotals(data.customer);
+  const [totals, results] = await Promise.all([loadCustomerTotals(data.customer), loadResults(project.id, data.customer)]);
+  // Typed-in sign-ups are for our own products only (their app counts them).
+  const ownProduct = project.project_type === "own_product";
   const funnel = applyTotals(buildFunnel(rows.tasks), totals);
   const callsStage = funnel.findIndex((stage) => stage.key === "calls");
 
@@ -175,6 +179,18 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
       {channelsCard}
 
       {view.managerNote && <ManagerNoteCard note={view.managerNote} />}
+
+      {results ? (
+        <ResultsCard
+          projectId={project.id}
+          data={ownProduct ? results : { ...results, signups: null }}
+          target={view.plan.target}
+          unit={view.plan.goalUnit}
+          canEdit={project.owner_id === user.id}
+        />
+      ) : (
+        <p className="text-sm text-muted-foreground">The results could not be read from the CRM just now.</p>
+      )}
 
       {request.available && (request.view.active || latestOver) && (
         <RequestPanel
@@ -465,6 +481,23 @@ function ManagerNoteCard({ note }: { note: NonNullable<ExecutionView["managerNot
                 {c.why && <span className="text-muted-foreground"> ({c.why})</span>}
               </span>
               {c.nextChange && <span className="text-muted-foreground">This week&apos;s test: {c.nextChange}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {note.campaigns.length > 0 && (
+        <ul className="grid gap-1.5 text-sm">
+          {note.campaigns.map((c) => (
+            <li key={c.campaign} className="grid gap-0.5">
+              <span>
+                <span className="font-medium">{c.campaign}:</span> {c.explanation}
+              </span>
+              <span className="text-muted-foreground">
+                Proposed: {c.change}
+                {c.why && ` (${c.why})`}
+                {c.needsPerson ? " · needs your approval" : c.change !== "keep" ? " · the manager does this itself" : ""}
+              </span>
             </li>
           ))}
         </ul>

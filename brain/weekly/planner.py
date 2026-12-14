@@ -16,6 +16,10 @@ nothing added and nothing closed here (a new month's load closes them: orch/load
               at most +30%, within capacity and the budget left. Each channel: versions A + B on halves of one batch
               (split [0,2] / [1,2]).
     tasks     W{n}-ACC -> W{n}-CON -> W{n}-EMAIL|CALL|WA-A|B, copies of this project's own work orders of that kind.
+    campaigns a campaign plan (R3): per campaign W{n}-C{k}-ACC -> W{n}-C{k}-CON -> W{n}-C{k}-EMAIL|CALL|WA-A|B, sized by
+              that campaign's weekly_contacts / weekly_sends for this Monday (+ catch-up of its own shortfall, <= +30%);
+              every channel's capacity is ONE pool shared by the campaigns pro rata (never over-books a mailbox /
+              phone; email counts one mailbox, caps.one_mailbox), people pro rata within the week's lead budget.
     replace   the run's own tool tasks (accounts, contacts, outreach) that have not started (no done step; outreach:
               not launched) and their open decisions: "replaced by weekly batches"; tasks that depended on them are
               re-pointed to the matching W{n} tasks (never left blocked). Started ones keep running and count.
@@ -167,41 +171,67 @@ def staging_label(limits: dict | None) -> str:
             f"{limits.get('people', 'any')} people")
 
 
-CAMPAIGN_KEYS = ("campaign", "audience", "approach", "messages", "signup_url", "weekly_sends", "max_per_day")
-
-
 def template(tasks_by_run: list[list[dict]], agent: str, output: str) -> dict | None:
-    """The newest work order of this kind (the run being planned first, then older runs); a campaign plan's tasks of
-    this kind merged into one (campaign_template)."""
+    """The newest work order of this kind (the run being planned first, then older runs); task-list plans only."""
     for tasks in tasks_by_run:
         found = [t for t in tasks if t["agent"] == agent and t["output_type"] == output]
-        planned = [t["work_order"] for t in found if not is_weekly(t) and t["work_order"].get("campaign")]
-        if planned:
-            return campaign_template(planned)
         if found:
             return found[-1]["work_order"]
     return None
 
 
-def campaign_template(work_orders: list[dict]) -> dict:
-    """
-    shortcut (until R3): a campaign plan's campaigns of one kind become ONE weekly batch per channel: the work order
-    lists every campaign (who, messages A / B) under 'campaigns'; the batch size comes from the caps and the budget,
-    not from each campaign's weekly numbers. R3 plans W{n}-C{k} per campaign instead.
-    """
-    base = {k: v for k, v in work_orders[0].items() if k not in CAMPAIGN_KEYS}
-    merged = [{k: wo[k] for k in ("campaign", "audience", "messages", "signup_url") if k in wo} for wo in work_orders]
-    names = ", ".join(f"{m['campaign']['id']} ({m['campaign']['name']})" for m in merged)
-    return {**base, "task": f"Weekly batch for campaigns {names}: each person gets their campaign's message",
-            "campaigns": merged}
+def campaign_of(task: dict) -> str | None:
+    return ((task.get("work_order") or {}).get("campaign") or {}).get("id")
 
 
-def campaign_versions(work_order: dict) -> tuple[dict, dict]:
-    """W1 of a campaign plan: version A = every campaign's message A, B = message B (later weeks: the manager)."""
-    def angles(v):
-        return "; ".join(f"{m['campaign']['id']}: {m['messages'][v]['angle']}" for m in work_order["campaigns"]
-                         if m.get("messages"))
-    return {"approach": angles("A")}, {"challenge": "Version B uses each campaign's message B: " + angles("B")}
+def plan_campaigns(tasks: list[dict]) -> list[dict]:
+    """A campaign plan's own C{k} tasks: [{'id': 'C1', 'acc': wo, 'con': wo, 'email': wo, ...}] (ACC + CON needed)."""
+    found: dict = {}
+    for t in tasks:
+        if not is_weekly(t) and campaign_of(t) and kind_of(t):
+            found.setdefault(campaign_of(t), {})[kind_of(t)] = t["work_order"]
+    return [{"id": cid, **kinds} for cid, kinds in found.items() if "acc" in kinds and "con" in kinds]
+
+
+def this_week(values: list | None, starts: list[str], monday: date) -> int:
+    """A plan's weekly number for this Monday: the list covers the plan's last len(values) Mondays (week_starts)."""
+    values = [v if isinstance(v, int) and v > 0 else 0 for v in values or []]
+    i = sum(s < monday.isoformat() for s in (starts[-len(values):] if values else starts))
+    return values[i] if i < len(values) else 0
+
+
+def scale(values: list[int], limit: int) -> list[int]:
+    """Pro rata down (floor) to at most limit in total; unchanged when they fit (campaigns.scale, kept here: weekly
+    may not import campaigns)."""
+    total = sum(values)
+    return values if total <= limit else [math.floor(v * max(0, limit) / total) for v in values]
+
+
+def campaign_channels(camps: list[dict], chosen: list[str], capacity: dict, full: dict, room: int, tasks: list[dict],
+                      monday: date, starts: list[str]) -> dict:
+    """
+    Every campaign x chosen channel: its plan's sends this week + catch-up of its own shortfall (<= +30%), then ONE pool
+    per channel shared pro rata: at most the channel's weekly capacity (+ the catch-up, within full capacity and the
+    budget left). -> {'C1-EMAIL': {channel, campaign, code, size, catch_up, behind, work_order}}.
+    """
+    out = {}
+    for c in camps:
+        for channel in OUTREACH.values():
+            wo = c.get(channel)
+            if not wo or channel not in chosen:
+                continue
+            want = this_week(wo.get("weekly_sends"), starts, monday)
+            late = behind(tasks, channel, monday, c["id"])
+            extra = min(late, math.floor(want * caps.CATCH_UP))
+            out[f"{c['id']}-{CODE[channel]}"] = {"channel": channel, "campaign": c["id"], "code": f"{c['id']}-{CODE[channel]}",
+                                                 "size": want + extra, "catch_up": extra, "behind": late, "work_order": wo}
+    for channel in OUTREACH.values():
+        mine = [e for e in out.values() if e["channel"] == channel]
+        extras = sum(e["catch_up"] for e in mine)
+        limit = capacity[channel] + max(0, min(extras, full[channel] - capacity[channel], room))
+        for e, size in zip(mine, scale([e["size"] for e in mine], limit)):
+            e["size"], e["catch_up"] = size, min(e["catch_up"], size)
+    return out
 
 
 def work_order(base: dict, task_id: str, target: str, depends: list[str], week: int, monday: date, **extra) -> dict:
@@ -210,11 +240,11 @@ def work_order(base: dict, task_id: str, target: str, depends: list[str], week: 
             "week": week, "week_start": monday.isoformat(), **extra}
 
 
-def behind(tasks: list[dict], channel: str, monday: date) -> int:
-    """Earlier weekly batches' shortfall on this channel (planned - reached; a stopped one reached 0)."""
+def behind(tasks: list[dict], channel: str, monday: date, campaign: str | None = None) -> int:
+    """Earlier weekly batches' shortfall on this channel (planned - reached; a stopped one reached 0); campaign: its own."""
     return sum(max(0, (t.get("target_number") or 0) - (t.get("achieved_number") or 0)) for t in tasks
                if OUTREACH.get((t["agent"], t["output_type"])) == channel and is_weekly(t)
-               and t["work_order"]["week_start"] < monday.isoformat())
+               and t["work_order"]["week_start"] < monday.isoformat() and (not campaign or campaign_of(t) == campaign))
 
 
 def used_people(tasks: list[dict], replaced: set) -> int:
@@ -250,14 +280,16 @@ def kind_of(task: dict) -> str | None:
 def resolver(replaced: list[dict], ids: dict):
     """deps -> deps with every replaced task swapped for its W tasks (a kind with none this week: its own prerequisites)."""
     by_id = {t["task_id"]: t for t in replaced}
+    # a campaign's task -> that campaign's W tasks only ((campaign, kind)); a task-list plan's -> the kind's
+    key = lambda t: (campaign_of(t), kind_of(t)) if campaign_of(t) else kind_of(t)
 
     def resolve(deps: list[str], seen: frozenset = frozenset()) -> list[str]:
         out = []
         for d in deps:
             if d not in by_id:
                 out.append(d)
-            elif ids.get(kind_of(by_id[d])):
-                out += ids[kind_of(by_id[d])]
+            elif ids.get(key(by_id[d])):
+                out += ids[key(by_id[d])]
             elif d not in seen:
                 out += resolve(by_id[d].get("depends_on") or [], seen | {d})
         return list(dict.fromkeys(out))
@@ -302,9 +334,9 @@ def inherit_gates(add: list[dict], tasks: list[dict], replaced: list[dict], ids:
         kind = kind_of(wo)
         if n > 1:
             old = last.get(prev + wo["task_id"].split("-", 1)[1])
-            if old is None:                       # a channel new this week: what last week's outreach waited for
-                old = [d for t, deps in last.items() if t.split("-")[1] in CODE.values()
-                       for d in deps if not d.startswith(prev)]
+            if old is None:                       # new this week: outreach waits for what last week's outreach did
+                old = [d for t, deps in last.items() if set(t.split("-")) & set(CODE.values())
+                       for d in deps if not d.startswith(prev)] if kind in CODE else []
             deps = [f"W{n}-" + d[len(prev):] if d.startswith(prev) else d for d in old]
         else:
             group = ("acc", "con") if kind in ("acc", "con") else tuple(CODE)
@@ -358,6 +390,9 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
     out["notes"] += changed
     if changed:
         out["targets_update"] = targets
+    camps = plan_campaigns(tasks)
+    if camps and facts.get("mailboxes"):              # a campaign sends from ONE mailbox (caps.one_mailbox, shortcut)
+        facts = {**facts, "mailboxes": caps.one_mailbox(facts["mailboxes"])}
     full = caps.weekly_capacity(facts)
     used = used_people(tasks, {t["id"] for t in replaced})
     left = max(0, targets["lead_budget"] - used)
@@ -372,18 +407,29 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
     unchosen = {c for c, why in (facts.get("off") or {}).items() if why == NOT_CHOSEN}
     chosen = [c for c in OUTREACH.values() if c not in unchosen]
     channels, room = {}, left - leads_cap
-    for (agent, output), channel in OUTREACH.items():
-        base = capacity[channel]
-        late = behind(tasks, channel, monday)
-        extra = max(0, min(late, math.floor(base * caps.CATCH_UP), full[channel] - base, room)) if base else 0
-        source = template([tasks] + older, agent, output)
-        if not base:
-            out["notes"].append(f"{channel}: capacity 0 this week ({why_zero(facts, channel, leads_cap)}); not added")
-        elif not source:
-            out["notes"].append(f"{channel}: no {agent} work order in this project's plans to copy; not added")
-        else:
-            channels[channel] = {"size": base + extra, "catch_up": extra, "behind": late, "work_order": source}
-    acc, con = template([tasks] + older, "QuickICP", "accounts"), template([tasks] + older, "QuickICP", "contacts")
+    if camps:
+        starts = (run.get("plan") or {}).get("week_starts") or [m.isoformat() for m in mondays(month_day)]
+        channels = campaign_channels(camps, chosen, capacity, full, room, tasks, monday, starts)
+        for key, c in list(channels.items()):
+            if not c["size"]:
+                del channels[key]
+                out["notes"].append(f"{key}: 0 this week ("
+                                    + (why_zero(facts, c["channel"], leads_cap) if not capacity[c["channel"]]
+                                       else "the plan sends none this week") + "); not added")
+        acc = con = True
+    else:
+        for (agent, output), channel in OUTREACH.items():
+            base = capacity[channel]
+            late = behind(tasks, channel, monday)
+            extra = max(0, min(late, math.floor(base * caps.CATCH_UP), full[channel] - base, room)) if base else 0
+            source = template([tasks] + older, agent, output)
+            if not base:
+                out["notes"].append(f"{channel}: capacity 0 this week ({why_zero(facts, channel, leads_cap)}); not added")
+            elif not source:
+                out["notes"].append(f"{channel}: no {agent} work order in this project's plans to copy; not added")
+            else:
+                channels[channel] = {"size": base + extra, "catch_up": extra, "behind": late, "work_order": source}
+        acc, con = template([tasks] + older, "QuickICP", "accounts"), template([tasks] + older, "QuickICP", "contacts")
     if not channels or not (acc and con):
         # The plan's never-started tasks of a channel the customer did not choose are replaced anyway (they pass on
         # their own prerequisites), so they never run and never block the run.
@@ -397,38 +443,77 @@ def plan_customer(customer: str, reads, today: date, live: bool = False, run: di
 
     ratio, ratio_note = people_per_company([tasks] + older)
     limits = staging()
-    if limits and limits.get("people"):                  # Staging: the tools never fetch more; the plan says so too
-        for c in channels.values():
-            c["size"] = min(c["size"], limits["people"])
-    leads = max(c["size"] for c in channels.values())
-    accounts = accounts_for(leads, ratio)
-    if limits:
-        accounts = min(accounts, limits.get("companies", accounts))
-        out["notes"].append(staging_label(limits))
-    ids = {"acc": [f"W{n}-ACC"], "con": [f"W{n}-CON"]}
     audience = manager.audience_offer(decisions).get("audience")      # the manager's answered audience change
     who = {"audience": audience} if audience else {}
-    out["add"] = [work_order(acc, ids["acc"][0], f"{accounts} accounts", [], week, monday, **who),
-                  work_order(con, ids["con"][0], f"{leads} contacts", ids["acc"], week, monday, **who,
-                             # the choice, for the paid email / phone lookups; only when the customer narrowed it
-                             **({"channels": chosen} if unchosen else {}))]
-    for channel, c in channels.items():
-        halves = {"A": math.ceil(c["size"] / 2), "B": c["size"] // 2}
-        for index, (variant, count) in enumerate(halves.items()):
-            if count:
-                task_id = f"W{n}-{CODE[channel]}-{variant}"
-                ids.setdefault(channel, []).append(task_id)
-                out["add"].append(work_order(c["work_order"], task_id, f"{count} {UNIT[channel]}", ids["con"],
-                                             week, monday, split=[index, 2], variant=variant,
-                                             **c["versions"][variant],
-                                             # the choice, for the list clean; only when the customer narrowed it
-                                             **({"channels": chosen} if unchosen else {})))
+    narrowed = {"channels": chosen} if unchosen else {}   # the choice, for paid lookups + the list clean; only if narrowed
+    if camps:
+        ids = campaign_batches(out, camps, channels, starts, monday, n, week, leads_cap, room, ratio, limits, who, narrowed)
+    else:
+        if limits and limits.get("people"):              # Staging: the tools never fetch more; the plan says so too
+            for c in channels.values():
+                c["size"] = min(c["size"], limits["people"])
+        leads = max(c["size"] for c in channels.values())
+        accounts = accounts_for(leads, ratio)
+        if limits:
+            accounts = min(accounts, limits.get("companies", accounts))
+        ids = {"acc": [f"W{n}-ACC"], "con": [f"W{n}-CON"]}
+        out["add"] = [work_order(acc, ids["acc"][0], f"{accounts} accounts", [], week, monday, **who),
+                      work_order(con, ids["con"][0], f"{leads} contacts", ids["acc"], week, monday, **who, **narrowed)]
+        for channel, c in channels.items():
+            outreach(out["add"], ids, c, CODE[channel], channel, ids["con"], n, week, monday, narrowed)
+    if limits:
+        out["notes"].append(staging_label(limits))
     out["add"] += inherit_gates(out["add"], tasks, replaced, ids, n, week, monday)
     out["notes"].append(ratio_note)
     out["channels"] = channels
     out["replace"] = replacement(reads, run, tasks, replaced, ids)
     out["guards"] = guard_counts(reads, customer)
     return out
+
+
+def outreach(add: list[dict], ids: dict, c: dict, code: str, channel: str, after: list[str], n: int, week: int,
+             monday: date, narrowed: dict) -> None:
+    """Versions A + B on halves of one batch (split [0,2] / [1,2]), after the contacts task."""
+    for index, (variant, count) in enumerate({"A": math.ceil(c["size"] / 2), "B": c["size"] // 2}.items()):
+        if count:
+            task_id = f"W{n}-{code}-{variant}"
+            ids.setdefault(channel, []).append(task_id)
+            if c.get("campaign"):
+                ids.setdefault((c["campaign"], channel), []).append(task_id)
+            add.append(work_order(c["work_order"], task_id, f"{count} {UNIT[channel]}", after, week, monday,
+                                  split=[index, 2], variant=variant, **c["versions"][variant], **narrowed))
+
+
+def campaign_batches(out: dict, camps: list[dict], channels: dict, starts: list[str], monday: date, n: int, week: int,
+                     leads_cap: int, room: int, ratio: float, limits: dict | None, who: dict, narrowed: dict) -> dict:
+    """
+    Per campaign: people = its plan's weekly_contacts this Monday, at least its biggest send; every campaign's people
+    share the week's lead budget pro rata (+ the catch-up, within the budget left; Staging: its people / companies);
+    sends never above the campaign's people. W{n}-C{k}-ACC -> W{n}-C{k}-CON -> its versions. Returns the W ids.
+    """
+    mine = lambda cid: [c for c in channels.values() if c["campaign"] == cid]
+    want = [max([this_week(c["con"].get("weekly_contacts"), starts, monday)] + [e["size"] for e in mine(c["id"])])
+            for c in camps]
+    limit = leads_cap + max(0, min(room, sum(e["catch_up"] for e in channels.values())))
+    people = scale(want, min(limit, (limits or {}).get("people") or limit))
+    companies = scale([accounts_for(p, ratio) for p in people], (limits or {}).get("companies") or 10 ** 9)
+    ids: dict = {}
+    for c, leads, accounts in zip(camps, people, companies):
+        cid = c["id"]
+        if not leads:
+            for e in mine(cid):
+                e["size"] = 0
+            continue
+        acc, con = f"W{n}-{cid}-ACC", f"W{n}-{cid}-CON"
+        for kind, task_id in (("acc", acc), ("con", con)):
+            ids.setdefault(kind, []).append(task_id)
+            ids[(cid, kind)] = [task_id]
+        out["add"] += [work_order(c["acc"], acc, f"{max(1, accounts)} accounts", [], week, monday, **who),
+                       work_order(c["con"], con, f"{leads} contacts", [acc], week, monday, **who, **narrowed)]
+        for e in mine(cid):
+            e["size"] = min(e["size"], leads)
+            outreach(out["add"], ids, e, e["code"], e["channel"], [con], n, week, monday, narrowed)
+    return ids
 
 
 def manage(out: dict, channels: dict, tasks: list[dict], decisions: list[dict], n: int, monday: date,
@@ -439,31 +524,37 @@ def manage(out: dict, channels: dict, tasks: list[dict], decisions: list[dict], 
     returns the manager_change decisions to open (a person decides; never a stop-channel option).
     """
     by_id = {t["task_id"]: t for t in tasks if is_weekly(t)}
-    is_open = lambda reason, ch=None: any(d["kind"] == "manager_change" and d["status"] == "open"
-                                          and (d.get("question") or {}).get("reason") == reason
-                                          and (d.get("question") or {}).get("channel") == ch for d in decisions)
+    is_open = lambda reason, ch=None, cid=None: any(
+        d["kind"] == "manager_change" and d["status"] == "open" and (d.get("question") or {}).get("reason") == reason
+        and (d.get("question") or {}).get("channel") == ch and (d.get("question") or {}).get("campaign") == cid
+        for d in decisions)
     offer, ask = manager.audience_offer(decisions).get("offer"), []
-    for channel, c in channels.items():
-        last = {v: by_id.get(f"W{n - 1}-{CODE[channel]}-{v}") for v in ("A", "B")}
+    for key, c in channels.items():
+        channel, code, cid = c.get("channel", key), c.get("code", CODE.get(key)), c.get("campaign")
+        label = f"{cid} {channel}" if cid else channel
+        last = {v: by_id.get(f"W{n - 1}-{code}-{v}") for v in ("A", "B")}
         last = {v: t for v, t in last.items() if t}
         a, b = {}, {"challenge": manager.CHALLENGE[None]}
-        if not last and c["work_order"].get("campaigns"):
-            a, b = campaign_versions(c["work_order"])
+        messages = c["work_order"].get("messages") or {}
+        if not last and messages.get("A") and messages.get("B"):      # a campaign's first week: its messages A / B
+            a, b = ({"approach": messages["A"].get("angle")},
+                    {"challenge": f"Version B uses the campaign's message B: {messages['B'].get('angle')}"})
         if last:
-            m = manager.channel_week(channel, last, decisions, alone=alone)
+            m = manager.channel_week(channel, last, decisions, alone=alone, campaign=cid)
             state = {"state": m["state"], "winner": m["winner"], "why": m["why"]}
             a = {"manager": state, **({"content_from": m["content_from"]} if m["content_from"] else {}),
                  **({"approach": m["approach"]} if m["approach"] else {})}
             b = {"manager": state, "challenge": m["challenge"], **({"timing": m["timing"]} if m["timing"] else {})}
-            out["notes"] += [f"{channel}: W{n - 1} {m['why']} -> W{n}-{CODE[channel]}-A copies it"] + m["notes"]
+            out["notes"] += [f"{label}: W{n - 1} {m['why']} -> W{n}-{code}-A copies it"] + [
+                f"{cid} {x}" if cid else x for x in m["notes"]]
             c["size"] = manager.shifted(c["size"], m["share"])
             if m["share"] < 1:
-                out["notes"].append(f"{channel}: volume shifted to the other channels, {c['size']} this week "
+                out["notes"].append(f"{label}: volume shifted to the other channels, {c['size']} this week "
                                     f"(at least {rates.MIN_WEEK})")
-            if m["ask"] and not is_open("ladder", channel):
+            if m["ask"] and not is_open("ladder", channel, cid):
                 row = (last.get("A") or last.get("B"))["id"]
                 ask.append({"task_row_id": row, "question": manager.ladder_question(channel, m["ask"], monday,
-                                                                                     f"W{n - 1}-{CODE[channel]}")})
+                                                                                     f"W{n - 1}-{code}", cid)})
         if offer:
             b["challenge"] = f"Version B tests this OFFER chosen by the manager: {offer}"
         c["versions"] = {"A": a, "B": b}
@@ -472,16 +563,18 @@ def manage(out: dict, channels: dict, tasks: list[dict], decisions: list[dict], 
     if not target:
         return ask
     so_far = manager.interested_so_far(tasks, OUTREACH)
-    base = {ch: capacity[ch] for ch in channels}
-    sizes = lambda: {ch: c["size"] for ch, c in channels.items()}
-    before = manager.forecast(so_far, sizes(), base, out["weeks"], r)
+    used = lambda: {ch: sum(c["size"] for k, c in channels.items() if c.get("channel", k) == ch)
+                    for ch in {c.get("channel", k) for k, c in channels.items()}}
+    base = {ch: capacity[ch] for ch in used()}
+    before = manager.forecast(so_far, used(), base, out["weeks"], r)
     if before >= manager.WARNING * target:
         return ask
-    for ch, c in channels.items():                   # 1. raise volume inside the caps: catch-up without the +30% limit
-        lift = max(0, min(c["behind"] - c["catch_up"], full[ch] - c["size"], room))
+    for key, c in channels.items():                  # 1. raise volume inside the caps: catch-up without the +30% limit
+        ch = c.get("channel", key)
+        lift = max(0, min(c["behind"] - c["catch_up"], full[ch] - used()[ch], room))
         c["size"] += lift
         c["catch_up"] += lift
-    after = manager.forecast(so_far, sizes(), base, out["weeks"], r)
+    after = manager.forecast(so_far, used(), base, out["weeks"], r)
     out["notes"].append(f"early warning: forecast {before:.1f} of {target} interested (< {manager.WARNING:.0%}); "
                         f"volume raised inside the caps -> {after:.1f}")
     if after < manager.WARNING * target and not is_open("forecast"):
@@ -552,11 +645,12 @@ def report(plan: dict) -> str:
         lines.append(f"   would ADD {len(plan['add'])} task(s):")
         for wo in plan["add"]:
             extra = f"  split {wo['split'][0]}/2" if "split" in wo else ""
-            lines.append(f"     {wo['task_id']:<12} {wo['agent']:<15} {wo['target']:<14} "
+            lines.append(f"     {wo['task_id']:<15} {wo['agent']:<15} {wo['target']:<14} "
                          f"after {','.join(wo['depends_on']) or '-'}{extra}")
-        for channel, c in plan["channels"].items():
-            share = c["size"] / plan["capacity"][channel] if plan["capacity"][channel] else 0
-            lines.append(f"     {channel}: {c['size']} this week = {share:.0%} of capacity"
+        for key, c in plan["channels"].items():
+            cap = plan["capacity"][c.get("channel", key)]
+            share = c["size"] / cap if cap else 0
+            lines.append(f"     {key}: {c['size']} this week = {share:.0%} of {c.get('channel', key)} capacity"
                          + (f" (catch-up +{c['catch_up']} of {c['behind']} behind)" if c["behind"] else ""))
         g = plan["guards"]
         dnc = g["dnc"] if isinstance(g["dnc"], str) else ", ".join(f"{k} {v}" for k, v in g["dnc"].items())

@@ -93,3 +93,12 @@ def spread(weekly: int, per_day_cap: int, days: int = WORKING_DAYS, behind: int 
         out.append(b + max(room, 0))
         behind -= max(room, 0)
     return out
+
+
+def one_mailbox(mailboxes: list[dict] | None) -> list[dict]:
+    """
+    shortcut: the email tool sends one campaign from ONE mailbox (revenueos_launch._usable_mailbox), so only the
+    oldest mailbox that may send is counted; count them all once R1 attaches every mailbox to a campaign.
+    """
+    ok = [m for m in mailboxes or [] if not m.get("hold")]
+    return [max(ok, key=lambda m: m["age_days"])] if ok else []

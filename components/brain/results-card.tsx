@@ -1,0 +1,120 @@
+import { SectionTitle, StatTile, number } from "@/components/brain/parts";
+import { percent, rates, ratio, type Counts, type ResultLine } from "@/lib/brain/results";
+import type { ResultsData } from "@/lib/brain/results-store";
+import { SignupsForm } from "./signups-form";
+
+const CHANNEL: Record<string, string> = { email: "Email", whatsapp: "WhatsApp", call: "Calls" };
+
+/**
+ * Results: real numbers per campaign, version A / B and channel, this week and month to date (CRM brain_results_lead),
+ * the month's totals against the target, and the owner's typed sign-ups (own products).
+ */
+export function ResultsCard({
+  projectId,
+  data,
+  target,
+  unit,
+  canEdit,
+}: {
+  projectId: string;
+  data: ResultsData;
+  target: number | null;
+  unit: string;
+  canEdit: boolean;
+}) {
+  const { results, signups } = data;
+  const interested = results.month.interested;
+  return (
+    <section aria-label="Results" className="grid gap-3">
+      <SectionTitle aside={`Week from Mon ${data.monday} · India time`}>Results · this week and month to date</SectionTitle>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:max-w-3xl">
+        <StatTile
+          label="Interested this month"
+          value={number.format(interested)}
+          of={target != null ? number.format(target) : undefined}
+          percent={target ? Math.round((interested / target) * 100) : null}
+          note={target != null ? `Target: ${number.format(target)} ${unit}` : "No approved target for this month"}
+        />
+        {signups && (
+          <StatTile
+            label="Sign-ups this month (typed in)"
+            value={number.format(signups.month)}
+            of={target != null ? number.format(target) : undefined}
+            percent={target ? Math.round((signups.month / target) * 100) : null}
+            note={signups.thisWeek == null ? "This week: not entered yet" : `This week: ${number.format(signups.thisWeek)}`}
+          />
+        )}
+        <StatTile
+          label="Sent this month"
+          value={number.format(results.month.sent)}
+          note={`Replies ${number.format(results.month.replied)} · reply rate ${percent(ratio(results.month.replied, results.month.delivered))}`}
+        />
+      </div>
+      {signups && canEdit && <SignupsForm projectId={projectId} saved={signups.thisWeek} monday={data.monday} />}
+
+      {results.lines.length === 0 ? (
+        <p className="rounded-xl border p-4 text-sm text-muted-foreground">
+          No sends recorded this month yet. Numbers appear here once the CRM has the campaigns&apos; results.
+        </p>
+      ) : (
+        <>
+          <ResultsTable title="This week" lines={results.lines} pick={(l) => l.week} />
+          <ResultsTable title="Month to date" lines={results.lines} pick={(l) => l.month} />
+        </>
+      )}
+      <p className="text-xs text-muted-foreground">
+        Bounced % of sent; open rate (email) and read rate (WhatsApp) and reply rate of delivered. &quot;—&quot; = nothing
+        to count yet. &quot;All campaigns&quot; = weeks sent as one batch before per-campaign batches.
+      </p>
+    </section>
+  );
+}
+
+function ResultsTable({ title, lines, pick }: { title: string; lines: ResultLine[]; pick: (l: ResultLine) => Counts }) {
+  const shown = lines.filter((l) => pick(l).sent > 0);
+  return (
+    <div className="grid gap-2">
+      <h4 className="text-sm font-semibold">{title}</h4>
+      {shown.length === 0 ? (
+        <p className="text-sm text-muted-foreground">Nothing sent in this period.</p>
+      ) : (
+        <div className="overflow-x-auto rounded-xl border">
+          <table className="w-full text-sm tabular-nums">
+            <caption className="sr-only">{title}: results per campaign, channel and version</caption>
+            <thead className="bg-muted/50 text-xs text-muted-foreground">
+              <tr>
+                {["Campaign", "Channel", "Version"].map((h) => (
+                  <th key={h} scope="col" className="px-3 py-2 text-left font-medium">{h}</th>
+                ))}
+                {["Sent", "Delivered", "Bounced", "Open / read rate", "Replies", "Reply rate", "Interested", "Opt-outs"].map((h) => (
+                  <th key={h} scope="col" className="px-3 py-2 text-right font-medium">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {shown.map((l) => {
+                const c = pick(l);
+                const r = rates(c);
+                return (
+                  <tr key={`${l.campaign}-${l.channel}-${l.version}`}>
+                    <th scope="row" className="px-3 py-2 text-left font-medium">{l.campaign}</th>
+                    <td className="px-3 py-2">{CHANNEL[l.channel] ?? l.channel}</td>
+                    <td className="px-3 py-2">{l.version}</td>
+                    <td className="px-3 py-2 text-right">{number.format(c.sent)}</td>
+                    <td className="px-3 py-2 text-right">{number.format(c.delivered)}</td>
+                    <td className="px-3 py-2 text-right">{percent(r.bounced)}</td>
+                    <td className="px-3 py-2 text-right">{l.channel === "call" ? "—" : percent(r.opened)}</td>
+                    <td className="px-3 py-2 text-right">{number.format(c.replied)}</td>
+                    <td className="px-3 py-2 text-right">{percent(r.replied)}</td>
+                    <td className="px-3 py-2 text-right">{number.format(c.interested)}</td>
+                    <td className="px-3 py-2 text-right">{number.format(c.optedOut)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}

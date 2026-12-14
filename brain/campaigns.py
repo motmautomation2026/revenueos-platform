@@ -12,8 +12,8 @@ campaigns.py  -  the month plan as CAMPAIGNS (R2). The LLM writes the campaigns;
     campaigns_to_tasks(plan, facts)   C{k}-ACC -> C{k}-CON -> one outreach task per ticked channel; code writes the
                             counts and depends_on, so the old number / dependency rules cannot break
 
-Weekly link until R3: the weekly planner merges a run's campaigns per channel into one W{n} batch
-(weekly/planner.py campaign_template); R3 plans each campaign on its own.
+Weekly link (R3): the weekly planner makes W{n}-C{k} batches per campaign (weekly/planner.py), sized by these weekly
+numbers within shared caps (was one merged W{n} batch until R3).
 """
 
 import math
@@ -102,15 +102,6 @@ class CampaignPlan(BaseModel):
 
 # ================= FACTS (code; counts only, never a secret) =================
 
-def one_mailbox(mailboxes: list[dict] | None) -> list[dict]:
-    """
-    shortcut: the email tool sends one campaign from ONE mailbox (revenueos_launch._usable_mailbox), so only the
-    oldest mailbox that may send is counted; count them all once R1 attaches every mailbox to a campaign.
-    """
-    ok = [m for m in mailboxes or [] if not m.get("hold")]
-    return [max(ok, key=lambda m: m["age_days"])] if ok else []
-
-
 def build_facts(raw: dict) -> dict:
     """
     raw: channels, project_type, signup_url, sending (weekly.facts.read_facts), rates (weekly.rates.rates),
@@ -125,7 +116,7 @@ def build_facts(raw: dict) -> dict:
     for monday in starts:
         grow = max(0, (monday - today).days)          # warm-up: a mailbox / phone is older by that Monday
         aged = {**sending, "off": off,
-                "mailboxes": [{**m, "age_days": m["age_days"] + grow} for m in one_mailbox(sending.get("mailboxes"))],
+                "mailboxes": [{**m, "age_days": m["age_days"] + grow} for m in caps.one_mailbox(sending.get("mailboxes"))],
                 "phones": [{**p, "age_days": p["age_days"] + grow} for p in sending.get("phones") or []]}
         day, week = caps.per_day(aged), caps.weekly_capacity(aged)
         for c in channels:
@@ -145,7 +136,7 @@ def build_facts(raw: dict) -> dict:
         "senders": {"mailboxes": len([m for m in mailboxes if not m.get("new")]),
                     "mailboxes_new": len([m for m in mailboxes if m.get("new")]),
                     "mailboxes_sending": len([m for m in mailboxes if not m.get("hold") and not m.get("new")]),
-                    "mailboxes_counted": len(one_mailbox(mailboxes)),
+                    "mailboxes_counted": len(caps.one_mailbox(mailboxes)),
                     "phones": len([p for p in phones if not p.get("new")]),
                     "phones_new": len([p for p in phones if p.get("new")]),
                     "phones_connected": len([p for p in phones if not p.get("paused") and not p.get("new")]),
@@ -466,6 +457,7 @@ def campaigns_to_tasks(plan: dict, facts: dict) -> list[dict]:
                               f"size {seg.get('size')}, in {where}"})
         tasks.append({**common, "task_id": f"{cid}-CON", "depends_on": [f"{cid}-ACC"], "week": week, "agent": "QuickICP",
                       "task_types": ["data_build"], "output_type": "contacts", "target": f"{leads['contacts']} contacts",
+                      "weekly_contacts": leads["weekly_contacts"],
                       "task": f"Find people for campaign {cid}: {', '.join(seg.get('titles') or [])}, about "
                               f"{seg.get('people_per_company')} per company"})
         for ch in c["channels"]:
@@ -664,13 +656,8 @@ def selftest() -> bool:
            and "FACTS -- measured by code" in seen[0] and "[50, 100, 175, 250]" in seen[0]
            and "cta is 'signup_link'" in seen[0] and "Revenue analysis" not in seen[0])
 
-    from weekly.planner import campaign_template, campaign_versions
-    merged = campaign_template([by["C1-CALL"], by["C2-CALL"]])
-    a, b = campaign_versions(merged)
-    expect("weekly link until R3: a channel's campaigns merge into one W batch work order (both campaigns listed); "
-           "W1 A = messages A, B = messages B",
-           [m["campaign"]["id"] for m in merged["campaigns"]] == ["C1", "C2"] and "campaign" not in merged
-           and "C1: time saved" in a["approach"] and "C2: cost per lead" in b["challenge"])
+    expect("the contacts task carries its campaign's weekly_contacts (the weekly planner sizes W{n}-C{k}-CON by it)",
+           by["C2-CON"]["weekly_contacts"] == two_plan["campaigns"][1]["leads"]["weekly_contacts"])
 
     print(f"\n{'ALL PASSED' if not failed else f'{len(failed)} FAILED'}")
     return not failed

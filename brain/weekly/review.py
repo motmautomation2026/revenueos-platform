@@ -14,6 +14,7 @@ weekly/review.py  -  the Monday review of last week's batch W{n} (orch/week.py r
 
 import json
 import re
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -26,10 +27,25 @@ ON_TRACK = 0.8                    # on track = at least 80% of the interested ex
 TEXT_CHARS = 200
 
 
+# Autonomy: the manager makes these changes itself (the ladder: message / timing on B, shift volume); audience and
+# offer are only proposed (a person decides, manager_change). Never a stop.
+ASK_CHANGES = ("audience", "offer")
+
+
+class CampaignNote(BaseModel):
+    campaign: str = Field(description="A campaign id from DATA.campaigns, e.g. C1")
+    explanation: str = Field(description="How this campaign did last week, 1-2 plain sentences, ONLY numbers from DATA.")
+    change: Literal["keep", "message", "timing", "audience", "offer", "volume"] = Field(
+        description="The one change proposed for this campaign next week")
+    why: str = Field(description="Why that change, one sentence, ONLY numbers from DATA.")
+
+
 class ReviewText(BaseModel):
     cause: str = Field(description="Why the first stage behind its target is behind, in 1-3 plain sentences, "
-                                   "using ONLY numbers and facts from DATA.")
+                                   "using ONLY numbers and facts from DATA ('every stage on target' when none is).")
     next_step: str = Field(description="One concrete change for this week inside the rules (never stop a channel).")
+    campaigns: list[CampaignNote] = Field(default_factory=list,
+                                          description="One note per campaign in DATA.campaigns; empty when there are none.")
 
 
 def week_tasks(tasks: list[dict], n: int) -> list[dict]:
@@ -40,7 +56,7 @@ def numbers(tasks: list[dict], n: int, target_interested: int, mondays: int) -> 
     """Code only: W{n}'s funnel, the first stage behind, and the details (all from the task rows)."""
     mine = week_tasks(tasks, n)
     stage = {s: {"target": 0, "got": 0} for s in STAGES}
-    channels, labels, objections, cleaned, texts = {}, {}, {}, {}, []
+    channels, campaigns, labels, objections, cleaned, texts = {}, {}, {}, {}, {}, []
     for t in mine:
         kind = KIND.get((t["agent"], t["output_type"]))
         if kind:
@@ -55,9 +71,14 @@ def numbers(tasks: list[dict], n: int, target_interested: int, mondays: int) -> 
         stage["sent"]["target"] += t.get("target_number") or 0
         stage["sent"]["got"] += got.get("sent") or 0
         stage["interested"]["got"] += got.get("interested") or 0
-        version = channels.setdefault(channel, {}).setdefault(t["task_id"].rsplit("-", 1)[-1], {})
-        for key in COUNTS:
-            version[key] = version.get(key, 0) + (got.get(key) or 0)
+        wo = t.get("work_order") or {}
+        variant = wo.get("variant") or t["task_id"].rsplit("-", 1)[-1]       # old rows: the id's last part
+        versions = [channels.setdefault(channel, {}).setdefault(variant, {})]
+        if (wo.get("campaign") or {}).get("id"):                               # W{n}-C{k}-…: per campaign too
+            versions.append(campaigns.setdefault(wo["campaign"]["id"], {}).setdefault(channel, {}).setdefault(variant, {}))
+        for version in versions:
+            for key in COUNTS:
+                version[key] = version.get(key, 0) + (got.get(key) or 0)
         for value in (result.get("labels") or {}).values():
             if isinstance(value, dict) and value.get("label"):
                 labels[value["label"]] = labels.get(value["label"], 0) + 1
@@ -74,18 +95,21 @@ def numbers(tasks: list[dict], n: int, target_interested: int, mondays: int) -> 
     expected = round(target_interested * min(n, mondays) / mondays, 1) if mondays else 0
     month = {"target": target_interested, "so_far": so_far, "expected_by_now": expected,
              "on_track": so_far >= ON_TRACK * expected}
-    return {"week": n, "stages": stage, "first_behind": behind, "channels": channels, "labels": labels,
+    return {"week": n, "stages": stage, "first_behind": behind, "channels": channels, "campaigns": campaigns,
+            "labels": labels,
             "objections": objections, "list_clean_dropped": cleaned, "texts": texts[:MAX_TEXTS], "month": month}
 
 
 def manager_summary(add: list[dict], notes: list[str]) -> dict:
-    """The new week's manager decisions (planner work orders): per channel the winner kept on A and B's change."""
+    """The new week's manager decisions (planner work orders): per channel (campaign plans: per 'C{k} channel') the
+    winner kept on A and B's change."""
     channels = {}
     for wo in add:
         channel = OUTREACH.get(wo.get("agent"))
         if not channel:
             continue
-        mine = channels.setdefault(channel, {})
+        campaign = (wo.get("campaign") or {}).get("id")
+        mine = channels.setdefault(f"{campaign} {channel}" if campaign else channel, {})
         if wo.get("variant") == "A" and wo.get("manager"):
             mine.update(winner=wo["manager"].get("winner"), why=wo["manager"].get("why"))
         if wo.get("variant") == "B" and wo.get("challenge"):
@@ -104,7 +128,9 @@ def prompt(data: dict) -> str:
             "cause using ONLY DATA (stage numbers, channel counts, reply / call labels and objections, the list "
             "clean's drops, the texts). Never use a number that is not written in DATA (no percentages you work out "
             "yourself, no estimates). Never suggest stopping or pausing a channel; changes are: message, timing, "
-            "audience, offer, volume.\n\nDATA:\n" + json.dumps(data, ensure_ascii=False, sort_keys=True))
+            "audience, offer, volume. For EACH campaign in DATA.campaigns (per channel and version A / B) write one "
+            "note: how it did and the one change you propose (keep when it works). message / timing / volume the "
+            "manager does itself; audience / offer are proposals a person approves.\n\nDATA:\n" + json.dumps(data, ensure_ascii=False, sort_keys=True))
 
 
 def review(data: dict, ask) -> dict:
@@ -113,15 +139,18 @@ def review(data: dict, ask) -> dict:
     s = data["stages"]
     head = (f"W{data['week']} review: " + ", ".join(f"{k} {s[k]['got']}/{s[k]['target']}" for k in STAGES)
             + (f"; first behind: {stage}" if stage else "; every stage on target"))
-    if not stage:
-        return {"text": head, "cause": None, "next_step": None, "rejected": None}
+    if not stage and not data.get("campaigns"):
+        return {"text": head, "cause": None, "next_step": None, "rejected": None, "campaigns": []}
     text = ask(ReviewText, prompt(data), "Weekly review")
-    invented = sorted(numbers_in(f"{text.cause} {text.next_step}") - numbers_in(json.dumps(data)))
+    notes = [c for c in text.campaigns if c.campaign in (data.get("campaigns") or {})]
+    words = " ".join([text.cause, text.next_step] + [f"{c.explanation} {c.why}" for c in notes])
+    invented = sorted(numbers_in(words) - numbers_in(json.dumps(data)))
     if invented:
         return {"text": head + f". (The explanation was rejected: numbers not in the data {invented}.)",
-                "cause": None, "next_step": None, "rejected": invented}
+                "cause": None, "next_step": None, "rejected": invented, "campaigns": []}
     return {"text": f"{head}. Cause: {text.cause} Next: {text.next_step}", "cause": text.cause,
-            "next_step": text.next_step, "rejected": None}
+            "next_step": text.next_step, "rejected": None,
+            "campaigns": [{**c.model_dump(), "needs_person": c.change in ASK_CHANGES} for c in notes]}
 
 
 def selftest(expect) -> None:

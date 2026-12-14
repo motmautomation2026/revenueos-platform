@@ -340,7 +340,7 @@ OUTPUTS = {
 }
 # Copied from the plan task onto its work order (code, never the LLM).
 TASK_KEYS = ("task", "target", "tier", "geography", "revenue_link", "campaign", "audience", "approach", "messages",
-             "signup_url", "weekly_sends", "max_per_day")
+             "signup_url", "weekly_sends", "weekly_contacts", "max_per_day")
 MAX_PLAN_ROUNDS = 3
 PLAN_FAILED = "STOPPED: We couldn't finish the plan — retry."
 

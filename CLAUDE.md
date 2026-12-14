@@ -65,3 +65,17 @@ repo, no patch sync): edit it directly.
   need it). It is hidden by code OR question wording (`isSecretItem`/`answerForSharing`, `lib/checklist-secrets.ts`)
   in the Excel export and the checklist form, and its stored value is scrubbed to "(hidden)" from every plan-agent
   input and fact-sheet input (uploaded file text included; `scrubSecrets`).
+
+## Results screen (R3, 2026-12-14)
+
+- **Execution page Results card** (`components/brain/results-card.tsx`, `lib/brain/results.ts` pure + tested,
+  `lib/brain/results-store.ts`): per campaign, version A / B and channel, this week (from Monday, India time) and month
+  to date, from CRM 027 `brain_results_lead` (`first_at`): sent, delivered, bounced %, open rate (email) / read rate
+  (WhatsApp), replies, reply rate, interested, opt-outs. Bounced % of sent; open / read / reply rate of delivered;
+  nothing to divide by = "—". Campaign from the task id (`parseTaskId`; old `W{n}-EMAIL-A` = "All campaigns").
+- **Month totals vs target**: interested this month vs `plan.targets.target_interested` (unit `plan.goal.unit`).
+- **Sign-ups typed in** (own products only, owner only): `saveWeeklySignups` stores this week's number per Monday in
+  `revenueos_weekly_signups` (migration `0022_weekly_signups.sql`, run by hand; until then the field is hidden);
+  shown as the month's sum vs the target.
+- **Hot-lead CRM task** (CRM repo, `brain-feed.service.ts qualify`): own product = "Help with first search / send
+  sign-up link", client = "Schedule discovery meeting" (project type read via `to_jsonb`, so a DB without 0021 = client).

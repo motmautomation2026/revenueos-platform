@@ -314,13 +314,7 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   = the plan's goal, lead budget = the campaigns' contacts (`month_plan_targets` is no longer called).
 - **Work orders**: still one LLM call per task (instructions / inputs / done / escalate); the campaign keys are copied
   by code (`TASK_KEYS`); `expected_output` from `OUTPUTS`.
-- **Weekly link until R3** (`weekly/planner.py campaign_template`, `shortcut:`): a run's campaign tasks of one kind are
-  merged into ONE W{n} batch per channel (work order `campaigns` = every campaign's who + messages); sizes still come
-  from the caps and the budget, not from each campaign's weekly numbers; W1 A = every campaign's message A, B = message
-  B; from W2 the manager's winner / ladder per channel as before. **R3 changes**: `W{n}-C{k}-…` tasks per campaign
-  sized by its `weekly_contacts` / `weekly_sends` within shared caps, winner + ladder per campaign and channel in
-  `manager.state`, the Monday review proposing campaign changes, and the id audit (planner `CODE`, `is_weekly`,
-  campaign_monitor, brain_memory, platform UI, CRM hot-lead label keys).
+- **Weekly link**: was one merged W{n} batch per channel until R3; see "Campaigns weekly (R3)".
 - **Human steps are shown, not tasks**: the client's list approval is not a gate task (the approval decisions of each
   email / call / WhatsApp launch still ask a person).
 - **Configured = counted (fix 2026-12-11, QuickICP)**: a ticked channel's capacity counts what is CONNECTED plus what is
@@ -354,3 +348,28 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
 - **Manager's note**: the Monday `weekly_review` also saves `month` (target, so far, expected by now, on track = so far
   >= 80% of expected) and `manager` (winner + why + next change per channel, ladder notes); the platform shows the
   latest as a card at the top of the project's execution page.
+
+## Campaigns weekly (R3, 2026-12-14)
+
+- **Per campaign** (`weekly/planner.py`, when the run's plan has C{k} tasks): `W{n}-C{k}-ACC -> W{n}-C{k}-CON ->
+  W{n}-C{k}-EMAIL|CALL|WA-A|B`. Sizes = the campaign's `weekly_sends` / `weekly_contacts` for this Monday (`this_week`:
+  the plan's `week_starts`) + catch-up of its own shortfall (<= +30%). **One pool per channel**: the campaigns share the
+  channel's weekly capacity pro rata (`scale`), never over-booking a mailbox / phone; email counts ONE mailbox
+  (`caps.one_mailbox`, moved from campaigns.py). People pro rata within the week's lead budget (Staging: its people /
+  companies); sends never above the campaign's people. W1: A = the campaign's message A, B = its message B. The C{k}-CON
+  task now carries `weekly_contacts` (`TASK_KEYS`); an older plan without it sizes people by the biggest send.
+  Task-list plans keep the old `W{n}-ACC/CON/EMAIL-A` path unchanged.
+- **Winner + ladder per campaign + channel**: `manager.channel_week(..., campaign=)`; the state rides on that campaign's
+  W tasks (`manager.state`); `manager_change` ladder questions carry `campaign`, its answer goes to that campaign's B
+  only; one open per campaign + channel. Early warning stays month-wide.
+- **Monday review per campaign**: `numbers.campaigns` (campaign -> channel -> version); the ONE LLM call also writes a
+  note per campaign (explanation + one change: keep | message | timing | volume = the manager does it itself |
+  audience | offer = `needs_person`, a proposal only); unknown campaigns dropped; any invented number rejects the text.
+  The manager's note keys channels `"C1 email"`.
+- **Id audit**: `CODE`, `is_weekly` (work order `week_start`), `inherit_gates` (W2+ new campaign: outreach only inherits),
+  the replacement resolver (a C{k} task -> that campaign's W tasks), review (version from work order `variant`, old ids
+  by their last part), platform Results (`lib/brain/results.ts parseTaskId`: R3, old one-batch "All campaigns", C{k}).
+  campaign_monitor, brain_memory (work order `variant`), CRM 027 views and the hot-lead label keys
+  (`<channel>:<campaign ref>:…`, the tool's campaign, not the task id) do not parse task ids: unchanged.
+- `python -m weekly selftest` (`campaign_weeks`): two campaigns, shared caps, per-campaign winner + ladder, review notes,
+  old ids.

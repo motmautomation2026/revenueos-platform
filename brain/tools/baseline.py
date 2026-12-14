@@ -256,8 +256,7 @@ def check_imports() -> bool:
                     "intake_adapter": {"CHANNELS_CODE", "channel_codes"},   # the customer's channel choice
                     "orch": {"write"}},                                     # brain_log.write
                    {"master_agent.py": {"campaign_targets"},
-                    "campaigns.py": {"caps", "rates", "NOT_CHOSEN", "mondays", "week_start", "Reads", "read_facts",
-                                     "campaign_template", "campaign_versions"},       # the last 2: its selftest only
+                    "campaigns.py": {"caps", "rates", "NOT_CHOSEN", "mondays", "week_start", "Reads", "read_facts"},
                     "orch/load.py": {"plan_with_targets", "weekly_mode"},
                     "orch/answer.py": {"NUMBER_ANSWERS", "number_problem"},
                     "orch/week.py": {"weekly_mode", "REPLACE_REASON", "Reads", "mondays", "plan_customer", "report",
