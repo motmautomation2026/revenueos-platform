@@ -1,5 +1,6 @@
 import { TriangleAlert } from "lucide-react";
 import type { CampaignPlanView, Realism } from "@/lib/brain/requests";
+import { dayMonth } from "@/lib/brain/view";
 import { cn } from "@/lib/utils";
 
 const CHANNEL_NAMES: Record<string, string> = {
@@ -31,7 +32,8 @@ const REALISM_TEXT: Record<Realism, { label: string; tone: string }> = {
 export function CampaignPlan({ plan }: { plan: CampaignPlanView }) {
   const weeks = plan.weekStarts.length || Math.max(0, ...plan.campaigns.map((c) => c.weeklyContacts.length));
   const realism = plan.realism.verdict ? REALISM_TEXT[plan.realism.verdict] : null;
-  const week = (i: number) => (plan.weekStarts[i] ? `W${i + 1} (${plan.weekStarts[i].slice(5)})` : `W${i + 1}`);
+  // Planned weeks, not batches yet: the batch number is only known once the weekly planner adds it.
+  const week = (i: number) => (plan.weekStarts[i] ? `Week of ${dayMonth(plan.weekStarts[i])}` : `Planned week ${i + 1}`);
 
   return (
     <div className="grid gap-4">

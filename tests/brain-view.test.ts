@@ -130,8 +130,40 @@ test("a waiting task lists only the dependencies that are not done yet", () => {
   assert.equal(card.title, "CAM: handover");
 });
 
-test("tasks are also grouped by week, in order", () => {
-  assert.deepEqual(view.weeks.map((w) => [w.week, w.cards.map((c) => c.taskId)]), [[1, ["T1"]], [2, ["T2"]], [3, ["T4"]], [4, ["T3"]]]);
+test("tasks are also grouped by week, in order (old run without W{n} ids: labels unchanged)", () => {
+  assert.deepEqual(view.weeks.map((w) => [w.label, w.cards.map((c) => c.taskId)]), [
+    ["Week 1", ["T1"]],
+    ["Week 2", ["T2"]],
+    ["Week 3", ["T4"]],
+    ["Week 4", ["T3"]],
+  ]);
+  assert.equal(view.columns.flatMap((c) => c.cards).find((c) => c.taskId === "T2")!.weekLabel, "Week 2");
+  assert.deepEqual(view.batches, []);
+});
+
+test("weekly batches: one label from the W{n} id + the planner's Monday, never brain_plan_tasks.week", () => {
+  const batched = buildExecutionView({
+    run,
+    tasks: [
+      task({ id: 20, task_id: "C1-ACC", week: 1, status: "stopped", last_error: "replaced by weekly batches" }),
+      task({ id: 21, task_id: "W1-C1-ACC", week: 2, work_order: { week_start: "2026-12-14" } }),
+      task({ id: 22, task_id: "W2-C1-ACC", week: 3, work_order: { week_start: "2026-12-21" } }),
+    ],
+    decisions: [decision({ id: 300, kind: "weekly_review", question: { week: 1, text: "W1 review" } })],
+    toolCalls: [],
+  });
+  const label = (id: string) => batched.columns.flatMap((c) => c.cards).find((c) => c.taskId === id)!.weekLabel;
+  assert.equal(label("W1-C1-ACC"), "Batch 1 — week of 14 Dec");
+  assert.equal(label("W2-C1-ACC"), "Batch 2 — week of 21 Dec");
+  assert.equal(label("C1-ACC"), "Month plan · replaced by weekly batches");
+  assert.deepEqual(batched.weeks.map((w) => [w.label, w.cards.map((c) => c.taskId)]), [
+    ["Batch 1 — week of 14 Dec", ["W1-C1-ACC"]],
+    ["Batch 2 — week of 21 Dec", ["W2-C1-ACC"]],
+    ["Month plan", ["C1-ACC"]],
+  ]);
+  assert.equal(batched.managerNote!.label, "Batch 1 — week of 14 Dec");
+  assert.equal(batched.weeklyReviews[0].label, "Batch 1 — week of 14 Dec");
+  assert.equal(view.managerNote?.label ?? null, null);
 });
 
 test("open decisions carry their question, samples and masked phone numbers", () => {

@@ -89,7 +89,7 @@ export default async function PeoplePage(props: ExecutionPageProps) {
                     <Pill className={status.tone}>{status.label}</Pill>
                     <span className="text-xs text-muted-foreground">
                       {card.taskId}
-                      {card.week != null && <> · Week {card.week}</>}
+                      {card.weekLabel && <> · {card.weekLabel}</>}
                     </span>
                     {waitingTasks.has(card.taskId) && (
                       <span className="text-xs font-medium text-amber-800">Answer it above</span>

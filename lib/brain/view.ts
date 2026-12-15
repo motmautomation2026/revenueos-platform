@@ -89,6 +89,8 @@ export type TaskCard = {
   actor: "tool" | "person";
   outputType: string;
   week: number | null;
+  /** What to print for its week: "Batch 1 — week of 14 Dec", "Month plan · <note>", or (old runs) "Week 2" / null. */
+  weekLabel: string | null;
   status: TaskStatus;
   column: ColumnKey;
   /** The target as the plan words it, e.g. "150 to 200 accounts". */
@@ -181,11 +183,14 @@ export type ExecutionView = {
   counts: { total: number; done: number };
   kpis: Kpi[];
   columns: { key: ColumnKey; title: string; hint: string; cards: TaskCard[] }[];
-  weeks: { week: number | null; cards: TaskCard[] }[];
+  /** "By week" lanes: one per weekly batch (+ "Month plan"), or per plan week in old runs. */
+  weeks: { label: string; cards: TaskCard[] }[];
   openDecisions: DecisionCard[];
   review: ReviewView | null;
   /** The Brain's Monday reviews of each week (read-only), newest first. */
-  weeklyReviews: { week: number | null; at: string; text: string; behind: string | null }[];
+  weeklyReviews: { week: number | null; label: string | null; at: string; text: string; behind: string | null }[];
+  /** The run's weekly batches (W{n} task ids), with the Monday each was planned for. Empty for old runs. */
+  batches: { n: number; weekStart: string | null; label: string }[];
   /** The manager's note from the latest Monday review (null before the first one). */
   managerNote: ManagerNote | null;
   plan: {
@@ -201,6 +206,8 @@ export type ExecutionView = {
 
 export type ManagerNote = {
   week: number | null;
+  /** "Batch 2 — week of 21 Dec" when the run has that batch; null = show the old "week {n}". */
+  label: string | null;
   at: string;
   /** The month's target (interested leads) and what the month has so far. */
   target: number | null;
@@ -232,8 +239,45 @@ const CLEAN_REASONS: Record<string, string> = {
   no_mx: "email domain takes no mail",
 };
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** The weekly batch number n of a W{n}-… task id (the planner's nth weekly batch of the run); null for any other id. */
+export function batchOf(taskId: string): number | null {
+  const m = /^W(\d+)-/.exec(taskId);
+  return m ? Number(m[1]) : null;
+}
+
+/** "2026-12-14" -> "14 Dec" ("" when not a date). A date-only Monday the Brain already chose in India time. */
+export function dayMonth(isoDate: string | null | undefined): string {
+  const m = /^\d{4}-(\d{2})-(\d{2})/.exec(isoDate ?? "");
+  return m ? `${Number(m[2])} ${MONTHS[Number(m[1]) - 1]}` : "";
+}
+
+/** "Batch 1 — week of 14 Dec". weekStart = the batch's Monday as the weekly planner wrote it (work_order.week_start). */
+export function batchLabel(n: number, weekStart: string | null | undefined): string {
+  const day = dayMonth(weekStart);
+  return day ? `Batch ${n} — week of ${day}` : `Batch ${n}`;
+}
+
+/** Batch n -> its Monday (work_order.week_start of its W{n} tasks). Empty = an old run without weekly batches. */
+export function batchStarts(tasks: Pick<BrainTaskRow, "task_id" | "work_order">[]): Map<number, string | null> {
+  const starts = new Map<number, string | null>();
+  for (const task of tasks) {
+    const n = batchOf(task.task_id);
+    if (n != null && !starts.get(n)) starts.set(n, str(obj(task.work_order).week_start) || null);
+  }
+  return starts;
+}
+
+/** A review's batch label, or null when the run has no W{n} tasks (old runs keep "Week {n}"). */
+const reviewLabel = (week: number | null, starts: Map<number, string | null>) =>
+  week != null && starts.has(week) ? batchLabel(week, starts.get(week)) : null;
+
 /** The latest weekly_review as the manager's note card (tolerant: older reviews lack some parts). */
-export function managerNoteOf(decisions: BrainDecisionRow[]): ManagerNote | null {
+export function managerNoteOf(
+  decisions: BrainDecisionRow[],
+  starts: Map<number, string | null> = new Map()
+): ManagerNote | null {
   const row = [...decisions].reverse().find((d) => d.kind === "weekly_review");
   if (!row) return null;
   const q = obj(row.question);
@@ -244,6 +288,7 @@ export function managerNoteOf(decisions: BrainDecisionRow[]): ManagerNote | null
   const channels = obj(obj(q.manager).channels);
   return {
     week: num(q.week),
+    label: reviewLabel(num(q.week), starts),
     at: row.answered_at ?? row.created_at,
     target,
     soFar,
@@ -507,6 +552,20 @@ export function buildExecutionView(input: {
     callsOf.set(call.task_row_id, [...(callsOf.get(call.task_row_id) ?? []), view]);
   }
 
+  const starts = batchStarts(tasks);
+  // A run with weekly batches: W{n} tasks show their batch, every other task is the month plan (never a week number).
+  const weekLabelOf = (task: BrainTaskRow): { lane: string; label: string | null; sort: number } => {
+    const n = batchOf(task.task_id);
+    if (n != null) return { lane: batchLabel(n, starts.get(n)), label: batchLabel(n, starts.get(n)), sort: n };
+    if (starts.size) {
+      const note = task.status === "stopped" ? str(task.last_error) : "";
+      return { lane: "Month plan", label: note ? `Month plan · ${note}` : "Month plan", sort: 1e6 };
+    }
+    return task.week == null
+      ? { lane: "No week set", label: null, sort: 1e7 }
+      : { lane: `Week ${task.week}`, label: `Week ${task.week}`, sort: task.week };
+  };
+
   const cards: TaskCard[] = tasks.map((task) => {
     const order = obj(task.work_order);
     const result = obj(task.result);
@@ -520,6 +579,7 @@ export function buildExecutionView(input: {
       actor: isToolAgent(task.agent) ? "tool" : "person",
       outputType: task.output_type,
       week: task.week,
+      weekLabel: weekLabelOf(task).label,
       status: task.status,
       column: COLUMN_OF[task.status] ?? "next",
       targetText: str(order.target),
@@ -544,8 +604,11 @@ export function buildExecutionView(input: {
     };
   });
 
-  const byWeek = new Map<number | null, TaskCard[]>();
-  for (const card of cards) byWeek.set(card.week, [...(byWeek.get(card.week) ?? []), card]);
+  const byWeek = new Map<string, { sort: number; cards: TaskCard[] }>();
+  tasks.forEach((task, i) => {
+    const { lane, sort } = weekLabelOf(task);
+    byWeek.set(lane, { sort, cards: [...(byWeek.get(lane)?.cards ?? []), cards[i]] });
+  });
 
   const kpis: Kpi[] = cards
     .filter((c) => c.actor === "tool" && c.achieved != null)
@@ -593,8 +656,8 @@ export function buildExecutionView(input: {
     kpis,
     columns: COLUMNS.map((column) => ({ ...column, cards: cards.filter((c) => c.column === column.key) })),
     weeks: [...byWeek.entries()]
-      .sort(([a], [b]) => (a ?? 99) - (b ?? 99))
-      .map(([week, weekCards]) => ({ week, cards: weekCards })),
+      .sort(([, a], [, b]) => a.sort - b.sort)
+      .map(([label, lane]) => ({ label, cards: lane.cards })),
     openDecisions: decisions.filter((d) => d.status === "open").map((d) => decisionCard(d, taskIdOf, taskOf)),
     review,
     weeklyReviews: decisions
@@ -604,12 +667,16 @@ export function buildExecutionView(input: {
         const q = obj(d.question);
         return {
           week: num(q.week),
+          label: reviewLabel(num(q.week), starts),
           at: d.answered_at ?? d.created_at,
           text: str(q.text) || str(d.reason),
           behind: str(obj(q.numbers).first_behind) || null,
         };
       }),
-    managerNote: managerNoteOf(decisions),
+    batches: [...starts.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([n, weekStart]) => ({ n, weekStart, label: batchLabel(n, weekStart) })),
+    managerNote: managerNoteOf(decisions, starts),
     plan: {
       objectives: strings(plan.objectives),
       blocked: strings(plan.blocked_items),

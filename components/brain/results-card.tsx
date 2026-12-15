@@ -14,12 +14,15 @@ export function ResultsCard({
   data,
   target,
   unit,
+  batch,
   canEdit,
 }: {
   projectId: string;
   data: ResultsData;
   target: number | null;
   unit: string;
+  /** This week's weekly batch, "Batch 1 — week of 14 Dec" (null: none / an old run). */
+  batch?: string | null;
   canEdit: boolean;
 }) {
   const { results, signups } = data;
@@ -58,7 +61,7 @@ export function ResultsCard({
         </p>
       ) : (
         <>
-          <ResultsTable title="This week" lines={results.lines} pick={(l) => l.week} />
+          <ResultsTable title={batch ? `This week · ${batch}` : "This week"} lines={results.lines} pick={(l) => l.week} />
           <ResultsTable title="Month to date" lines={results.lines} pick={(l) => l.month} />
         </>
       )}

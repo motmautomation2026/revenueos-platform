@@ -109,7 +109,7 @@ function Card({ card, showStatus, onOpen }: { card: TaskCard; showStatus: boolea
         <ActorTag card={card} />
         <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
           {card.taskId}
-          {!showStatus && card.week != null && <> · Week {card.week}</>}
+          {!showStatus && card.weekLabel && <> · {card.weekLabel}</>}
         </span>
       </div>
       <p className="line-clamp-3 text-sm leading-snug font-medium">{card.title}</p>
@@ -160,8 +160,8 @@ export function ExecutionBoard({
           cards: column.cards,
         }))
       : weeks.map((week) => ({
-          key: `week-${week.week}`,
-          title: week.week == null ? "No week set" : `Week ${week.week}`,
+          key: `week-${week.label}`,
+          title: week.label,
           hint: "",
           tone: "bg-muted/60",
           cards: week.cards,
@@ -230,7 +230,7 @@ export function ExecutionBoard({
                 </span>
                 <span className="text-xs text-muted-foreground">
                   {open.taskId}
-                  {open.week != null && <> · Week {open.week}</>}
+                  {open.weekLabel && <> · {open.weekLabel}</>}
                   {open.tier && <> · {open.tier}</>}
                 </span>
               </div>

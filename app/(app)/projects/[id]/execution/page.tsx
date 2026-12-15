@@ -183,6 +183,7 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
           data={ownProduct ? results : { ...results, signups: null }}
           target={view.plan.target}
           unit={view.plan.goalUnit}
+          batch={view.batches.find((b) => b.weekStart === results.monday)?.label ?? null}
           canEdit={project.owner_id === user.id}
         />
       ) : (
@@ -428,7 +429,7 @@ function ManagerNoteCard({ note }: { note: NonNullable<ExecutionView["managerNot
   return (
     <section aria-label="Manager's note" className="grid gap-3 rounded-xl border p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold">Manager&apos;s note{note.week ? ` · week ${note.week}` : ""}</h2>
+        <h2 className="font-semibold">Manager&apos;s note{note.label ? ` · ${note.label}` : note.week ? ` · week ${note.week}` : ""}</h2>
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           {status && <Pill className={status.tone}>{status.label}</Pill>}
           <span>{dateTime.format(new Date(note.at))}</span>
@@ -525,7 +526,7 @@ function WeeklyReviews({ items }: { items: ExecutionView["weeklyReviews"] }) {
         {items.map((item, i) => (
           <li key={`${item.week}-${i}`} className="grid gap-1 rounded-xl border p-3 text-sm">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>{item.week ? `Week ${item.week}` : "Week"}{item.behind ? ` · behind at: ${item.behind}` : ""}</span>
+              <span>{item.label ?? (item.week ? `Week ${item.week}` : "Week")}{item.behind ? ` · behind at: ${item.behind}` : ""}</span>
               <span>{dateTime.format(new Date(item.at))}</span>
             </div>
             <p className="leading-relaxed">{item.text}</p>

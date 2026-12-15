@@ -140,3 +140,13 @@ repo, no patch sync): edit it directly.
 - **Test & connect saves the email-tool link** (`emailAccountLink`): `email_client_reference` = brain key and
   `email_user_email` = login, only when empty (a reused account is never changed). Older projects:
   `npx tsx scripts/backfill-email-link.mts --dry-run`, then without the flag.
+
+## Batch labels (display only, 2026-12-15)
+
+- A weekly batch and its tasks always show as **"Batch {n} — week of {Monday}"** (`lib/brain/view.ts batchLabel`):
+  n from the `W{n}-…` task id, the Monday from its `work_order.week_start` (the planner's date, India time). Never
+  `brain_plan_tasks.week` (that is the week of the month plan: W1 can be week 2). In a run with W tasks every other
+  task shows "Month plan" (+ its stop note, e.g. "replaced by weekly batches"). Runs without W ids keep "Week {n}".
+  Used by the task board (+ "By week" lanes), People, Manager's note, Monday reviews and Results ("This week · Batch …").
+  The approval screen's campaign schedule says "Week of 14 Dec" (no batch number: it is only known once planned).
+  Task ids and `week` are never renamed.
