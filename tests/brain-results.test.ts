@@ -16,7 +16,7 @@ import { managerNoteOf, type BrainDecisionRow } from "../lib/brain/view";
 // Wed 16 Dec 2026 12:00 India time: the week starts Mon 14 Dec, the month 1 Dec (India midnight = 18:30 UTC before).
 const NOW = new Date("2026-12-16T06:30:00Z");
 
-const row = (task_id: string | null, channel: string, first_at: string, over: Partial<ResultLeadRow> = {}): ResultLeadRow => ({
+const row = (task_id: string | null, channel: string, first_at: string | null, over: Partial<ResultLeadRow> = {}): ResultLeadRow => ({
   task_id,
   channel,
   delivered: true,

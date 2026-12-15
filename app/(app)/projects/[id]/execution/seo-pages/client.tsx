@@ -153,6 +153,15 @@ export function CreatePseoProject({
             Build SEO pages onto an existing website — the customer&apos;s own live site. Paste its URL; we read it, then you
             plan pages below. You&apos;ll connect publishing for it from the Publishing card.
           </p>
+          {hasLandings && (
+            <p className="flex items-start gap-1.5 rounded-lg bg-amber-500/5 px-3 py-2 text-xs text-amber-700 dark:text-amber-500">
+              <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+              Pages only confirm as <span className="font-medium">Live</span> when they&apos;re published onto the exact domain
+              you enter here. If you&apos;ll publish onto a landing page you built here, use{" "}
+              <span className="font-medium">Build onto a landing page instead</span> — it wires everything and avoids a
+              domain mismatch.
+            </p>
+          )}
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="grid gap-1 text-sm">
               <span className="font-medium">Website URL</span>
@@ -322,15 +331,28 @@ function targetStatusTone(status: string) {
   return "text-muted-foreground";
 }
 
+/** The hostname of a URL, lower-cased and without a leading www., or null if unparseable. */
+function hostOf(url: string | null | undefined): string | null {
+  const raw = (url ?? "").trim();
+  if (!raw) return null;
+  try {
+    return new URL(raw).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return null;
+  }
+}
+
 /** Connect / show a site's publishing target. A verified target is required before Publish deploys. */
 export function ConnectPublishTarget({
   projectId,
   targetProjectId,
+  sourceUrl,
   targets,
   landings,
 }: {
   projectId: string;
   targetProjectId: string;
+  sourceUrl: string | null;
   targets: PseoPublishTarget[];
   landings: PseoLandingOption[];
 }) {
@@ -348,6 +370,13 @@ export function ConnectPublishTarget({
   const spec = METHODS.find((m) => m.value === method) ?? METHODS[0];
   const set = (k: string, v: string) => setValues((prev) => ({ ...prev, [k]: v }));
   const chosenLanding = landings.find((l) => l.id === landingId) ?? null;
+
+  // The live-check is keyed to the site's own source URL. If we publish onto a landing on a
+  // DIFFERENT domain, pages commit + deploy fine but never confirm "Live" (the check keeps probing
+  // the old domain). Connecting here can't realign the source, so warn and point to the reliable path.
+  const sourceHost = hostOf(sourceUrl);
+  const landingHost = hostOf(chosenLanding?.liveUrl);
+  const domainMismatch = Boolean(sourceHost && landingHost && sourceHost !== landingHost);
 
   const connectLanding = () => {
     setError(null);
@@ -434,15 +463,35 @@ export function ConnectPublishTarget({
                 </option>
               ))}
             </select>
-            {chosenLanding && (
+            {chosenLanding && !domainMismatch && (
               <span className="text-xs text-muted-foreground">
                 Commits pages to <span className="font-medium text-foreground">{chosenLanding.owner}/{chosenLanding.repo}</span> and
                 redeploys it — no repo or token to enter.
               </span>
             )}
           </label>
+          {domainMismatch && chosenLanding && (
+            <div className="grid gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/5 p-3 text-xs">
+              <p className="flex items-start gap-1.5 font-medium text-amber-700 dark:text-amber-500">
+                <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                This site was built from <span className="font-semibold">{sourceHost}</span>, but this landing serves{" "}
+                <span className="font-semibold">{landingHost}</span>.
+              </p>
+              <p className="text-muted-foreground">
+                Pages would commit and deploy, but never show as <span className="font-medium text-foreground">Live</span> — the
+                live-check keeps looking at {sourceHost}. The reliable fix is to add the site fresh with{" "}
+                <span className="font-medium text-foreground">Add an SEO site → Build onto a landing page</span>, which sets the
+                source to the landing&apos;s own URL.
+              </p>
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={connectLanding} disabled={pending || !landingId} className={cn(primaryButton, "py-1.5")}>
+            <button
+              type="button"
+              onClick={connectLanding}
+              disabled={pending || !landingId || domainMismatch}
+              className={cn(primaryButton, "py-1.5")}
+            >
               {pending ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Plug className="size-4" aria-hidden />}
               Connect this landing page
             </button>
