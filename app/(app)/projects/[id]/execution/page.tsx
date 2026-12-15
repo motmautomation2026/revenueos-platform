@@ -23,7 +23,10 @@ import { RequestPanel } from "@/components/brain/request-panel";
 import { RunModeCard } from "@/components/brain/run-mode-card";
 import { AutoApproveCard } from "@/components/brain/auto-approve-card";
 import { ChannelsCard } from "@/components/brain/channels-card";
+import { SeoChannelCard } from "@/components/brain/seo-channel-card";
 import { loadChannels } from "@/lib/brain/channels-store";
+import { loadSeoChannel } from "@/lib/brain/seo-channel-store";
+import { LANDING_CHANNEL } from "@/lib/checklist-channels";
 import { loadSetupGaps } from "@/lib/brain/setup";
 import { readStaging } from "@/lib/brain/staging";
 import { readAutoApprove } from "@/lib/brain/auto-approve";
@@ -67,6 +70,10 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
   const channelsCard = channels.available && (
     <ChannelsCard projectId={project.id} saved={channels.channels} planNote={channels.planNote} />
   );
+  // The "Landing page + pSEO" channel spans two human-driven tools; show a guided status card only when
+  // it's ticked. Read both tools lazily (not in the Promise.all) so projects without it skip the reads.
+  const seoChannel = channels.channels.includes(LANDING_CHANNEL) ? await loadSeoChannel(project.id) : null;
+  const seoChannelCard = seoChannel && <SeoChannelCard view={seoChannel} />;
   // Never-block (Build 2): only when no ticked channel can send at all; one missing sender only waits.
   const accountsHref = gaps.nothingCanSend ? credentialsHref(project.id) : undefined;
   const saved = readStaging(project);
@@ -80,6 +87,7 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
       return (
         <div className="grid gap-6">
           {channelsCard}
+          {seoChannelCard}
           <RequestPanel
             projectId={project.id}
             request={request.view}
@@ -174,6 +182,8 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
       </div>
 
       {channelsCard}
+
+      {seoChannelCard}
 
       {view.managerNote && <ManagerNoteCard note={view.managerNote} />}
 
