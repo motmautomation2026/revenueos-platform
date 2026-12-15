@@ -7,6 +7,7 @@ import { credentialsKey, decryptSecret, encryptSecret } from "@/lib/credentials-
 import { emailCeiling, readLimits, whatsappCeiling, type Ceiling, type SendingLimits } from "@/lib/sending-limits";
 import {
   CALL_ADDRESS,
+  emailAccountIdentity,
   emailAccountLink,
   CALL_SECRET_COLUMNS,
   mergeCallSecrets,
@@ -203,13 +204,14 @@ async function mailboxStates(ids: string[]): Promise<Map<string, string>> {
  * "Test & connect": hand the mailbox to the email tool's provisioning (POST /integrations/revenueos/users with an
  * `smtp` block). A project with no email-tool account yet gets it created first, in the same call, under exactly
  * the identity the Brain uses for a new account (run_for.environment_for: reference = the brain key, user = the
- * customer email, workspace = the customer name, first password = workspace_password), so the Brain's later launch
- * finds the same account. Saved only when the tool says connected / updated.
+ * customer email, workspace = the customer name, first password = workspace_password; lib/credentials.ts
+ * emailAccountIdentity, stored values first), so the Brain's later launch finds the same account. Saved only when the tool says connected / updated.
  */
 export async function testAndConnectMailbox(projectId: string, userId: string, input: MailboxInput, id?: string): Promise<Result> {
   const key = credentialsKey();
   if (!key) return { ok: false, error: NOT_CONFIGURED };
-  const existing = id ? (await rows(projectId, "email"))?.find((row) => row.id === id && !row.removed_at) : undefined;
+  const mailboxes = (await rows(projectId, "email")) ?? [];
+  const existing = id ? mailboxes.find((row) => row.id === id && !row.removed_at) : undefined;
   if (id && !existing) return { ok: false, error: "That mailbox is not there any more. Reload the page." };
   const address = input.email.trim().toLowerCase();
   if (existing && existing.address !== address) {
@@ -231,22 +233,19 @@ export async function testAndConnectMailbox(projectId: string, userId: string, i
       workspace_password: string | null;
     }>(),
   ]);
-  const reference = (project?.brain_customer_key ?? "").trim();
-  const login = (project?.customer_email ?? "").trim().toLowerCase();
-  const reused = (account?.email_client_reference ?? "").trim();
-  if (reused && reused !== reference) {
-    return { ok: false, error: `This project uses an existing email account (${reused}). Add mailboxes on the project that owns it.` };
+  if (!project) return { ok: false, error: "That project is not there any more." };
+  const brainKey = (project.brain_customer_key ?? "").trim();
+  const identity = emailAccountIdentity(project, account, mailboxes);
+  if (identity.reference && identity.reference !== brainKey) {
+    return { ok: false, error: `This project uses an existing email account (${identity.reference}). Add mailboxes on the project that owns it.` };
   }
-  if (!reference) return { ok: false, error: "This project has no Brain key yet. Ask the administrator." };
-  if (!login) return { ok: false, error: "Add the client's email on the project's Edit page first: it is the email account's login." };
+  if (!brainKey) return { ok: false, error: "This project has no Brain key yet. Ask the administrator." };
+  if (!identity.email) return { ok: false, error: "Add the client's email on the project's Edit page first: it is the email account's login." };
 
   const pub: MailboxPublic = { name: input.name.trim(), email: address, host: input.host.trim(), security: input.security, imapHost: input.imapHost.trim() };
   const workspacePassword = (account?.workspace_password ?? "").trim();
   const { status, reply } = await callEmailTool("POST", "/integrations/revenueos/users", {
-    reference,
-    email: login,
-    workspace_name: project!.customer_name,
-    role: "ADMIN",
+    ...identity,
     ...(workspacePassword ? { password: workspacePassword } : {}),
     smtp: smtpBlock(pub, password),
   });
@@ -262,7 +261,8 @@ export async function testAndConnectMailbox(projectId: string, userId: string, i
       project_id: projectId,
       channel: "email",
       address,
-      public: { ...pub, workspaceId: String(reply.workspace_id ?? ""), mailboxId: String(reply.mailbox_id ?? "") },
+      // workspaceName: the identity sent, so later calls (and the Brain's launch) repeat it even if the project is renamed.
+      public: { ...pub, workspaceId: String(reply.workspace_id ?? ""), mailboxId: String(reply.mailbox_id ?? ""), workspaceName: identity.workspace_name },
       secret: encryptSecret(JSON.stringify({ password }), key),
       status: "connected",
       last_error: null,
@@ -276,7 +276,7 @@ export async function testAndConnectMailbox(projectId: string, userId: string, i
   if (error) return { ok: false, error: "The mailbox connected, but it could not be saved here. Try again." };
   // The account now exists in the email tool under `reference`: save that link (only when missing) so the Brain and
   // brain_email_mailboxes find it. A failure only leaves the old state: scripts/backfill-email-link.mts repairs it.
-  const link = emailAccountLink(account, reference, login);
+  const link = emailAccountLink(account, identity.reference, identity.email);
   if (link) {
     await admin.from("revenueos_brain_accounts").upsert({ project_id: projectId, updated_by: userId, ...link }, { onConflict: "project_id" });
   }

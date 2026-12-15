@@ -331,6 +331,12 @@ def stored_mailbox_ids(stored: dict | None) -> list[str]:
             if not m.get("removed_at") and m.get("status") == "connected" and (m.get("public") or {}).get("mailboxId")]
 
 
+def stored_workspace_name(stored: dict | None) -> str | None:
+    """The workspace_name Test & connect provisioned the email account with (public.workspaceName), or None."""
+    return next(((m.get("public") or {}).get("workspaceName") for m in (stored or {}).get("email") or []
+                 if (m.get("public") or {}).get("workspaceName")), None)
+
+
 def read_email_style(client, project_id: str) -> str | None:
     """The project's email style from the Credentials tab (0023), or None (not chosen, or no column yet)."""
     try:
@@ -460,7 +466,8 @@ def read_setup(client, project_id: str) -> dict:
     return {"accounts": accounts, "sender": read_sender(client, project_id, stored),
             "customer_email": read_customer_email(client, project_id), "staging": read_staging(client, project_id),
             "caller_line": read_caller_line(client, project_id, stored), "project": read_project_type(client, project_id),
-            "mailbox_ids": stored_mailbox_ids(stored), "sending_limits": read_sending_limits(client, project_id)}
+            "mailbox_ids": stored_mailbox_ids(stored), "sending_limits": read_sending_limits(client, project_id),
+            "email_workspace_name": stored_workspace_name(stored)}
 
 
 def read_accounts(client, project_id: str) -> dict | None:
@@ -579,7 +586,8 @@ def environment_for(selection: dict, dotenv_customer_key: str | None, accounts: 
                     sender: dict | None = None, customer_email: str | None = None,
                     staging: dict | None = None, test_mode: bool | None = None,
                     caller_line: dict | None = None, project: dict | None = None,
-                    mailbox_ids: list[str] | None = None, sending_limits: dict | None = None) -> dict:
+                    mailbox_ids: list[str] | None = None, sending_limits: dict | None = None,
+                    email_workspace_name: str | None = None) -> dict:
     """
     The values the scripts read, for the chosen project. The customer's naming settings in .env
     are kept only when .env was written for this same customer; for any other customer they are
@@ -669,7 +677,26 @@ def environment_for(selection: dict, dotenv_customer_key: str | None, accounts: 
             "SMTP_DISPLAY_NAME": sender["name"], "SMTP_IMAP_HOST": sender["imap_host"],
             "EMAIL_CAMPAIGN_TYPE": sender["campaign_type"],
         })
+    values.update(email_identity(values, selection, customer_email, email_workspace_name))
     return values
+
+
+def email_identity(values: dict, selection: dict, customer_email: str | None, stored_name: str | None) -> dict:
+    """
+    The email-tool account's login and workspace name for its reference, the SAME rule as Test & connect
+    (platform lib/credentials.ts emailAccountIdentity): the tool answers 409 to any other email, role or
+    workspace_name for a reference. Stored values first (the account's login; the workspace name Test & connect
+    saved), else the project's customer email / customer name for an account under this project's own key.
+    A reused account (another reference) with no stored name keeps "" = email_tool's legacy default.
+    No account reference here (CLIENT_REFERENCE from .env, or none): nothing changes.
+    """
+    reference = values.get("CLIENT_REFERENCE")
+    if not reference:
+        return {}
+    own = reference == selection["customer_key"]
+    return {"EMAIL_TOOL_USER_EMAIL": (values.get("EMAIL_TOOL_USER_EMAIL") or customer_email or "").strip().lower(),
+            "EMAIL_WORKSPACE_NAME": (stored_name or "").strip()
+                                    or (selection["customer_name"].strip() if own else "")}
 
 
 def dotenv_customer_key() -> str | None:
@@ -1445,7 +1472,8 @@ def selftest() -> None:
     setup = read_setup(sender_client, new["id"])
     expect("one read gives a customer's whole setup",
            setup == {"accounts": None, "sender": sender, "customer_email": "owner@new.co", "staging": None,
-                     "caller_line": None, "project": None, "mailbox_ids": [], "sending_limits": None})
+                     "caller_line": None, "project": None, "mailbox_ids": [], "sending_limits": None,
+                     "email_workspace_name": None})
 
     # ---- the Credentials tab first (revenueos_project_credentials), the old fields as fallback ----
     from credentials_crypto import VECTOR_KEY, encrypt_secret, credentials_key
@@ -1565,6 +1593,23 @@ def selftest() -> None:
     expect("a customer with an existing email account keeps it: no mailbox details are sent",
            kept["CLIENT_REFERENCE"] == "client-new" and kept["SMTP_HOST"] == "" and kept["SMTP_PASSWORD"] == ""
            and kept["EMAIL_WORKSPACE_NAME"] == "")
+    # QuickICP (15 Dec): Test & connect provisioned quickicp-7d996e as (naitikp666@gmail.com, ADMIN, "quickicp");
+    # the backfilled reference then made the launch send the understanding's name -> 409. Same identity now
+    # (tests/credentials.test.ts checks Test & connect's side with the same values).
+    icp = {"project_id": new["id"], "customer_key": "quickicp-7d996e", "customer_name": " quickicp "}
+    icp_accounts = {"email_client_reference": "quickicp-7d996e", "email_user_email": "naitikp666@gmail.com"}
+    launched = environment_for(icp, "old-co", icp_accounts, sender, "naitikp666@gmail.com")
+    expect("an account under the project's own key gets Test & connect's identity, though its reference is already set",
+           (launched["CLIENT_REFERENCE"], launched["EMAIL_TOOL_USER_EMAIL"], launched["EMAIL_WORKSPACE_NAME"])
+           == ("quickicp-7d996e", "naitikp666@gmail.com", "quickicp") and launched["SMTP_HOST"] == "")
+    expect("the workspace name Test & connect saved wins over a renamed project",
+           environment_for({**icp, "customer_name": "QuickICP Inc"}, "old-co", icp_accounts, None, None,
+                           email_workspace_name="quickicp")["EMAIL_WORKSPACE_NAME"] == "quickicp"
+           and stored_workspace_name({"email": [{"public": {}}, {"public": {"workspaceName": "quickicp"}}]}) == "quickicp"
+           and stored_workspace_name(None) is None)
+    expect("an account with a reference but no stored login uses the customer email, as Test & connect does",
+           environment_for(icp, "old-co", {"email_client_reference": "quickicp-7d996e"}, None,
+                           "naitikp666@gmail.com")["EMAIL_TOOL_USER_EMAIL"] == "naitikp666@gmail.com")
     expect("without sender details nothing is inherited from another customer",
            all(given[setting] == "" for setting in SENDER_SETTINGS) and all(other[setting] == "" for setting in SENDER_SETTINGS))
 

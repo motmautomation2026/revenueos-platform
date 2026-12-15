@@ -104,3 +104,25 @@ test("Test & connect saves the email-tool link only when it is missing; a reused
   assert.equal(emailAccountLink({ email_client_reference: "other-project", email_user_email: null }, "k", "l@x.co"), null);
   assert.equal(emailAccountLink(null, "", "l@x.co"), null);
 });
+
+test("Test & connect sends the email-tool identity the Brain's launch sends (QuickICP, 15 Dec 409)", async () => {
+  const { emailAccountIdentity } = await import("../lib/credentials");
+  const project = { customer_name: " quickicp ", customer_email: "NaitikP666@gmail.com", brain_customer_key: "quickicp-7d996e" };
+  const account = { email_client_reference: "quickicp-7d996e", email_user_email: "naitikp666@gmail.com" };
+  // brain/run_for.py selftest expects these same values from environment_for -> the launch's `user` block.
+  const quickicp = { reference: "quickicp-7d996e", email: "naitikp666@gmail.com", workspace_name: "quickicp", role: "ADMIN" };
+  assert.deepEqual(emailAccountIdentity(project, account, []), quickicp);
+  assert.deepEqual(emailAccountIdentity(project, null, []), quickicp, "first Test & connect: the project's own values");
+  // Stored values win, so a renamed project or edited customer email still matches the existing account.
+  assert.deepEqual(
+    emailAccountIdentity({ ...project, customer_name: "QuickICP Inc", customer_email: "new@x.co" }, account, [
+      { public: null },
+      { public: { workspaceName: "quickicp" } },
+    ]),
+    quickicp
+  );
+  // A reused account with no stored name: "" (the launch's legacy default), never this project's name.
+  assert.equal(emailAccountIdentity(project, { email_client_reference: "other-co" }, []).workspace_name, "");
+  const brain = readFileSync("brain/run_for.py", "utf8");
+  assert.ok(brain.includes('("quickicp-7d996e", "naitikp666@gmail.com", "quickicp")'), "the Brain's selftest has the same identity");
+});

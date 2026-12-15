@@ -22,6 +22,8 @@ export type MailboxPublic = {
   imapHost: string;
   workspaceId?: string;
   mailboxId?: string;
+  /** The workspace_name the account was provisioned with (the email tool refuses any other for its reference). */
+  workspaceName?: string;
 };
 
 export type CredentialStatus = "saved" | "connected" | "failed";
@@ -98,6 +100,29 @@ export function isCredentialQuestion(question: { category: string; question: str
  * when empty: an existing reference (the project's own, or another project's it reuses) and login are never changed.
  * null = nothing to write.
  */
+/**
+ * The email-tool account identity: the tool hashes email + role + workspace_name per reference and answers 409 to
+ * any other value (revenueos_email revenueos_provisioning._payload_hash). Test & connect sends exactly this, and the
+ * Brain's launch builds the same (brain/run_for.py email_identity, mirrored rule): stored values first, then the
+ * project's. A reused account (reference not this project's key) with no stored name gets "" = the launch's own
+ * legacy default, so accounts made before this rule keep the name they were made with.
+ */
+export function emailAccountIdentity(
+  project: { customer_name: string; customer_email: string | null; brain_customer_key: string | null },
+  account: { email_client_reference?: string | null; email_user_email?: string | null } | null,
+  mailboxes: { public: Partial<MailboxPublic> | null }[]
+): { reference: string; email: string; workspace_name: string; role: "ADMIN" } {
+  const key = (project.brain_customer_key ?? "").trim();
+  const reference = (account?.email_client_reference ?? "").trim() || key;
+  const stored = mailboxes.map((m) => (m.public?.workspaceName ?? "").trim()).find(Boolean);
+  return {
+    reference,
+    email: ((account?.email_user_email ?? "").trim() || (project.customer_email ?? "").trim()).toLowerCase(),
+    workspace_name: stored || (reference && reference === key ? project.customer_name.trim() : ""),
+    role: "ADMIN",
+  };
+}
+
 export function emailAccountLink(
   account: { email_client_reference?: string | null; email_user_email?: string | null } | null,
   reference: string,
