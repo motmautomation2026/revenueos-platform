@@ -120,15 +120,18 @@ CHANNEL_CODES = {
 }
 OUTREACH = ("email", "whatsapp", "call")
 
-# Buyer personas: the checklist's buyer questions (who raises the need / decides), matched by question words;
-# none answered = the strategy's personas. campaigns.check_campaigns allows only these as contact titles.
-PERSONA_QUESTION = re.compile(r"raises? the need|who decides|decision[- ]?makers?|final decision|who buys|"
-                              r"buyer personas?|buying committee|who signs off", re.IGNORECASE)
+# Buyer personas: ONLY the checklist's "raises the need" and "final decision" buyer questions (by meaning, never by
+# number); a "block or veto" question names blockers, never personas. None answered = the strategy's personas.
+# campaigns.persona_ok blocks purchase / sourcing / plant titles the personas do not name.
+PERSONA_QUESTION = re.compile(r"raises? the need|final decision|makes? the decision|who decides|decision[- ]?makers?",
+                              re.IGNORECASE)
+BLOCKER_QUESTION = re.compile(r"\bblock|\bveto", re.IGNORECASE)
 
 
 def buyer_personas(items: list[dict], strategy: dict) -> list[str]:
     """['Director/Owner', 'Sales Head', ...] from the checklist answers, else the strategy's persona names."""
     found = [part.strip(" .") for i in items if PERSONA_QUESTION.search(i.get("question") or "")
+             and not BLOCKER_QUESTION.search(i.get("question") or "")
              for part in re.split(r"[,;\n]", answer_of(i) or "")]
     if not any(found):
         found = [str(p.get("persona") or "").strip() for p in strategy.get("personas") or []]
@@ -930,14 +933,21 @@ def selftest() -> bool:
                and target_number("150-200 accounts") == 200)
 
         # Buyer personas (QuickICP, 15 Dec): the checklist's buyer answers, else the strategy's persona names
-        buyers = [item("Q-20", "Buyers", "Who in the company raises the need for a lead tool?",
-                       "Director/Owner, Sales Head, Head of Marketing"),
-                  item("Q-21", "Buyers", "Who decides on buying it?", "BD Manager; Territory Manager\nCountry Head"),
+        buyers = [item("B-1", "Buyers", "Who typically raises the need for QuickICP within your target customer "
+                       "companies? (e.g., Sales Head, Business Development Manager)",
+                       "Director / owner, Sales Head, Head of Marketing, Business Development Manager, Territory "
+                       "Manager, Country Head"),
+                  item("B-2", "Buyers", "Who usually makes the final decision to purchase or subscribe to QuickICP in "
+                       "these companies?", "Director or owner in smaller companies; Sales Head or Head of Marketing "
+                       "in larger companies"),
+                  item("B-3", "Buyers", "Who can block or veto the purchase decision for QuickICP?", "finance or accounts head"),
                   item("Q-22", "Ideal customers", "Which industries do they sell to?", "Purchase heads at plants")]
-        expect("buyer personas: the checklist's buyer answers (raises the need / decides), split; other questions "
-               "ignored; none answered = the strategy's personas",
-               buyer_personas(buyers, {}) == ["Director/Owner", "Sales Head", "Head of Marketing", "BD Manager",
-                                              "Territory Manager", "Country Head"]
+        expect("buyer personas (QuickICP live wording): 'raises the need' + 'final decision' answers, split; the "
+               "'block or veto' answer is never a persona; other questions ignored; none = the strategy's personas",
+               buyer_personas(buyers, {}) == ["Director / owner", "Sales Head", "Head of Marketing",
+                                              "Business Development Manager", "Territory Manager", "Country Head",
+                                              "Director or owner in smaller companies",
+                                              "Sales Head or Head of Marketing in larger companies"]
                and buyer_personas(buyers[2:], {"personas": [{"persona": "Sales Head"}]}) == ["Sales Head"]
                and buyer_personas([], {}) == [])
 

@@ -438,12 +438,14 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
 
 - Live (QuickICP, quickicp-7d996e-2026-12): campaign titles were Purchase Head / Sourcing Manager / Plant Head (who
   QuickICP's customers sell to), not its buyer personas; emails asked "Would a sign-up link ... be useful?" with no link.
-- **Personas** = the checklist's buyer answers (question matches `intake_adapter.PERSONA_QUESTION`: raises the need /
-  who decides / decision maker ...), split on `,` `;` newline; none = the strategy's `personas[].persona`. Written to
-  `intake_source.json` `personas` -> `master_agent.intake_project` -> `facts.personas` (FACTS line + a hard rule).
-- **Hard check** (`campaigns.check_campaigns`, `persona_ok`): every campaign title must cover a persona ('Director/Owner'
-  = either) or be part of one; a purchas* / procure* / sourcing / plant title only if a persona names that word. No
-  personas = no check (older projects). The C{k}-CON task carries `personas` (`TASK_KEYS`, kept by W tasks).
+- **Personas** = ONLY the checklist's "raises the need" + "final decision" buyer answers (by meaning,
+  `intake_adapter.PERSONA_QUESTION`; a "block or veto" question = blockers, never personas), split on `,` `;` newline;
+  none = the strategy's `personas[].persona`. Written to `intake_source.json` `personas` -> `master_agent.intake_project`
+  -> `facts.personas` (FACTS line + a hard rule: the ONLY contact roles).
+- **Hard check** (`campaigns.check_campaigns`, `persona_ok`, 2nd round): code blocks ONLY the excluded families, a
+  purchas* / procure* / sourcing / plant title unless a persona names that word. Everything else (VP Sales, Head of BD,
+  Founder ...) is the AI's / the title judge's (role family, personas in context). No personas = no check. The C{k}-CON
+  task carries `personas` (`TASK_KEYS`, kept by W tasks).
 - **Contacts**: titles to search are filtered by `persona_ok` (none left = the personas); the title judge's context gets
   `campaign_titles` + `only_these_buyer_personas`; after the judge, code fails any passed person outside the personas
   (`keep_personas`: the title map is shared across projects, so a cached 'Purchase Head' pass is not trusted).

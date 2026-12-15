@@ -49,9 +49,6 @@ CTA = Literal["signup_link", "book_call", "reply"]
 # Buyer personas (checklist: who raises the need / decides): the ONLY roles a campaign may contact. The roles our
 # customer's buyers buy through (purchase, sourcing, plant ...) are never contacts unless a persona names them.
 BUYING_SIDE = ("purchas", "procure", "sourcing", "plant")
-ROLE_ABBR = {"bd": "business development", "md": "managing director", "ceo": "chief executive officer",
-             "vp": "vice president", "gm": "general manager", "cmo": "chief marketing officer"}
-ROLE_FILLER = {"of", "the", "and", "for", "a", "an", "in", "at", "to"}
 
 
 # ================= SCHEMA (the LLM writes this) =================
@@ -113,28 +110,14 @@ class CampaignPlan(BaseModel):
 
 # ================= PERSONAS (code) =================
 
-def role_words(text: str) -> set[str]:
-    """'Head of BD & Sales' -> {'head', 'business', 'development', 'sales'}."""
-    words = re.findall(r"[a-z0-9]+", (text or "").lower().replace("&", " and "))
-    return {x for w in words for x in ROLE_ABBR.get(w, w).split()} - ROLE_FILLER
-
-
 def persona_ok(title: str, personas: list[str] | None) -> bool:
     """
-    A job title fits the buyer personas: its key words cover a persona ('Director/Owner' = 'Director' or 'Owner'),
-    or it is part of one; a purchase / procurement / sourcing / plant title only when a persona names that word.
-    No personas = every title (older projects).
+    Code blocks ONLY the excluded families: a purchase / procurement / sourcing / plant title, unless a persona names
+    that word. Every other title is the judge's (role family, with the personas in its context). No personas = all.
     """
-    if not personas:
-        return True
-    words = role_words(title)
-    alternatives = [role_words(a) for p in personas for a in re.split(r"/|\bor\b", p, flags=re.IGNORECASE)]
-    alternatives = [a for a in alternatives if a]
-    allowed = set().union(*alternatives) if alternatives else set()
+    words = lambda text: re.findall(r"[a-z]+", (text or "").lower())
     side = lambda found: {b for b in BUYING_SIDE for w in found if w.startswith(b)}
-    if side(words) - side(allowed):
-        return False
-    return bool(words) and any(a <= words or words <= a for a in alternatives)
+    return not personas or not side(words(title)) - side(w for p in personas for w in words(p))
 
 
 # ================= FACTS (code; counts only, never a secret) =================
@@ -333,9 +316,8 @@ def check_campaigns(plan: dict, facts: dict) -> list[str]:
         personas = facts.get("personas") or []
         outside = [t for t in (c.get("segment") or {}).get("titles") or [] if not persona_ok(t, personas)]
         if outside:
-            problems.append(f"{cid} titles {', '.join(repr(t) for t in outside)} are not buyer personas: contact only "
-                            f"these roles: {'; '.join(personas)}. Who our customer's buyers buy through (purchase, "
-                            "sourcing, plant ...) is never a contact.")
+            problems.append(f"{cid} titles {', '.join(repr(t) for t in outside)} are purchase / procurement / sourcing / "
+                            f"plant roles, not buyer personas: contact only these roles: {'; '.join(personas)}.")
         if personas and not (c.get("segment") or {}).get("titles"):
             problems.append(f"{cid} has no titles: use the buyer personas ({'; '.join(personas)}).")
         if facts["project_type"] == "own_product" and any(m.get("cta") != "signup_link" for m in angles):
@@ -875,20 +857,21 @@ def selftest() -> bool:
                                       "titles": ["Purchase Head", "Sourcing Manager", "Plant Head"],
                                       "people_per_company": 2}))
     right = plan_of(campaign(segment={"industries": ["Manufacturing"], "size": "50-500", "cities": ["Pune"],
-                                      "titles": ["Sales Head", "Business Development Manager", "Owner"],
+                                      "titles": ["VP Sales", "Head of Business Development", "Founder"],
                                       "people_per_company": 2}))
     title_problems = [p for p in check_campaigns(wrong, with_personas) if "buyer personas" in p]
     expect("Personas: QuickICP replay titles Purchase Head / Sourcing Manager / Plant Head -> one problem naming all "
-           "three and the allowed personas; persona titles (Sales Head, Business Development Manager, Owner) pass; no personas = no check",
+           "three and the allowed personas; persona-family titles (VP Sales, Head of BD, Founder) pass; no personas = no check",
            len(title_problems) == 1 and all(t in title_problems[0] for t in ("Purchase Head", "Sourcing Manager",
                                                                               "Plant Head", "BD Manager"))
            and not any("persona" in p for p in check_campaigns(right, with_personas))
            and not any("persona" in p for p in check_campaigns(wrong, facts)))
-    expect("Personas: a purchase title passes only when a persona names purchase; 'Director' alone never lets a "
-           "Purchase Director in",
+    expect("Personas: code blocks only purchase / procurement / sourcing / plant (unless a persona names it); "
+           "Head of Business Development, VP Sales, Managing Director, Founder, Marketing Manager pass",
            persona_ok("Purchase Head", ["Purchase Head", "Sales Head"])
-           and not persona_ok("Purchase Director", personas) and persona_ok("Managing Director", personas)
-           and persona_ok("Business Development Manager", personas) and not persona_ok("Procurement Manager", personas))
+           and not persona_ok("Purchase Director", personas) and not persona_ok("Procurement Manager", personas)
+           and all(persona_ok(t, personas) for t in ("Head of Business Development", "VP Sales", "Managing Director",
+                                                      "Founder", "Marketing Manager")))
     master_agent_rules = master_agent.hard_rules(with_personas)
     expect("Personas reach the prompt (FACTS + a hard rule: ONLY these roles, never purchase / plant) and the "
            "contacts task (work order personas)",
