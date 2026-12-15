@@ -207,6 +207,36 @@ def selftest_tools() -> bool:
                result.output["shortfall"] == 5 and result.output["would_request"] == 5 and fake.calls["search"] == 0
                and rows(run, "payload") == [] and t1(run)["status"] == "pending" and not get_decisions(run["id"])[1:])
 
+        # S11. two campaigns in one run: reuse only this campaign's industries, never another campaign's companies
+        from quickicp import CompanyPayload
+        autos = [{**FakeAccountsTools.company(f"auto{i}.test", True), "INDUSTRY": "Automotive", "_id": 800 + i}
+                 for i in range(1, 4)]
+        fake = FakeAccountsTools(existing=autos + existing(4))
+        fake.build_payload = lambda wo: CompanyPayload(industries=wo["audience"]["industries"], locations=["Delhi, India"],
+                                                       company_size=["201-500"], company_count=0, coveredpages=0)
+        fake_judge = fake.judge
+        fake.judge = lambda cs: [{**c, "validation": {**c["validation"], "status": "pass"}} if c["INDUSTRY"] == "Automotive"
+                                 else c for c in fake_judge(cs)]          # Automotive passes the (shared) judge, as live
+        base = {"agent": "QuickICP", "output_type": "accounts", "task_type": "data_build", "week": 1, "depends_on": [],
+                "instructions": ["test"]}
+        wos = [{**base, "work_order_id": "WO-T1", "task_id": "T1", "target": "3 accounts",
+                "campaign": {"id": "C1", "name": "Auto"}, "audience": {"industries": ["Automotive"]}},
+               {**base, "work_order_id": "WO-T2", "task_id": "T2", "target": "6 accounts",
+                "campaign": {"id": "C2", "name": "Distributors"}, "audience": {"industries": ["good", "Automotive"]}}]
+        run, _ = load_run(customer, "2027-11", wos, {"month": "Month 1", "revenue_analysis": {}}, {}, True,
+                          {**proof, "work_orders_count": 2})
+        runs.append(run)
+        WIRED_RUNNERS["quickicp_accounts"] = (real_entry[0], lambda ctx: fake)
+        cmd_run(customer, "2027-11")
+        cmd_run(customer, "2027-11")
+        c1, c2 = get_tasks(run["id"])
+        expect("S11 C1 reuses only its segment: 3 Automotive, 4 other-segment skipped, nothing bought",
+               c1["status"] == "done" and c1["result"]["company_ids"] == [801, 802, 803]
+               and c1["result"]["skipped_other_segment"] == 4 and c1["result"]["bought"] == 0)
+        expect("S11 C2 never reuses C1's companies: 4 reused, 3 skipped (other campaign), the rest bought",
+               c2["status"] == "done" and c2["result"]["reused"] == 4 and c2["result"]["skipped_other_campaign"] == 3
+               and c2["result"]["bought"] >= 2 and not set(c2["result"]["company_ids"]) & {801, 802, 803})
+
         # TEST_TARGET_OVERRIDE (test mode only)
         from runner_quickicp_accounts import runner_target
         os.environ["TEST_TARGET_OVERRIDE"] = "7"

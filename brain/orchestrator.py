@@ -207,7 +207,7 @@ USAGE = """Usage:
   python orchestrator.py review <YYYY-MM>
   python orchestrator.py unlock <YYYY-MM>
   python orchestrator.py close <YYYY-MM> "reason"
-  python orchestrator.py rerun <YYYY-MM> <task id like T4>
+  python orchestrator.py rerun <YYYY-MM> <task id like T4 or W1-C2-ACC>
   <YYYY-MM> may be a revision: 2026-10-r2"""
 
 
@@ -269,7 +269,7 @@ if __name__ == "__main__":
                 cmd_unlock(current_customer(), check_month(args[1]))
             elif command == "close" and len(args) == 3:
                 cmd_close(current_customer(), args[1], args[2])
-            elif command == "rerun" and len(args) == 3 and re.fullmatch(r"T\d+", args[2]):
+            elif command == "rerun" and len(args) == 3 and re.fullmatch(r"T\d+|W\d+-C\d+-[A-Z]+(-[AB])?", args[2]):
                 cmd_rerun(current_customer(), check_month(args[1]), args[2])
             elif command == "decisions":
                 cmd_decisions(current_customer())

@@ -9,7 +9,10 @@ FLOW (each step recorded in brain_tool_calls; see runner_kit.py)
 ----
     1. payload   FREE  keywords (LLM) -> Prospeo exact names -> payload. Done once, then reused.
     2. reuse     FREE  read THIS customer's companies already in Supabase, judge them with this
-                       payload. Done once, then reused.
+                       payload. Done once, then reused. Campaign tasks (work order 'campaign') reuse
+                       only companies whose INDUSTRY is one of this payload's Prospeo industries, and
+                       never one an accounts task of ANOTHER campaign in this run recorded (counts:
+                       skipped_other_segment / skipped_other_campaign). Task-list plans: no filter.
     3. shortfall = target - reused companies that pass. 0 -> NO paid search at all.
     4. rounds    PAID  company search for the shortfall only (round 0 + up to 2 extra rounds,
                        company_loop's next-page / adjust rules). Each search: 'running' row BEFORE
@@ -66,7 +69,8 @@ from company_loop import (MAX_EXTRA_ROUNDS, MAX_USER_RETRIES, TEST_TARGET, LoopS
                           count_passed, rejection_summary, request_size, run_extra_rounds, run_round)
 from quickicp import PAGE_SIZE, TEST_MODE, CompanyPayload, ToolError, clean_domain, save_json
 from runner_kit import RunnerContext, RunnerResult, target_for
-from state_store import finish_step, mark_unknown, owned_rows_output
+from state_store import finish_step, get_tasks, mark_unknown, owned_rows_output
+from validator import industry_key
 
 GOAL_KINDS = ("goal_check", "goal_check_final")
 
@@ -269,13 +273,32 @@ def latest_unconsumed(ctx: RunnerContext, kinds: tuple[str, ...], consumed: list
     return max(found, key=lambda d: d["id"]) if found else None
 
 
-def reuse_check(tools, customer: str) -> dict:
-    """FREE: this customer's companies already in Supabase, judged with the current payload."""
+def reuse_check(tools, customer: str, industries: list[str] | None = None, taken: set[int] = frozenset()) -> dict:
+    """
+    FREE: this customer's companies already in Supabase, judged with the current payload.
+    industries (campaign tasks): only companies in one of THIS payload's Prospeo industries are reused.
+    taken: ids another campaign of this run already uses (never shared between campaigns).
+    existing_domains stays ALL companies, so a skipped one is never bought again.
+    """
     existing = tools.existing_companies(customer)
-    judged = tools.judge(existing) if existing else []
+    wanted = {industry_key(i) for i in industries} if industries is not None else None
+    same_segment = [c for c in existing if wanted is None or industry_key(c.get("INDUSTRY")) in wanted]
+    free = [c for c in same_segment if c["_id"] not in taken]
+    judged = tools.judge(free) if free else []
     passed = [c for c in judged if c["validation"]["status"] == "pass"]
     return {"existing": len(existing), "passed": len(passed), "passed_ids": [c["_id"] for c in passed],
+            "skipped_other_segment": len(existing) - len(same_segment),
+            "skipped_other_campaign": len(same_segment) - len(free),
             "existing_domains": sorted({clean_domain(c.get("WEBSITE")) for c in existing if c.get("WEBSITE")})}
+
+
+def other_campaign_ids(ctx: RunnerContext) -> set[int]:
+    """Company ids recorded by accounts tasks of ANOTHER campaign in this run (same campaign, later week = allowed)."""
+    mine = (ctx.task["work_order"].get("campaign") or {}).get("id")
+    return {i for t in get_tasks(ctx.run["id"])
+            if t["id"] != ctx.task["id"] and t["output_type"] == "accounts"
+            and (t["work_order"].get("campaign") or {}).get("id") != mine
+            for i in ((t.get("result") or {}).get("company_ids") or [])}
 
 
 def run_quickicp_accounts(ctx: RunnerContext, tools) -> RunnerResult:
@@ -296,7 +319,10 @@ def run_quickicp_accounts(ctx: RunnerContext, tools) -> RunnerResult:
     payload = CompanyPayload.model_validate(
         ctx.free_call("payload", lambda: tools.build_payload(task["work_order"]).model_dump()))
     tools.save_payload(payload)
-    reuse = ctx.free_call("reuse", lambda: reuse_check(tools, customer), tool="supabase")
+    campaign = bool(task["work_order"].get("campaign"))      # task-list plans keep the old reuse (no filter)
+    reuse = ctx.free_call("reuse", lambda: reuse_check(
+        tools, customer, payload.industries if campaign else None,
+        other_campaign_ids(ctx) if campaign else set()), tool="supabase")
     shortfall = max(0, target - reuse["passed"])
 
     if ctx.dry:
@@ -304,11 +330,15 @@ def run_quickicp_accounts(ctx: RunnerContext, tools) -> RunnerResult:
         would = request_size(shortfall) if shortfall else 0
         lines = [f"Target:                 {target}",
                  f"Already in Supabase:    {reuse['existing']} companies for this customer, {reuse['passed']} pass the judge",
+                 f"Not reused:             {reuse.get('skipped_other_segment', 0)} other segment, "
+                 f"{reuse.get('skipped_other_campaign', 0)} used by another campaign of this run",
                  f"Shortfall:              {shortfall}",
                  f"Would buy:              {would} companies (about {pages} page(s) of 25)" if shortfall
                  else "Would buy:              NOTHING (reuse covers the target)"]
         return RunnerResult("dry", achieved=reuse["passed"], target=target,
                             output={"existing": reuse["existing"], "reused_passing": reuse["passed"],
+                                    "skipped_other_segment": reuse.get("skipped_other_segment", 0),
+                                    "skipped_other_campaign": reuse.get("skipped_other_campaign", 0),
                                     "shortfall": shortfall, "would_request": would, "pages": pages, "lines": lines})
 
     # Progress and loop state from the latest snapshot
@@ -397,7 +427,9 @@ def run_quickicp_accounts(ctx: RunnerContext, tools) -> RunnerResult:
     achieved = reuse["passed"] + len(new_passed)
     output = owned_rows_output(ctx.run, company_ids=reuse["passed_ids"] + list(saved["ids"].values()),
                                achieved=achieved, target=target, reused=reuse["passed"], bought=len(new_passed),
-                               shortfall=max(0, target - achieved), searches=len(ctx.steps("search")))
+                               shortfall=max(0, target - achieved), searches=len(ctx.steps("search")),
+                               skipped_other_segment=reuse.get("skipped_other_segment", 0),
+                               skipped_other_campaign=reuse.get("skipped_other_campaign", 0))
     note = (f"{achieved} of {target}: {reuse['passed']} reused, {len(new_passed)} new"
             + (f", short by {target - achieved} (continued by a human)" if achieved < target else ""))
     return RunnerResult.done(achieved, target, output, note)

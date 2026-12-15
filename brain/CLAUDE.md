@@ -453,3 +453,14 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   `You can sign up here: <link>`); signed with the sender's name (`SMTP_DISPLAY_NAME`, else `Team <display>`).
   Samples without the link (`sample_problems(..., link)`) go back to the tool by code (one feedback per batch, key
   `<ref>:feedback:link:<batch>`, counts as a round) before anyone sees them; no rounds left = shown with failed checks.
+
+## Accounts reuse per campaign (2026-12-15)
+
+- Live (quickicp-7d996e-2026-12-r2): W1-C2-ACC (industrial distributors) reused the same 56 Automotive companies as
+  W1-C1-ACC ("reused 56, bought 0"): reuse read EVERY company of the customer and the industry judge is run-wide.
+- **Campaign accounts tasks** (work order `campaign`, `runner_quickicp_accounts.reuse_check`) reuse a company only when
+  its INDUSTRY is one of the task's payload industries (Prospeo names, `validator.industry_key`) AND no accounts task of
+  ANOTHER campaign in the run recorded it (`other_campaign_ids`; the same campaign in a later week may reuse it). The
+  rest of the target is bought as before (budget gates unchanged). Counts on the result + --dry:
+  `skipped_other_segment` / `skipped_other_campaign`. Task-list plans: no filter.
+- `orchestrator.py rerun <month> W1-C2-ACC` accepts W ids (`W{n}-C{k}-...`) besides `T{n}`.
