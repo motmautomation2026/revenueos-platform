@@ -50,7 +50,8 @@ REFERENCE EMAIL RULES (code, known issue 4)
       simple) it adds are DROPPED by code (printed), so 'feel free' no longer forces a rewrite. Longer LLM
       phrases ('risk-free', 'free trial') and our fixed phrases stay strict.
     - Cold emails: never imply an earlier conversation, meeting, call or reply (COLD_EMAIL_RULE, prompt).
-    - The LLM writes no sign-off. Code adds '<p>Regards,<br>Team <CUSTOMER_DISPLAY_NAME></p>' and
+    - The LLM writes no sign-off. Code adds '<p>Regards,<br>Team <CUSTOMER_DISPLAY_NAME></p>' (an own product:
+      the Credentials sender name, EMAIL_SENDER_NAME; a key-like 'quickicp' is never shown, see display_name) and
       replaces every long customer name with the display name (CUSTOMER_DISPLAY_NAME is required):
       CUSTOMER_LONG_NAMES (.env, comma-separated) + the understanding's customer_name, longest first,
       so 'Anvixa AI Product' and 'Anvixa AI' both become 'Anvixa' (never 'Anvixa Product').
@@ -161,7 +162,9 @@ class CampaignContent(BaseModel):
 
 MAX_MUST_MENTION = 3
 DEFAULT_CTA = "Would a 15-minute demo next week be useful?"
-SIGNUP_CTA = "You can sign up here: {link}"
+# An own product's CTA: a question (the tool fails an email whose last 3 paragraphs have no '?') with the link
+# written out (its CTA check). No offer or number: nothing here comes from the project's data.
+SIGNUP_CTA = "Want to try it? Sign up here: {link}"
 LINK_MISSING = "the sign-up link is missing"
 
 # Words that show a phrase is internal strategy, never for a prospect's eyes.
@@ -181,10 +184,10 @@ def write_content(ask=ask_llm, *, understanding: dict, work_order: dict) -> Camp
     added by code from CUSTOMER_DISPLAY_NAME.
     understanding / work_order: the run's understanding and THIS task's work order (required; never data/).
     """
-    display = display_name()
+    display = display_name(understanding)
     link = (work_order.get("signup_url") or "").strip()     # our own product: every email ends with this link
-    cta_rule = (f"- cta: ONE short line that contains the sign-up link {link} written out in full, e.g. 'You can "
-                f"sign up here: {link}'. Never ask whether a link would be useful. It ends every email word for word.\n"
+    cta_rule = (f"- cta: exactly '{SIGNUP_CTA.format(link=link)}' (the link written out in full). Never ask whether "
+                "a link would be useful. It ends every email word for word.\n"
                 if link else
                 "- cta: ONE short question, e.g. 'Would a 15-minute demo next week be useful?'. It ends every email "
                 "word for word.\n")
@@ -222,7 +225,7 @@ def write_content(ask=ask_llm, *, understanding: dict, work_order: dict) -> Camp
         hits = never_say_hits(content)
         if not hits:
             return add_signature(content, display, long_names(understanding, display),
-                                 sender_name() if link else None)
+                                 sender_name(display) if link else None)
         print(f"  never_say list (ours first, then the LLM's): {content.objective.never_say}")
         print(f"  Reference emails use never_say phrases {hit_phrases(hits)}: asking for one rewrite.")
         for line in hit_lines(hits):
@@ -232,16 +235,33 @@ def write_content(ask=ask_llm, *, understanding: dict, work_order: dict) -> Camp
                     "rewrite:\n  " + "\n  ".join(hit_lines(hits)))
 
 
-def sender_name() -> str | None:
-    """The sending mailbox's name (SMTP_DISPLAY_NAME, from run_for); an own product's emails are signed with it."""
-    return (os.getenv("SMTP_DISPLAY_NAME") or "").strip() or None
+KEY_LIKE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")     # run_for.CUSTOMER_KEY: a customer key, never a name to show
 
 
-def display_name() -> str:
-    """The name prospects see (CUSTOMER_DISPLAY_NAME, e.g. 'Anvixa'). Required."""
+def sender_name(display: str = "") -> str | None:
+    """The sending mailbox's name from the Credentials tab (EMAIL_SENDER_NAME, else SMTP_DISPLAY_NAME; from run_for);
+    an own product's emails are signed with it. None when unset or when it is only the customer key or the raw
+    lowercase customer name ('quickicp', 'Team quickicp'): then the signature is 'Team <display name>'."""
+    name = (os.getenv("EMAIL_SENDER_NAME") or os.getenv("SMTP_DISPLAY_NAME") or "").strip()
+    bare = re.sub(r"^team\s+", "", name, flags=re.IGNORECASE)
+    raw = {(os.getenv(v) or "").strip().lower() for v in ("CUSTOMER_KEY", "CUSTOMER_DISPLAY_NAME")} | {display.lower()}
+    if KEY_LIKE.fullmatch(bare) and bare in raw:
+        return None
+    return name or None
+
+
+def display_name(understanding: dict | None = None) -> str:
+    """The name prospects see (CUSTOMER_DISPLAY_NAME, e.g. 'Anvixa'). Required. A lowercase key-like value
+    ('quickicp') is never shown: the understanding's customer_name ('QuickICP') is used instead, else STOPPED."""
     name = (os.getenv("CUSTOMER_DISPLAY_NAME") or "").strip()
     if not name:
         raise ToolError("STOPPED: CUSTOMER_DISPLAY_NAME is missing in .env (e.g. CUSTOMER_DISPLAY_NAME=Anvixa).")
+    if KEY_LIKE.fullmatch(name):
+        proper = ((understanding or {}).get("customer_name") or "").strip()
+        if not proper or KEY_LIKE.fullmatch(proper):
+            raise ToolError(f"STOPPED: the customer name '{name}' looks like a customer key, not a name for prospects. "
+                            "Set the project's customer name in the platform (e.g. QuickICP).")
+        name = proper
     return name
 
 
@@ -333,11 +353,11 @@ def enforce_rules(content: CampaignContent, link: str = "") -> CampaignContent:
     """Guarantee the tool's rules in code, whatever the LLM wrote. link: an own product's sign-up URL."""
     objective = content.objective
 
-    # CTA: an own product's contains the sign-up link literally; otherwise one short question.
+    # CTA: an own product's is always SIGNUP_CTA (a question with the link); otherwise one short question.
     cta = objective.cta.strip()
     if link:
-        if link not in cta or len(cta.split()) > 20:
-            print(f"  CTA '{cta}' lacks the sign-up link; using the link line.")
+        if cta != SIGNUP_CTA.format(link=link):
+            print(f"  CTA '{cta}' -> the sign-up question with the link.")
             cta = SIGNUP_CTA.format(link=link)
     elif not cta.endswith("?") or len(cta.split()) > 20:
         print(f"  CTA '{cta}' is not a short question; using default.")
@@ -368,6 +388,8 @@ def enforce_rules(content: CampaignContent, link: str = "") -> CampaignContent:
         if body.startswith("Hi {{first_name}},") and not body.startswith("<p>"):
             body = "<p>Hi {{first_name}},</p>" + body[len("Hi {{first_name}},"):]
         if cta not in body:
+            if link:    # the link once: any other paragraph with it goes, the CTA brings it
+                body = re.sub(r"<p>(?:(?!</p>).)*?" + re.escape(link) + r".*?</p>", "", body, flags=re.DOTALL)
             body += f"<p>{cta}</p>"
         email.body_html = body
 
@@ -392,8 +414,8 @@ def enforce_rules(content: CampaignContent, link: str = "") -> CampaignContent:
 
 def link_note(link: str) -> str:
     """The rewrite note when samples miss an own product's sign-up link (sent by code, before anyone sees them)."""
-    return (f"Every email must end with the sign-up link {link} written out in full. Never ask whether a link "
-            "would be useful.")
+    return (f"Every email must end with this question, word for word, the sign-up link {link} written out in full: "
+            f"'{SIGNUP_CTA.format(link=link)}'. Never ask whether a link would be useful.")
 
 
 # ================= RECIPIENTS (SUPABASE) =================

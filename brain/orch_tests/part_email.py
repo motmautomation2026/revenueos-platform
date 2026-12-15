@@ -277,6 +277,7 @@ def selftest_email() -> bool:
         # quickicp". An own product (work order signup_url): the CTA carries the link; signed with the sender's name.
         link, own_asked, sender_before = "https://quickicp.com/", [], os.environ.get("SMTP_DISPLAY_NAME")
         os.environ["SMTP_DISPLAY_NAME"] = "Riya from QuickICP"
+        own_cta = f"Want to try it? Sign up here: {link}"
         try:
             own = email_tool.write_content(
                 ask=lambda s, p, n: (own_asked.append(p), content("s", "Find buyers faster."))[1],
@@ -285,12 +286,56 @@ def selftest_email() -> bool:
             os.environ.pop("SMTP_DISPLAY_NAME", None)
             if sender_before is not None:
                 os.environ["SMTP_DISPLAY_NAME"] = sender_before
-        expect("E8e own product: the CTA 'Would a short demo help?' (no link) becomes 'You can sign up here: <link>', "
-               "every body has it and ends 'Regards, Riya from QuickICP'; the prompt asks for the link written out",
-               own.objective.cta == f"You can sign up here: {link}"
-               and all(link in e.body_html and e.body_html.endswith("<p>Regards,<br>Riya from QuickICP</p>")
+        expect("E8e own product: the CTA 'Would a short demo help?' (no link) becomes the sign-up QUESTION with the "
+               "link, every body has it and ends 'Regards, Riya from QuickICP'; the prompt names that exact CTA",
+               own.objective.cta == own_cta
+               and all(own_cta in e.body_html and e.body_html.endswith("<p>Regards,<br>Riya from QuickICP</p>")
                        for e in own.emails)
-               and "Never ask whether a link would be useful" in own_asked[0] and link in own_asked[0])
+               and "Never ask whether a link would be useful" in own_asked[0] and f"exactly '{own_cta}'" in own_asked[0])
+        expect("E8e the link-missing feedback note asks for that same CTA question, link written out",
+               own_cta in email_tool.link_note(link) and email_tool.link_note(link).count(link) == 2)
+
+        # E8f. QuickICP 2026-12-r2 (ask_not_question, 'Team quickicp'): an existing email account (no sender name
+        # handed over), CUSTOMER_DISPLAY_NAME the raw lowercase 'quickicp', the LLM wrote its own link line.
+        saved_f = {n: os.environ.get(n) for n in ("SMTP_DISPLAY_NAME", "EMAIL_SENDER_NAME", "CUSTOMER_KEY")}
+        os.environ.update({"CUSTOMER_DISPLAY_NAME": "quickicp", "CUSTOMER_KEY": "quickicp-7d996e"})
+        os.environ.pop("SMTP_DISPLAY_NAME", None)
+        os.environ.pop("EMAIL_SENDER_NAME", None)
+        icp = {"customer_name": "QuickICP", "business_summary": "selftest"}
+        def icp_content():
+            made = content("s", "Find buyers faster.")
+            made.emails[0].body_html = (f"<p>Hi {{{{first_name}}}},</p><p>Find buyers faster.</p>"
+                                        f"<p>You can sign up here: {link}</p>")
+            return made
+        try:
+            icp_own = email_tool.write_content(ask=lambda s, p, n: icp_content(), understanding=icp,
+                                               work_order={**work_order, "signup_url": link})
+            os.environ["EMAIL_SENDER_NAME"] = "Team quickicp"          # a sender name that is only the key
+            keyed = email_tool.write_content(ask=lambda s, p, n: icp_content(), understanding=icp,
+                                             work_order={**work_order, "signup_url": link})
+            os.environ["EMAIL_SENDER_NAME"] = "Riya"                    # a real sender name from the Credentials tab
+            named = email_tool.write_content(ask=lambda s, p, n: icp_content(), understanding=icp,
+                                             work_order={**work_order, "signup_url": link})
+            os.environ.pop("EMAIL_SENDER_NAME")
+            stopped = raises(lambda: email_tool.display_name({"customer_name": "quickicp"}))
+        finally:
+            os.environ["CUSTOMER_DISPLAY_NAME"] = "Anvixa"
+            for name, value in saved_f.items():
+                os.environ.pop(name, None)
+                if value is not None:
+                    os.environ[name] = value
+        paragraphs = email_tool.re.findall(r"<p>(.*?)</p>", icp_own.emails[0].body_html, email_tool.re.DOTALL)
+        expect("E8f own product: the reference email's last 3 paragraphs hold a '?', the link appears ONCE, signed "
+               "'Team QuickICP' (never the key 'quickicp')",
+               "?" in " ".join(paragraphs[-3:]) and icp_own.emails[0].body_html.count(link) == 1
+               and icp_own.emails[0].body_html.endswith("<p>Regards,<br>Team QuickICP</p>")
+               and "quickicp<" not in icp_own.emails[0].body_html)
+        expect("E8f a sender name that is only the key ('Team quickicp') is ignored; a real one ('Riya') signs; "
+               "no proper name anywhere -> STOPPED",
+               keyed.emails[0].body_html.endswith("<p>Regards,<br>Team QuickICP</p>")
+               and named.emails[0].body_html.endswith("<p>Regards,<br>Riya</p>") and stopped)
+        expect("E8f a client project (no signup_url) keeps today's CTA rule: a short question stays, no link added",
+               email_tool.enforce_rules(content("s", "ok")).objective.cta == "Would a short demo help?")
 
         # E8c. email 3 is a calm follow-up; the rewrite names every hit field and says ALL fields count
         def three(subject3="A last idea for {{company}}", preheader3="One more thought", body3="Happy to help later."):

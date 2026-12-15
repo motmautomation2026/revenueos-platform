@@ -244,7 +244,7 @@ SENDER_SECURITY = {                       # the email tool accepts only these, o
 }
 SENDER_SETTINGS = ("SMTP_HOST", "SMTP_PORT", "SMTP_SECURITY", "SMTP_USERNAME", "SMTP_PASSWORD",
                    "SMTP_DISPLAY_NAME", "SMTP_IMAP_HOST", "EMAIL_WORKSPACE_NAME", "EMAIL_CAMPAIGN_TYPE",
-                   "EMAIL_TOOL_USER_PASSWORD", "EMAIL_MAILBOX_IDS")
+                   "EMAIL_TOOL_USER_PASSWORD", "EMAIL_MAILBOX_IDS", "EMAIL_SENDER_NAME")
 
 
 def sender_of(customer_email: str | None, items: list[dict]) -> dict | None:
@@ -677,6 +677,8 @@ def environment_for(selection: dict, dotenv_customer_key: str | None, accounts: 
             "SMTP_DISPLAY_NAME": sender["name"], "SMTP_IMAP_HOST": sender["imap_host"],
             "EMAIL_CAMPAIGN_TYPE": sender["campaign_type"],
         })
+    if sender:      # the signature's name, also for an existing email account (SMTP_* stay empty there)
+        values["EMAIL_SENDER_NAME"] = sender["name"]
     values.update(email_identity(values, selection, customer_email, email_workspace_name))
     return values
 
@@ -1447,6 +1449,13 @@ def selftest() -> None:
            "back to the sender login when the project has no client email",
            fresh["CLIENT_REFERENCE"] == "new-co-222222" and fresh["EMAIL_TOOL_USER_EMAIL"] == "owner@new.co"
            and fresh["EMAIL_WORKSPACE_NAME"] == "New Co" and fresh["QUICKHOWL_CLIENT_REFERENCE"] == "qh-new")
+    expect("the mailbox sender name is handed over for the signature, also with an existing email account "
+           "(its SMTP settings stay empty); no sender = no name",
+           fresh["EMAIL_SENDER_NAME"] == "New Co Sales"
+           and environment_for(selection, "old-co", {"email_client_reference": "client-new"}, sender)["EMAIL_SENDER_NAME"]
+           == "New Co Sales"
+           and environment_for(selection, "old-co", {"email_client_reference": "client-new"}, sender)["SMTP_DISPLAY_NAME"] == ""
+           and environment_for(selection, "old-co")["EMAIL_SENDER_NAME"] == "")
     expect("the email login user is the project's client email when it is set (the mailbox stays the SMTP sender)",
            environment_for(selection, "old-co", {}, sender, "client@raj.co")["EMAIL_TOOL_USER_EMAIL"] == "client@raj.co")
     expect("and its mailbox details are handed to the email step",
