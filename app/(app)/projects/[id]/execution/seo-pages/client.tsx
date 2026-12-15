@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, ExternalLink, Loader2, Plug, Rocket, ShieldCheck, Sparkles, TriangleAlert, XCircle } from "lucide-react";
+import { CheckCircle2, ExternalLink, Loader2, Plug, RefreshCw, Rocket, ShieldCheck, Sparkles, TriangleAlert, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   connectLandingTarget,
@@ -508,80 +508,282 @@ export function ConnectPublishTarget({
   );
 }
 
-const LIVE = new Set(["live"]);
+// Map the tool's many generation_status values onto four user-facing states.
 const FAILED = new Set(["failed", "verification_failed", "stopped"]);
-const BUSY = new Set(["queued", "generating", "generated", "publishing", "verifying", "committed"]);
+const PUBLISHING = new Set(["queued", "generating", "generated", "publishing", "verifying", "committed"]);
 
-/** Publish one planned entry; polls generation_status until it goes live or fails. */
-export function PublishEntryButton({
+type UiState = "live" | "publishing" | "attention" | "draft";
+
+function uiStateOf(gen: string | null, status: string | null): UiState {
+  if (gen === "live" || status === "published") return "live";
+  if (gen && FAILED.has(gen)) return "attention";
+  if (gen && PUBLISHING.has(gen)) return "publishing";
+  return "draft";
+}
+
+/** Friendly label for an in-progress publish, from the raw generation_status. */
+function stepLabel(gen: string | null): string {
+  switch (gen) {
+    case "queued":
+      return "Queued";
+    case "generating":
+    case "generated":
+      return "Writing";
+    case "publishing":
+      return "Publishing";
+    case "verifying":
+      return "Verifying";
+    case "committed":
+      return "Going live";
+    default:
+      return "Working";
+  }
+}
+
+/** A plain-language status pill: Live / Publishing… / Needs attention / Draft. */
+function StatusBadge({ gen, status, stalled }: { gen: string | null; status: string | null; stalled?: boolean }) {
+  const s = uiStateOf(gen, status);
+  if (s === "publishing" && stalled) {
+    return <Pill label="Still processing" tone="bg-amber-500/15 text-amber-700 dark:text-amber-500" dot="bg-amber-500" />;
+  }
+  switch (s) {
+    case "live":
+      return <Pill label="Live" tone="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400" dot="bg-emerald-500" />;
+    case "publishing":
+      return <Pill label={`${stepLabel(gen)}…`} tone="bg-primary/10 text-primary" dot="bg-primary animate-pulse" />;
+    case "attention":
+      return <Pill label="Needs attention" tone="bg-destructive/15 text-destructive" dot="bg-destructive" />;
+    default:
+      return <Pill label="Draft" tone="bg-muted text-muted-foreground" dot="bg-muted-foreground/50" />;
+  }
+}
+
+function Pill({ label, tone, dot }: { label: string; tone: string; dot: string }) {
+  return (
+    <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap", tone)}>
+      <span className={cn("size-1.5 shrink-0 rounded-full", dot)} aria-hidden />
+      {label}
+    </span>
+  );
+}
+
+type EntryLite = {
+  id: string;
+  keyword: string | null;
+  topic: string | null;
+  pageType: string | null;
+  status: string | null;
+  generationStatus: string | null;
+  liveUrl: string | null;
+};
+
+type LiveCell = { gen: string | null; liveUrl: string | null };
+const POLL_MS = 4000;
+const POLL_DEADLINE_MS = 12 * 60 * 1000;
+
+/**
+ * The pages of one site: a live-updating list plus single and bulk publish.
+ * Owns the generation_status of every row so statuses change in place (no full
+ * page reload) while pages are building, and a shared progress bar + "Publish all"
+ * drive the whole batch. Polling is capped so a page stuck "committed" can't spin forever.
+ */
+export function SitePublishing({
   projectId,
   targetProjectId,
-  entryId,
-  initialStatus,
+  hasPlan,
+  entries,
 }: {
   projectId: string;
   targetProjectId: string;
-  entryId: string;
-  initialStatus: string | null;
+  hasPlan: boolean;
+  entries: EntryLite[];
 }) {
   const router = useRouter();
-  const [pending, startTransition] = useTransition();
-  const [error, setError] = useState<string | null>(null);
-  const [gen, setGen] = useState<string | null>(initialStatus);
+  const [live, setLive] = useState<Record<string, LiveCell>>(() =>
+    Object.fromEntries(entries.map((e) => [e.id, { gen: e.generationStatus, liveUrl: e.liveUrl }]))
+  );
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [stalled, setStalled] = useState(false);
+  const [bulk, setBulk] = useState(false);
+  const liveRef = useRef(live);
+  liveRef.current = live;
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const deadlineRef = useRef(0);
 
-  const stop = useCallback(() => {
+  const stopPoll = useCallback(() => {
     if (pollRef.current) {
       clearInterval(pollRef.current);
       pollRef.current = null;
     }
   }, []);
-  useEffect(() => () => stop(), [stop]);
+  useEffect(() => () => stopPoll(), [stopPoll]);
 
-  const poll = useCallback(async () => {
-    const r = await pollPseoEntry({ projectId, entryId });
-    if (!r.ok || !r.status.found) return;
-    const g = r.status.generationStatus;
-    setGen(g);
-    if (g && (LIVE.has(g) || FAILED.has(g))) {
-      stop();
+  const tick = useCallback(async () => {
+    const busyIds = Object.entries(liveRef.current)
+      .filter(([, v]) => uiStateOf(v.gen, null) === "publishing")
+      .map(([id]) => id);
+    if (busyIds.length === 0) {
+      stopPoll();
+      setBulk(false);
       router.refresh();
+      return;
     }
-  }, [projectId, entryId, router, stop]);
-
-  const busy = pending || (gen ? BUSY.has(gen) : false);
-
-  const run = () => {
-    setError(null);
-    startTransition(async () => {
-      const r = await publishPseoEntry({ projectId, targetProjectId, entryId });
-      if (!r.ok) {
-        setError(r.error);
-        return;
+    if (Date.now() > deadlineRef.current) {
+      stopPoll();
+      setBulk(false);
+      setStalled(true);
+      return;
+    }
+    const results = await Promise.all(
+      busyIds.map(async (id) => ({ id, r: await pollPseoEntry({ projectId, entryId: id }) }))
+    );
+    setLive((prev) => {
+      const next = { ...prev };
+      for (const { id, r } of results) {
+        if (r.ok && r.status.found) next[id] = { gen: r.status.generationStatus, liveUrl: r.status.liveUrl };
       }
-      setGen("queued");
-      stop();
-      await poll();
-      pollRef.current = setInterval(poll, 4000);
+      liveRef.current = next;
+      return next;
     });
+  }, [projectId, router, stopPoll]);
+
+  const startPoll = useCallback(() => {
+    stopPoll();
+    setStalled(false);
+    deadlineRef.current = Date.now() + POLL_DEADLINE_MS;
+    void tick();
+    pollRef.current = setInterval(() => void tick(), POLL_MS);
+  }, [stopPoll, tick]);
+
+  const mark = (id: string, cell: LiveCell) => {
+    const next = { ...liveRef.current, [id]: cell };
+    liveRef.current = next;
+    setLive(next);
   };
 
-  if (gen && LIVE.has(gen)) {
-    return (
-      <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600">
-        <CheckCircle2 className="size-3.5" aria-hidden /> Published
-      </span>
-    );
-  }
+  const publishOne = (id: string) => {
+    setErrors((e) => {
+      const n = { ...e };
+      delete n[id];
+      return n;
+    });
+    void (async () => {
+      const r = await publishPseoEntry({ projectId, targetProjectId, entryId: id });
+      if (!r.ok) {
+        setErrors((e) => ({ ...e, [id]: r.error }));
+        return;
+      }
+      mark(id, { gen: "queued", liveUrl: liveRef.current[id]?.liveUrl ?? null });
+      startPoll();
+    })();
+  };
+
+  const rows = entries.map((e) => {
+    const cell = live[e.id] ?? { gen: e.generationStatus, liveUrl: e.liveUrl };
+    return { ...e, gen: cell.gen, liveUrl: cell.liveUrl, ui: uiStateOf(cell.gen, e.status) };
+  });
+  const total = rows.length;
+  const liveCount = rows.filter((r) => r.ui === "live").length;
+  const publishingCount = rows.filter((r) => r.ui === "publishing").length;
+  const pending = rows.filter((r) => r.ui === "draft" || r.ui === "attention");
+  const percent = total ? Math.round((liveCount / total) * 100) : 0;
+
+  const publishAll = () => {
+    if (pending.length === 0) return;
+    setErrors({});
+    setBulk(true);
+    void (async () => {
+      for (const row of pending) {
+        const r = await publishPseoEntry({ projectId, targetProjectId, entryId: row.id });
+        if (r.ok) mark(row.id, { gen: "queued", liveUrl: liveRef.current[row.id]?.liveUrl ?? null });
+        else setErrors((e) => ({ ...e, [row.id]: r.error }));
+      }
+      startPoll();
+    })();
+  };
 
   return (
-    <span className="inline-flex items-center gap-2">
-      <button type="button" onClick={run} disabled={busy} className={cn(buttonClass)}>
-        {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Rocket className="size-3.5" aria-hidden />}
-        {busy ? (gen && gen !== "queued" ? gen.replace(/_/g, " ") : "Publishing…") : gen && FAILED.has(gen) ? "Retry" : "Publish"}
-      </button>
-      {gen && FAILED.has(gen) && !error && <span className="text-xs text-destructive">{gen.replace(/_/g, " ")}</span>}
-      {error && <span className="text-xs text-destructive">{error}</span>}
-    </span>
+    <div className="grid gap-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="flex min-w-[8rem] flex-1 items-center gap-2">
+          <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
+            <div className="h-full rounded-full bg-emerald-500 transition-[width] duration-500" style={{ width: `${percent}%` }} />
+          </div>
+          <span className="text-xs whitespace-nowrap text-muted-foreground">
+            {liveCount} / {total} live
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <GeneratePlanButton projectId={projectId} targetProjectId={targetProjectId} hasPlan={hasPlan} />
+          {pending.length > 0 && (
+            <button type="button" onClick={publishAll} disabled={bulk} className={cn(primaryButton, "py-1.5")}>
+              {bulk || publishingCount > 0 ? (
+                <Loader2 className="size-4 animate-spin" aria-hidden />
+              ) : (
+                <Rocket className="size-4" aria-hidden />
+              )}
+              Publish all ({pending.length})
+            </button>
+          )}
+        </div>
+      </div>
+
+      <ul className="grid gap-2">
+        {rows.map((row) => {
+          const title = row.keyword || row.topic || row.id;
+          const err = errors[row.id];
+          return (
+            <li key={row.id} className="grid gap-2 rounded-lg border bg-background p-3 sm:flex sm:items-center sm:gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="min-w-0 truncate text-sm font-medium">{title}</span>
+                  {row.pageType && (
+                    <span className="hidden shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground sm:inline">
+                      {row.pageType}
+                    </span>
+                  )}
+                </div>
+                {row.topic && row.keyword && row.topic !== row.keyword && (
+                  <p className="mt-0.5 truncate text-xs text-muted-foreground">{row.topic}</p>
+                )}
+                {err && (
+                  <p className="mt-1 flex items-start gap-1 text-xs text-destructive">
+                    <XCircle className="mt-px size-3.5 shrink-0" aria-hidden /> {err}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-3">
+                <StatusBadge gen={row.gen} status={row.status} stalled={stalled && row.ui === "publishing"} />
+
+                {row.ui === "live" && row.liveUrl && (
+                  <a
+                    href={row.liveUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                  >
+                    View <ExternalLink className="size-3.5" aria-hidden />
+                  </a>
+                )}
+
+                {row.ui === "publishing" && stalled && (
+                  <button type="button" onClick={() => startPoll()} className={cn(buttonClass, "py-1 text-xs")}>
+                    <RefreshCw className="size-3.5" aria-hidden /> Check again
+                  </button>
+                )}
+
+                {(row.ui === "draft" || row.ui === "attention") && (
+                  <button type="button" onClick={() => publishOne(row.id)} disabled={bulk} className={cn(buttonClass, "py-1 text-xs")}>
+                    <Rocket className="size-3.5" aria-hidden />
+                    {row.ui === "attention" ? "Retry" : "Publish"}
+                  </button>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
