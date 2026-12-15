@@ -131,8 +131,9 @@ def replaceable(reads, tasks: list[dict]) -> list[dict]:
             and not started(t, reads.steps(t["id"]))]
 
 
-def people_per_company(runs_tasks: list[list[dict]]) -> tuple[float, str]:
-    """This project's real people per company (done accounts + contacts of its non-test runs), else the guess."""
+def people_per_company(runs_tasks: list[list[dict]], minimum: int = RATIO_MIN_ACCOUNTS) -> tuple[float, str]:
+    """This project's real people per company (done accounts + contacts of its non-test runs, from `minimum` done
+    accounts on), else the guess. The month plan (campaigns.fill) passes minimum=1: any measured yield beats it."""
     accounts = contacts = 0
     for tasks in runs_tasks:
         done = {"acc": 0, "con": 0}
@@ -142,10 +143,10 @@ def people_per_company(runs_tasks: list[list[dict]]) -> tuple[float, str]:
                 done[kind] += t.get("achieved_number") or 0
         if done["acc"] and done["con"]:
             accounts, contacts = accounts + done["acc"], contacts + done["con"]
-    if accounts >= RATIO_MIN_ACCOUNTS:
+    if accounts >= max(1, minimum):
         return contacts / accounts, f"{contacts / accounts:.1f} people a company (real: {contacts} of {accounts})"
     return PEOPLE_PER_COMPANY, (f"{PEOPLE_PER_COMPANY} people a company (a guess: {accounts} done accounts, real "
-                                f"from {RATIO_MIN_ACCOUNTS})")
+                                f"from {max(1, minimum)})")
 
 
 def accounts_for(leads: int, ratio: float) -> int:
@@ -495,7 +496,10 @@ def campaign_batches(out: dict, camps: list[dict], channels: dict, starts: list[
             for c in camps]
     limit = leads_cap + max(0, min(room, sum(e["catch_up"] for e in channels.values())))
     people = scale(want, min(limit, (limits or {}).get("people") or limit))
-    companies = scale([accounts_for(p, ratio) for p in people], (limits or {}).get("companies") or 10 ** 9)
+    # A month plan that sized its accounts (weekly_accounts, campaigns.fill) keeps its people per company.
+    planned = [sum(c["con"].get("weekly_contacts") or []) / sum(c["acc"]["weekly_accounts"])
+               if sum(c["acc"].get("weekly_accounts") or []) else ratio for c in camps]
+    companies = scale([accounts_for(p, r) for p, r in zip(people, planned)], (limits or {}).get("companies") or 10 ** 9)
     ids: dict = {}
     for c, leads, accounts in zip(camps, people, companies):
         cid = c["id"]

@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field
 
 from weekly import caps, rates as rate_math
 from weekly.facts import NOT_CHOSEN, WAITING
-from weekly.planner import mondays, week_start
+from weekly.planner import PEOPLE_PER_COMPANY, Reads, accounts_for, mondays, people_per_company, week_start
 
 OUTREACH_CHANNELS = ("email", "whatsapp", "call")
 TASK_OF = {"email": ("Email Agent", "emails", "EMAIL"), "call": ("Quickhowl", "calls", "CALL"),
@@ -176,6 +176,9 @@ def build_facts(raw: dict) -> dict:
                       "rate": got.get("rate", rate_math.DEFAULTS[c])}
                   for c in channels for got in [(raw.get("rates") or {}).get(c) or {}]},
         "lead_budget": budget,
+        "people_per_company": raw.get("people_per_company") or PEOPLE_PER_COMPANY,
+        "people_per_company_note": raw.get("people_per_company_note") or f"{PEOPLE_PER_COMPANY} (a guess: no done "
+                                                                           "accounts + contacts yet)",
         "limits": caps.owner_limits(sending.get("limits")), "ceilings": sending.get("ceilings") or {},
         "reached_90d": raw.get("reached_90d"),
         "results": list(raw.get("results") or []),
@@ -186,7 +189,6 @@ def read_facts(customer: str, project: dict, channels: list[str] | None, today: 
     """FREE Supabase reads (SELECT only). A source that cannot be read stops planning: never planned blind."""
     from quickicp import ToolError
     from weekly.facts import read_facts as sending_facts
-    from weekly.planner import Reads
     sending, problems = sending_facts(customer)
     missing = [p for p in problems if sending.get(p.split(":")[0]) is None and p.split(":")[0] != "channels"]
     if missing:
@@ -196,6 +198,11 @@ def read_facts(customer: str, project: dict, channels: list[str] | None, today: 
         reached = len(reads.reached(customer))
     except Exception:                                            # noqa: BLE001 -- a count for the prompt only
         reached = None
+    try:                                                         # the yield of this customer's done QuickICP tasks
+        per_company, per_company_note = people_per_company(
+            [reads.tasks(r["id"]) for r in reads.runs(customer) if not r.get("test_mode")], minimum=1)
+    except Exception:                                            # noqa: BLE001 -- unreadable = the guess
+        per_company, per_company_note = None, None
     try:
         from brain_memory.rates import customer_rates, lines
         results = lines(customer_rates(customer))
@@ -204,7 +211,8 @@ def read_facts(customer: str, project: dict, channels: list[str] | None, today: 
     return build_facts({"channels": channels, "project_type": project.get("project_type"),
                         "signup_url": project.get("signup_url"), "personas": project.get("personas"),
                         "sending": sending, "rates": reads.rates(customer),
-                        "reached_90d": reached, "results": results, "today": today or date.today()})
+                        "reached_90d": reached, "results": results, "today": today or date.today(),
+                        "people_per_company": per_company, "people_per_company_note": per_company_note})
 
 
 def facts_text(facts: dict) -> str:
@@ -243,7 +251,11 @@ def facts_text(facts: dict) -> str:
         lines.append(f"- Sending limits (owner, Credentials tab): email {lim['email_per_mailbox_day']} a day per mailbox, "
                      f"WhatsApp {lim['whatsapp_per_phone_day']} a day per phone (each never above the tool's own "
                      f"ceiling); warm-up {'skipped' if lim['skip_warmup'] else 'on for new senders'}.")
-    lines.append(f"- Lead budget: at most {facts['lead_budget']} people this month (all campaigns' contacts together).")
+    lines.append(f"- Lead budget: at most {facts['lead_budget']} people this month (all campaigns' contacts together). "
+                 "It counts people only: accounts (companies) are not counted in it, but a campaign's accounts are at "
+                 f"most contacts x {ACCOUNTS_PER_PERSON}.")
+    lines.append(f"- People found per company: {facts['people_per_company_note']}. Accounts = contacts / this "
+                 f"(at most contacts x {ACCOUNTS_PER_PERSON}).")
     if facts.get("reached_90d") is not None:
         lines.append(f"- {facts['reached_90d']} people were reached in the last 90 days; they are left out automatically.")
     if facts["results"]:
@@ -475,8 +487,16 @@ def fill(plan: dict, facts: dict) -> dict:
                         budget -= 1
                     ch["weekly_sends"][w] += 1
                     room -= 1
-    for c in campaigns:
-        c["leads"]["contacts"] = sum(c["leads"]["weekly_contacts"])
+    ratio = facts.get("people_per_company") or PEOPLE_PER_COMPANY
+    for c, before in zip(campaigns, plan["campaigns"]):
+        weekly = c["leads"]["weekly_contacts"]
+        c["leads"]["contacts"] = sum(weekly)
+        if weekly != before["leads"]["weekly_contacts"]:
+            # Raised contacts -> accounts by the measured yield, split per week like the contacts (cumulative, so
+            # the total is accounts_for(contacts): never above contacts x ACCOUNTS_PER_PERSON).
+            upto = [accounts_for(sum(weekly[:w + 1]), ratio) if sum(weekly[:w + 1]) else 0 for w in range(weeks)]
+            c["leads"]["weekly_accounts"] = [n - (upto[w - 1] if w else 0) for w, n in enumerate(upto)]
+            c["leads"]["accounts"] = upto[-1]
     return {**plan, "campaigns": campaigns}
 
 
@@ -644,6 +664,7 @@ def campaigns_to_tasks(plan: dict, facts: dict) -> list[dict]:
         week = first_week(leads["weekly_contacts"])
         tasks.append({**common, "task_id": f"{cid}-ACC", "depends_on": [], "week": week, "agent": "QuickICP",
                       "task_types": ["data_build"], "output_type": "accounts", "target": f"{leads['accounts']} accounts",
+                      **({"weekly_accounts": leads["weekly_accounts"]} if leads.get("weekly_accounts") else {}),
                       "task": f"Find companies for campaign {cid}: {', '.join(seg.get('industries') or [])}, "
                               f"size {seg.get('size')}, in {where}"})
         tasks.append({**common, "task_id": f"{cid}-CON", "depends_on": [f"{cid}-ACC"], "week": week, "agent": "QuickICP",
@@ -830,7 +851,8 @@ def selftest() -> bool:
     live = build_facts({**quickicp_raw, "channels": ["email", "whatsapp"], "today": date(2026, 12, 15),
                         "sending": {**quickicp_raw["sending"], "phones": [{"age_days": 2, "paused": False}],
                                     "limits": {"email_per_mailbox_day": 50, "whatsapp_per_phone_day": 35,
-                                               "skip_warmup": True}}})
+                                               "skip_warmup": True}},
+                        "people_per_company": 46 / 64, "people_per_company_note": "0.7 (real: 46 of 64)"})
     mail_day, wa_day = live["capacity"]["email"]["per_day"][0], live["capacity"]["whatsapp"]["per_day"][0]
 
     n = live["weeks"]
@@ -867,6 +889,23 @@ def selftest() -> bool:
                    for c in full["campaigns"] for ch in c["channels"] for w in range(n))
            and check_campaigns(full, live) == []
            and realism(full, live)["expected"] > 2 * realism(short, live)["expected"])
+    tasks_full = {t["task_id"]: t for t in campaigns_to_tasks(full, live)}
+    expect("fill raises accounts with contacts by the measured yield (46 of 64 = 0.72 a company): accounts = "
+           "ceil(contacts / 0.72) (<= contacts x 1.5), split per week like the contacts; the ACC task carries it; "
+           "the FACTS say the yield and that accounts are not in the people budget",
+           all(c["leads"]["accounts"] == math.ceil(c["leads"]["contacts"] * 64 / 46) == sum(c["leads"]["weekly_accounts"])
+               and c["leads"]["accounts"] <= c["leads"]["contacts"] * ACCOUNTS_PER_PERSON
+               and all(abs(a - k * 64 / 46) <= 1 for a, k in zip(c["leads"]["weekly_accounts"],
+                                                                  c["leads"]["weekly_contacts"]))
+               for c in full["campaigns"])
+           and tasks_full["C1-ACC"]["weekly_accounts"] == full["campaigns"][0]["leads"]["weekly_accounts"]
+           and tasks_full["C1-ACC"]["target"] == f"{full['campaigns'][0]['leads']['accounts']} accounts"
+           and "0.7 (real: 46 of 64)" in facts_text(live) and "accounts (companies) are not counted" in facts_text(live))
+    expect("no done accounts yet: the guess of 2 a company (contacts / 2)",
+           build_facts(quickicp_raw)["people_per_company"] == PEOPLE_PER_COMPANY == 2
+           and people_per_company([[{"agent": "QuickICP", "output_type": "accounts", "status": "done", "achieved_number": 64},
+                                    {"agent": "QuickICP", "output_type": "contacts", "status": "done",
+                                     "achieved_number": 46}]], minimum=1)[0] == 46 / 64)
     expect("fill never touches a plan that reaches its target, nor one with no room (capacity 0)",
            realism(short, live)["expected"] == 0.6 and realism(full, live)["expected"] >= 3
            and fill({**short, "goal": {**short["goal"], "target": 1}}, {**live, "rates": {
