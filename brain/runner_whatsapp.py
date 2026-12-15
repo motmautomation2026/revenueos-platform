@@ -140,8 +140,9 @@ class FakeWhatsAppTools:
     """Canned WhatsApp tool for the selftest. Counts calls; the status walks through `statuses`."""
 
     def __init__(self, rows, connected=True, statuses=("running", "completed"),
-                 test_numbers=("919000000001", "919000000002"), crash_launch=None, crash_start=None):
+                 test_numbers=("919000000001", "919000000002"), crash_launch=None, crash_start=None, signup_url=None):
         self.rows, self.connected, self.statuses = rows, connected, list(statuses)
+        self.signup_url = signup_url      # own product: short message + the sign-up question, no contact block
         self.numbers = list(test_numbers)
         self.crash_launch, self.crash_start = crash_launch, crash_start
         self.calls = {"launch": 0, "samples": 0, "approve": 0, "start": 0, "status": 0}
@@ -161,6 +162,10 @@ class FakeWhatsAppTools:
         return {"company_name": "MOTM", "website": "https://example.com", "email": "sales@example.com"}
 
     def write_messages(self, recipients, profile=None, feedback=None):
+        if self.signup_url:
+            from email_tool import SIGNUP_CTA
+            return [f"Hi {(r.get('name') or 'there').split()[0]}, QuickICP finds your buyers.\n\n"
+                    + SIGNUP_CTA.format(link=self.signup_url) for r in recipients]
         return [f"\U0001f6a8 Hook for {(r.get('name') or 'there').split()[0]}\n\n"
                 f"Hi {(r.get('name') or 'there').split()[0]}, Greetings from MOTM\n\n\U0001f3ed About Us\nWe help teams.\n\n"
                 "\U0001f310 https://example.com" for r in recipients]
@@ -227,18 +232,20 @@ def message_version(work_order: dict, notes: list[str], profile) -> str:
 
 
 def _pick(ctx: RunnerContext, tools, customer: str) -> dict:
-    """Recipients for this run (phone required, CRM-handled dropped, TEST_MODE -> our test numbers)."""
+    """Recipients for this run (an Indian mobile required, CRM-handled dropped, TEST_MODE -> our test numbers)."""
     import whatsapp_tool
     kept, crm_skipped, cooled = contacts_split(ctx)
     if not kept and crm_skipped:
         raise ToolError(f"STOPPED: all {len(crm_skipped)} contact(s) are already being worked in the CRM; "
                         "nothing to message on WhatsApp.")
+    from supabase_store import indian_mobile
     people, cleaned = list_clean(ctx, "whatsapp", tools.people(customer, kept))   # duplicates, no contact, title
-    with_phone, dnc_skipped = dnc_filter(ctx, "whatsapp", [p for p in people if (p.get("phone_number") or "").strip()])
-    skipped = [{"person_id": p["id"], "name": p.get("full_name")} for p in people
-               if not (p.get("phone_number") or "").strip()]
+    # WhatsApp only to one Indian mobile (+91XXXXXXXXXX); a comma list / landline / US number is never sent as is.
+    people = [{**p, "phone_number": indian_mobile(p.get("phone_number"))} for p in people]
+    with_phone, dnc_skipped = dnc_filter(ctx, "whatsapp", [p for p in people if p["phone_number"]])
+    skipped = [{"person_id": p["id"], "name": p.get("full_name")} for p in people if not p["phone_number"]]
     if not with_phone:
-        raise ToolError(f"STOPPED: no phone number among the {len(people)} contact(s) for WhatsApp"
+        raise ToolError(f"STOPPED: no Indian mobile number among the {len(people)} contact(s) for WhatsApp"
                         + (f" that is not do-not-contact in the CRM ({len(dnc_skipped)} blocked)." if dnc_skipped else "."))
     recipients = [whatsapp_tool.to_recipient(p) for p in with_phone]
     person_ids = [p["id"] for p in with_phone]

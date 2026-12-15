@@ -464,3 +464,18 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   rest of the target is bought as before (budget gates unchanged). Counts on the result + --dry:
   `skipped_other_segment` / `skipped_other_campaign`. Task-list plans: no filter.
 - `orchestrator.py rerun <month> W1-C2-ACC` accepts W ids (`W{n}-C{k}-...`) besides `T{n}`.
+
+## WhatsApp own product + one phone per person (2026-12-15)
+
+- Live (quickicp-7d996e-2026-12-r2): W1-C1-WA-A was the client "company profile" template ("Greetings from MOTM
+  Technologies", the owner's email in the footer, no sign-up link); W1-C1-WA-B failed "recipients[4].phone is too
+  long (max 40)": the phone finder returned comma lists (US numbers, landlines) and they were saved as is.
+- **Own product WhatsApp** (work order `signup_url`, `whatsapp_tool.write_messages`): a short message (about 55 words)
+  AS the product (understanding's `customer_name`, never the checklist legal name), no links / contact details /
+  sign-off from the LLM (a line with a link is dropped), NO contact block; code ends it with `email_tool.SIGNUP_CTA`.
+  Client projects: the structured template + contact block as before.
+- **Phones** (`supabase_store`): `save_people` stores ONE number (`save_phone`: the first Indian mobile, else the first
+  Indian landline, since AI calls dial landlines, else NULL); parts split on `, ; / |`, a `+1` / `1 ` part is never Indian.
+  WhatsApp (`runner_whatsapp._pick`) sends only to `indian_mobile()` (+91XXXXXXXXXX, normalised before the
+  do-not-contact filter); others go to `skipped`. Rows saved before this keep their old value (fill-empty never
+  overwrites): clean them by SQL.

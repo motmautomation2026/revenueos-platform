@@ -132,6 +132,70 @@ def selftest_calls() -> bool:
         expect("Q3f WhatsApp: no linked phone / no account yet -> WAIT (task stays running, re-checked next run), not STOPPED",
                no_phone.kind == "running" and "no WhatsApp phone is linked" in no_phone.note
                and no_account.kind == "running" and "no WhatsApp account exists" in no_account.note)
+        # Q3g. WhatsApp own product (QuickICP 2026-12-r2: a 'Greetings from MOTM Technologies' company profile with
+        # the owner's email in the footer, no sign-up link): short, as the product, ends with the sign-up question.
+        import whatsapp_tool
+        from email_tool import SIGNUP_CTA
+        link = "https://quickicp.test/signup"
+        profile = {"company_name": "MOTM Technologies", "email": "owner@x.test", "location": "Pune"}
+        asked = []
+
+        def wa_ask(schema, prompts, name, max_concurrency=5):
+            asked.append((schema, prompts))
+            return [schema(message="Hi Ravi, QuickICP finds buyers for Acme.\nSee https://quickicp.test/signup")
+                    for _ in prompts]
+        own = whatsapp_tool.write_messages({"customer_name": "QuickICP"}, {"signup_url": link},
+                                           [{"name": "Ravi Kumar", "company": "Acme"}], profile, ask=wa_ask)
+        client = whatsapp_tool.write_messages({"customer_name": "Acme Client"}, {}, [{"name": "Ravi Kumar"}], profile,
+                                              ask=wa_ask)
+        expect("Q3g WhatsApp own product: short message as the product (understanding's name, not the legal name), "
+               "the LLM's link line dropped, no contact block, ends with the sign-up question + link",
+               own == [f"Hi Ravi, QuickICP finds buyers for Acme.\n\n{SIGNUP_CTA.format(link=link)}"]
+               and asked[0][0] is whatsapp_tool.OwnProductWhatsAppMessage and "from QuickICP" in asked[0][1][0]
+               and "MOTM Technologies" not in asked[0][1][0] and "owner@x.test" not in own[0])
+        expect("Q3g WhatsApp client project unchanged: the structured prompt + the contact block",
+               asked[1][0] is whatsapp_tool.PersonalWhatsAppMessage
+               and "Greetings from MOTM Technologies" in asked[1][1][0]
+               and client[0].endswith("\U0001f4cd Pune\n\U0001f4e7 owner@x.test"))
+        expect("Q3g the fake WhatsApp tool follows the same own-product shape",
+               FakeWhatsAppTools([], signup_url=link).write_messages([{"name": "Ravi"}])[0].endswith(
+                   SIGNUP_CTA.format(link=link)))
+
+        # Q3h. phones (W1-C1-WA-B: 'recipients[4].phone is too long', a comma list of 339 chars)
+        from supabase_store import indian_mobile, save_phone
+        listed = "1 203-788-9050, 91 90612 42125, +91 22 2345 6789"
+        expect("Q3h indian_mobile: the first +91 mobile of a comma list; US (+1 / '1 ') never; landline-only None; "
+               "clean numbers kept (0-prefix, bare 10 digits, ; / | separators)",
+               indian_mobile(listed) == "+919061242125" and indian_mobile("+1 917 555 1234") is None
+               and indian_mobile("1 917 555 1234") is None and indian_mobile("+91 22 2345 6789") is None
+               and indian_mobile("+919811300501") == "+919811300501" and indian_mobile("09811300501") == "+919811300501"
+               and indian_mobile("98113 00501") == "+919811300501"
+               and indian_mobile("022 2345 6789; 98113 00501") == "+919811300501"
+               and indian_mobile("x / 98113 00501 | y") == "+919811300501" and indian_mobile(None) is None
+               and indian_mobile("") is None)
+        expect("Q3h save_phone: the mobile, else the first Indian landline (calls dial it), else None (US only)",
+               save_phone(listed) == "+919061242125" and save_phone("1 203-788-9050, 022 2345 6789") == "+912223456789"
+               and save_phone("1 203-788-9050") is None and save_phone("+919811300501") == "+919811300501")
+        import runner_whatsapp
+        saved_wa = (runner_whatsapp.contacts_split, runner_whatsapp.list_clean, runner_whatsapp.dnc_filter,
+                    runner_whatsapp.TEST_MODE)
+        runner_whatsapp.contacts_split = lambda ctx: ([1, 2, 3, 4], [], [])
+        runner_whatsapp.list_clean = lambda ctx, channel, people: (people, {})
+        runner_whatsapp.dnc_filter = lambda ctx, channel, people: (people, [])
+        runner_whatsapp.TEST_MODE = False
+        try:
+            wa_rows = [{"id": i, "customer": "selftest-wa", "full_name": f"P{i} X", "phone_number": phone}
+                       for i, phone in [(1, listed), (2, "+1 917 555 1234"), (3, "+91 22 2345 6789"),
+                                        (4, "+919811300501")]]
+            picked = runner_whatsapp._pick(wa_ctx, FakeWhatsAppTools(wa_rows), "selftest-wa")
+        finally:
+            (runner_whatsapp.contacts_split, runner_whatsapp.list_clean, runner_whatsapp.dnc_filter,
+             runner_whatsapp.TEST_MODE) = saved_wa
+        expect("Q3h WhatsApp _pick: only contacts with an Indian mobile, sent as +91XXXXXXXXXX; US / landline-only "
+               "skipped",
+               [r["phone"] for r in picked["recipients"]] == ["+919061242125", "+919811300501"]
+               and picked["person_ids"] == [1, 4] and [s["person_id"] for s in picked["skipped"]] == [2, 3])
+
         b = {"task_id": "W1-WA-B", "week": 1, "week_start": "2026-12-14", "split": [1, 2], "variant": "B",
              "target": "20 messages", "instructions": ["x"], "challenge": "new angle"}
         a = {"task_id": "W2-WA-A", "week": 2, "week_start": "2026-12-21", "split": [0, 2], "variant": "A",

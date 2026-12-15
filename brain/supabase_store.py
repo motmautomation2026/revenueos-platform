@@ -247,6 +247,36 @@ def phone_type(phone: str | None) -> str:
     return "mobile" if national[0] in "6789" else "landline"
 
 
+def _indian_numbers(raw: str | None) -> list[str]:
+    """Every Indian number in a phone field, as +91XXXXXXXXXX, in order. The phone finder can return a comma list
+    ('1 203-788-9050, 91 90612 42125, ...'): parts split on , ; / |; a '+1' / '1 ' part is a US number, never Indian."""
+    numbers = []
+    for part in re.split(r"[,;/|]", raw or ""):
+        part = part.strip()
+        if part.startswith(("+1", "1 ")):
+            continue
+        digits = re.sub(r"\D", "", part)
+        if len(digits) == 11 and digits.startswith("0"):
+            digits = digits[1:]
+        if len(digits) == 10:
+            digits = "91" + digits
+        if len(digits) == 12 and digits.startswith("91"):
+            numbers.append("+" + digits)
+    return numbers
+
+
+def indian_mobile(raw: str | None) -> str | None:
+    """The first Indian mobile in a phone field ('+91' + 10 digits starting 6-9), else None. WhatsApp sends only to it."""
+    return next((n for n in _indian_numbers(raw) if phone_type(n) == "mobile"), None)
+
+
+def save_phone(raw: str | None) -> str | None:
+    """The one number stored for a person: the first Indian mobile, else the first Indian landline (AI calls dial
+    landlines), else None."""
+    numbers = _indian_numbers(raw)
+    return indian_mobile(raw) or (numbers[0] if numbers else None)
+
+
 # ================= SAVE COMPANIES =================
 
 def save_companies(companies: list[dict], customer: str) -> dict[str, dict[str, int]]:
@@ -339,8 +369,8 @@ def save_people(people: list[dict], lookups: dict[str, dict[str, int]], customer
                 updates["company_id"] = company_id
             if not saved.get("email") and person.get("email"):
                 updates["email"] = person["email"]
-            if not saved.get("phone_number") and person.get("phone"):
-                updates["phone_number"] = person["phone"]
+            if not saved.get("phone_number") and save_phone(person.get("phone")):
+                updates["phone_number"] = save_phone(person.get("phone"))
             if updates:
                 (db.table(PEOPLE_TABLE).update(updates)
                    .eq("id", saved["id"]).eq("customer", customer).execute())
@@ -365,7 +395,7 @@ def save_people(people: list[dict], lookups: dict[str, dict[str, int]], customer
             "industry": person.get("INDUSTRY"),
             "company_id": company_id,
             "email": person.get("email"),          # added by the email finder
-            "phone_number": person.get("phone"),   # added by the phone finder
+            "phone_number": save_phone(person.get("phone")),   # from the phone finder: one Indian number or None
         })
 
     # One insert call for all new rows.

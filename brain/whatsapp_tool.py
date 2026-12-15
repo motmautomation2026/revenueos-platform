@@ -60,6 +60,16 @@ class PersonalWhatsAppMessage(BaseModel):
     )
 
 
+class OwnProductWhatsAppMessage(BaseModel):
+    message: str = Field(
+        description=(
+            "ONE short WhatsApp opening message for this prospect, max 55 words, written as the product. Start with "
+            "'Hi <first name>,'. No links, no contact details, no sign-off, no closing question (code adds the "
+            "sign-up question)."
+        )
+    )
+
+
 def campaign_daily_limit() -> int:
     """Ban-safety: one campaign sends at most the config's per-campaign day, never above the owner's per-phone
     Sending limit (sending_limits.json + SENDING_LIMITS from run_for)."""
@@ -170,6 +180,25 @@ def _structured_rules(understanding: dict, work_order: dict, profile: dict | Non
     )
 
 
+def _own_product_rules(understanding: dict, work_order: dict, feedback: str | None = None) -> str:
+    """Our own product (work order signup_url): a short message AS the product (understanding's customer_name, never
+    the checklist's legal name); write_message()'s rules; the link and the question are added by code."""
+    product = understanding.get("customer_name") or "our product"
+    note = (f"\nIMPORTANT - the reviewer asked for these changes; apply ALL of them to every message:\n{feedback}\n"
+            if feedback else "")
+    return note + (
+        f"Write ONE short WhatsApp opening message from {product} to the specific prospect below, about {product}.\n"
+        "Rules:\n"
+        "- Write for the PROSPECT. Never mention targeting, regions, MOTM, calling, or internal strategy.\n"
+        "- Max 55 words. Start with 'Hi <first name>,'. Frame it for their company, role and city. No hype.\n"
+        "- Use only facts about the product from the understanding. Never invent claims or numbers.\n"
+        "- No links, no address / phone / email / website, no sign-off and no closing question: code adds the "
+        "sign-up question with the link.\n\n"
+        "Work order:\n" + json.dumps(work_order, ensure_ascii=False)
+        + "\n\nCustomer understanding:\n" + json.dumps(understanding, ensure_ascii=False)
+    )
+
+
 def write_messages(understanding: dict, work_order: dict, recipients: list[dict], profile: dict | None = None,
                    feedback: str | None = None, ask=ask_llm_batch) -> list[str]:
     """
@@ -177,8 +206,12 @@ def write_messages(understanding: dict, work_order: dict, recipients: list[dict]
     hook + the company sections; the contact block (📍📞📧🌐, from the checklist profile) is appended in code
     so the details are always exact. FREE call. recipients carry {name, company, city, custom}. feedback, when
     set (the reviewer's 'Improve' note), is applied to every message.
+    Own product (work order signup_url): a short message as the product, no contact block; code ends it with
+    email_tool.SIGNUP_CTA (the sign-up question with the link), as the own-product emails.
     """
-    base = _structured_rules(understanding, work_order, profile, feedback)
+    link = (work_order.get("signup_url") or "").strip()
+    base = (_own_product_rules(understanding, work_order, feedback) if link
+            else _structured_rules(understanding, work_order, profile, feedback))
     prompts = [
         base + "\n\nThis prospect:\n" + json.dumps(
             {"first_name": (r.get("name") or "").split()[0] if r.get("name") else "",
@@ -186,25 +219,33 @@ def write_messages(understanding: dict, work_order: dict, recipients: list[dict]
             ensure_ascii=False)
         for r in recipients
     ]
-    results = ask(PersonalWhatsAppMessage, prompts, "WhatsApp messages", max_concurrency=5)
-    contact = _contact_block(profile)
+    results = ask(OwnProductWhatsAppMessage if link else PersonalWhatsAppMessage, prompts, "WhatsApp messages",
+                  max_concurrency=5)
+    if link:
+        from email_tool import SIGNUP_CTA
+        ending = SIGNUP_CTA.format(link=link)
+    else:
+        ending = _contact_block(profile)
     messages = []
     for content in results:
         body = (content.message or "").strip()
+        if link:    # the link once, from code: a line the LLM still wrote with a link goes
+            body = "\n".join(line for line in body.splitlines() if "http" not in line and link not in line).strip()
         if not body:
             raise ToolError("WhatsApp messages: the LLM returned an empty message for one or more recipients.")
-        messages.append(body + ("\n\n" + contact if contact else ""))
+        messages.append(body + ("\n\n" + ending if ending else ""))
     return messages
 
 
 def to_recipient(person: dict) -> dict:
     """A Supabase person (+ joined company) -> the tool's recipient fields. Empty fields are dropped."""
+    from supabase_store import indian_mobile
     company = person.get("company") or {}
     full = (person.get("full_name") or "").strip()
     first = full.split()[0] if full else ""
     location = (person.get("location") or "").strip()
     recipient = {
-        "phone": (person.get("phone_number") or "").strip(),
+        "phone": indian_mobile(person.get("phone_number")) or "",    # one +91 mobile; none = dropped below
         "name": first or full,
         "company": company.get("company_name") or "",
         "city": location.split(",")[0].strip() if location else "",
