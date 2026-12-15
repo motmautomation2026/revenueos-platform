@@ -120,6 +120,20 @@ CHANNEL_CODES = {
 }
 OUTREACH = ("email", "whatsapp", "call")
 
+# Buyer personas: the checklist's buyer questions (who raises the need / decides), matched by question words;
+# none answered = the strategy's personas. campaigns.check_campaigns allows only these as contact titles.
+PERSONA_QUESTION = re.compile(r"raises? the need|who decides|decision[- ]?makers?|final decision|who buys|"
+                              r"buyer personas?|buying committee|who signs off", re.IGNORECASE)
+
+
+def buyer_personas(items: list[dict], strategy: dict) -> list[str]:
+    """['Director/Owner', 'Sales Head', ...] from the checklist answers, else the strategy's persona names."""
+    found = [part.strip(" .") for i in items if PERSONA_QUESTION.search(i.get("question") or "")
+             for part in re.split(r"[,;\n]", answer_of(i) or "")]
+    if not any(found):
+        found = [str(p.get("persona") or "").strip() for p in strategy.get("personas") or []]
+    return list(dict.fromkeys(p for p in found if p))
+
 
 def channel_codes(answer) -> list[str]:
     """The CHANNELS answer -> ['email', 'call', ...]. No outreach channel ticked (empty, unknown, an older
@@ -445,6 +459,7 @@ def run_intake(reader: ReadOnly, project: str, customer_key: str, data_dir: str 
         "document_sha256": hashlib.sha256(document.encode("utf-8")).hexdigest(),
         "revenue_numbers_from_plan": sorted(numbers["sources"]),
         "channels": channel_codes(next((i.get("answer") for i in data["items"] if i.get("code") == CHANNELS_CODE), None)),
+        "personas": buyer_personas(data["items"], data["plan"].get("strategy") or {}),
         # From the worker (run_for.py, revenueos_projects.project_type / signup_url); none = a client project.
         "project_type": "own_product" if os.getenv("PROJECT_TYPE") == "own_product" else "client",
         "signup_url": (os.getenv("SIGNUP_URL") or "").strip(),
@@ -914,6 +929,18 @@ def selftest() -> bool:
                target_number("100% of contacts") is None and target_number("100% of 250 contacts") == 250
                and target_number("150-200 accounts") == 200)
 
+        # Buyer personas (QuickICP, 15 Dec): the checklist's buyer answers, else the strategy's persona names
+        buyers = [item("Q-20", "Buyers", "Who in the company raises the need for a lead tool?",
+                       "Director/Owner, Sales Head, Head of Marketing"),
+                  item("Q-21", "Buyers", "Who decides on buying it?", "BD Manager; Territory Manager\nCountry Head"),
+                  item("Q-22", "Ideal customers", "Which industries do they sell to?", "Purchase heads at plants")]
+        expect("buyer personas: the checklist's buyer answers (raises the need / decides), split; other questions "
+               "ignored; none answered = the strategy's personas",
+               buyer_personas(buyers, {}) == ["Director/Owner", "Sales Head", "Head of Marketing", "BD Manager",
+                                              "Territory Manager", "Country Head"]
+               and buyer_personas(buyers[2:], {"personas": [{"persona": "Sales Head"}]}) == ["Sales Head"]
+               and buyer_personas([], {}) == [])
+
         # The customer's channel choice (checklist CHANNELS): parsed by code, then the month plan follows it
         expect("CHANNELS answer -> brain channels; no outreach ticked (empty, unknown, landing page only) = all three",
                channel_codes(None) == channel_codes("") == channel_codes("Fax") == ["email", "whatsapp", "call"]
@@ -922,14 +949,16 @@ def selftest() -> bool:
                and channel_codes("Email, Landing page + pSEO (in development)") == ["email", "landing_pseo"]
                and channel_codes("Landing page + pSEO (in development)") == ["email", "whatsapp", "call", "landing_pseo"])
         with open(os.path.join(folder, "intake_source.json"), "w", encoding="utf-8") as file:
-            json.dump({"channels": ["whatsapp"], "project_type": "own_product", "signup_url": "https://x.example/s"}, file)
+            json.dump({"channels": ["whatsapp"], "project_type": "own_product", "signup_url": "https://x.example/s",
+                       "personas": ["Sales Head"]}, file)
         expect("master_agent reads the choice and the project type from intake_source.json next to the intake "
                "document; none elsewhere (= every channel, a client project)",
                master_agent.intake_channels(os.path.join(folder, "intake_document.txt")) == ["whatsapp"]
                and master_agent.intake_channels("data/extracted.txt") is None
                and master_agent.intake_project(os.path.join(folder, "intake_document.txt"))
-               == {"project_type": "own_product", "signup_url": "https://x.example/s"}
-               and master_agent.intake_project("data/extracted.txt") == {"project_type": "client", "signup_url": ""})
+               == {"project_type": "own_product", "signup_url": "https://x.example/s", "personas": ["Sales Head"]}
+               and master_agent.intake_project("data/extracted.txt") == {"project_type": "client", "signup_url": "",
+                                                                         "personas": []})
         import campaigns
         from datetime import date
         state = {"facts": campaigns.build_facts({"channels": ["email"], "today": date(2027, 1, 4),

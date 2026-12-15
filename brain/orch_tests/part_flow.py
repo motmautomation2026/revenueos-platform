@@ -701,6 +701,35 @@ def selftest_run_data() -> bool:
         expect("D8 contacts judge: the run's customer + THIS task's roles; the person passes",
                verdicts[0]["validation"]["status"] == "pass" and title_ctx[-1]["customer"] == "Run Customer"
                and title_ctx[-1]["target_roles_work_order"]["instructions"] == ["RUN roles"])
+        # QuickICP replay (15 Dec): the shared title map passes Purchase / Sourcing / Plant heads; with personas
+        # on the work order, code fails them and the judge gets the campaign titles + the personas.
+        personas = ["Director/Owner", "Sales Head", "Head of Marketing", "BD Manager", "Territory Manager", "Country Head"]
+        people = RealContactsTools(run["run_key"], "T2", run_understanding_,
+                                   {**contacts_wo, "personas": personas, "audience": {"titles": ["Sales Head"]}})
+        people.company_keys = {"s1.test"}
+        verdicts = people.judge([{"FULL NAME": "A", "JOB POSITION": "Head Procurement", "COMPANY URL": "s1.test"}])
+        title_ctx = [c for kind, c in contexts if kind == "title"]
+        from runner_quickicp_contacts import keep_personas
+        kept = keep_personas(
+            [{"JOB POSITION": "Sales Head", "validation": {"status": "pass"}},
+             {"JOB POSITION": "Purchase Head", "validation": {"status": "pass"}}], personas)
+        expect("D8b personas: the map passes Head Procurement, code fails it ('Not one of the project's buyer "
+               "personas'); Sales Head passes, Purchase Head fails; the judge's context has the campaign titles + personas",
+               verdicts[0]["validation"]["status"] == "fail"
+               and verdicts[0]["validation"]["reason"] == "Not one of the project's buyer personas"
+               and [k["validation"]["status"] for k in kept] == ["pass", "fail"]
+               and title_ctx[-1]["campaign_titles"] == ["Sales Head"]
+               and title_ctx[-1]["only_these_buyer_personas"] == personas)
+        real_titles = quickicp.make_job_titles
+        try:
+            quickicp.make_job_titles = lambda wo: ["sales head", "purchase head", "sourcing", "head of marketing"]
+            searched = people.job_titles(people.work_order)
+            quickicp.make_job_titles = lambda wo: ["procurement"]
+            only_wrong = people.job_titles(people.work_order)
+        finally:
+            quickicp.make_job_titles = real_titles
+        expect("D8c titles to search: purchase / sourcing dropped; none left = the personas themselves",
+               searched == ["sales head", "head of marketing"] and only_wrong == [p.lower() for p in personas])
 
         # 5. Email: content from the run's understanding + this task's work order
         given = {}

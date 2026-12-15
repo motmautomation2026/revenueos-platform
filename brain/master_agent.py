@@ -264,9 +264,11 @@ def intake_channels(document_path: str) -> list[str] | None:
 
 
 def intake_project(document_path: str) -> dict:
-    """The project type + sign-up URL the worker (run_for.py) put into intake_source.json; none = a client project."""
+    """The project type + sign-up URL the worker (run_for.py) put into intake_source.json (none = a client project),
+    and the buyer personas intake_adapter read from the checklist."""
     source = intake_source(document_path) or {}
-    return {"project_type": source.get("project_type") or "client", "signup_url": source.get("signup_url") or ""}
+    return {"project_type": source.get("project_type") or "client", "signup_url": source.get("signup_url") or "",
+            "personas": source.get("personas") or []}
 
 
 OUTREACH_CHANNELS = campaigns.OUTREACH_CHANNELS
@@ -340,7 +342,7 @@ OUTPUTS = {
 }
 # Copied from the plan task onto its work order (code, never the LLM).
 TASK_KEYS = ("task", "target", "tier", "geography", "revenue_link", "campaign", "audience", "approach", "messages",
-             "signup_url", "weekly_sends", "weekly_contacts", "max_per_day", "waiting")
+             "signup_url", "weekly_sends", "weekly_contacts", "max_per_day", "waiting", "personas")
 MAX_PLAN_ROUNDS = 3
 PLAN_FAILED = "STOPPED: We couldn't finish the plan — retry."
 
@@ -515,6 +517,11 @@ def hard_rules(facts: dict) -> str:
          "the list and the messages in week 1; hot leads are handed over to the client's sales team."),
         "Prefer segments and angles that worked in the last results; never repeat what clearly failed.",
     ]
+    if facts.get("personas"):
+        rules.append("Every campaign's titles come ONLY from the buyer personas: " + "; ".join(facts["personas"])
+                     + ". These are the people who raise the need for and decide on the customer's product. Who the "
+                     "customer's target companies sell to or buy through (e.g. purchase, procurement, sourcing, plant "
+                     "roles) is never a contact unless a persona names it.")
     return "Hard rules (code checks every one; a broken rule sends the plan back to you):\n" + "\n".join(
         f"{n}. {rule}" for n, rule in enumerate(rules, start=1))
 

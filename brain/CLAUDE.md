@@ -433,3 +433,21 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   (planning / waiting_human / running) and not archived (`facts.active_projects` / `shared_phones`; unreadable = all).
 - **brain_email_mailboxes** (0024) also lists the workspace of a project's connected Credentials-tab mailbox (no launch
   needed). A limit change sets `realism_stale`; `recalc` also writes `lead_budget_suggestion` (advice only).
+
+## Buyer personas + own-product CTA (2026-12-15)
+
+- Live (QuickICP, quickicp-7d996e-2026-12): campaign titles were Purchase Head / Sourcing Manager / Plant Head (who
+  QuickICP's customers sell to), not its buyer personas; emails asked "Would a sign-up link ... be useful?" with no link.
+- **Personas** = the checklist's buyer answers (question matches `intake_adapter.PERSONA_QUESTION`: raises the need /
+  who decides / decision maker ...), split on `,` `;` newline; none = the strategy's `personas[].persona`. Written to
+  `intake_source.json` `personas` -> `master_agent.intake_project` -> `facts.personas` (FACTS line + a hard rule).
+- **Hard check** (`campaigns.check_campaigns`, `persona_ok`): every campaign title must cover a persona ('Director/Owner'
+  = either) or be part of one; a purchas* / procure* / sourcing / plant title only if a persona names that word. No
+  personas = no check (older projects). The C{k}-CON task carries `personas` (`TASK_KEYS`, kept by W tasks).
+- **Contacts**: titles to search are filtered by `persona_ok` (none left = the personas); the title judge's context gets
+  `campaign_titles` + `only_these_buyer_personas`; after the judge, code fails any passed person outside the personas
+  (`keep_personas`: the title map is shared across projects, so a cached 'Purchase Head' pass is not trusted).
+- **Own product email** (work order `signup_url`): the CTA must contain the link literally (else code sets
+  `You can sign up here: <link>`); signed with the sender's name (`SMTP_DISPLAY_NAME`, else `Team <display>`).
+  Samples without the link (`sample_problems(..., link)`) go back to the tool by code (one feedback per batch, key
+  `<ref>:feedback:link:<batch>`, counts as a round) before anyone sees them; no rounds left = shown with failed checks.

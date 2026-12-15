@@ -46,6 +46,12 @@ PROJECT_TYPES = ("client", "own_product")
 MAX_CAMPAIGNS = 6
 ACCOUNTS_PER_PERSON = 1.5                 # accounts never more than contacts x 1.5 (planner.MAX_ACCOUNTS_PER_PERSON)
 CTA = Literal["signup_link", "book_call", "reply"]
+# Buyer personas (checklist: who raises the need / decides): the ONLY roles a campaign may contact. The roles our
+# customer's buyers buy through (purchase, sourcing, plant ...) are never contacts unless a persona names them.
+BUYING_SIDE = ("purchas", "procure", "sourcing", "plant")
+ROLE_ABBR = {"bd": "business development", "md": "managing director", "ceo": "chief executive officer",
+             "vp": "vice president", "gm": "general manager", "cmo": "chief marketing officer"}
+ROLE_FILLER = {"of", "the", "and", "for", "a", "an", "in", "at", "to"}
 
 
 # ================= SCHEMA (the LLM writes this) =================
@@ -105,6 +111,32 @@ class CampaignPlan(BaseModel):
     reasoning: str = Field(description="Why these segments, these numbers and this order")
 
 
+# ================= PERSONAS (code) =================
+
+def role_words(text: str) -> set[str]:
+    """'Head of BD & Sales' -> {'head', 'business', 'development', 'sales'}."""
+    words = re.findall(r"[a-z0-9]+", (text or "").lower().replace("&", " and "))
+    return {x for w in words for x in ROLE_ABBR.get(w, w).split()} - ROLE_FILLER
+
+
+def persona_ok(title: str, personas: list[str] | None) -> bool:
+    """
+    A job title fits the buyer personas: its key words cover a persona ('Director/Owner' = 'Director' or 'Owner'),
+    or it is part of one; a purchase / procurement / sourcing / plant title only when a persona names that word.
+    No personas = every title (older projects).
+    """
+    if not personas:
+        return True
+    words = role_words(title)
+    alternatives = [role_words(a) for p in personas for a in re.split(r"/|\bor\b", p, flags=re.IGNORECASE)]
+    alternatives = [a for a in alternatives if a]
+    allowed = set().union(*alternatives) if alternatives else set()
+    side = lambda found: {b for b in BUYING_SIDE for w in found if w.startswith(b)}
+    if side(words) - side(allowed):
+        return False
+    return bool(words) and any(a <= words or words <= a for a in alternatives)
+
+
 # ================= FACTS (code; counts only, never a secret) =================
 
 def build_facts(raw: dict) -> dict:
@@ -136,6 +168,7 @@ def build_facts(raw: dict) -> dict:
     project_type = raw.get("project_type") if raw.get("project_type") in PROJECT_TYPES else "client"
     return {
         "channels": channels, "project_type": project_type, "signup_url": raw.get("signup_url") or "",
+        "personas": [p for p in raw.get("personas") or [] if str(p).strip()],
         "weeks": len(starts), "week_starts": [m.isoformat() for m in starts],
         "capacity": capacity, "off": {c: off[c] for c in OUTREACH_CHANNELS if c in off},
         "senders": {"mailboxes": len([m for m in mailboxes if not m.get("new")]),
@@ -178,7 +211,8 @@ def read_facts(customer: str, project: dict, channels: list[str] | None, today: 
     except Exception:                                            # noqa: BLE001 -- no memory = no lines
         results = []
     return build_facts({"channels": channels, "project_type": project.get("project_type"),
-                        "signup_url": project.get("signup_url"), "sending": sending, "rates": reads.rates(customer),
+                        "signup_url": project.get("signup_url"), "personas": project.get("personas"),
+                        "sending": sending, "rates": reads.rates(customer),
                         "reached_90d": reached, "results": results, "today": today or date.today()})
 
 
@@ -190,6 +224,8 @@ def facts_text(facts: dict) -> str:
              f"- Project type: {facts['project_type']}"
              + (f" (our own product; sign-up link: {facts['signup_url'] or 'not set yet'})" if facts["project_type"] == "own_product" else
                 " (a client of MOTM)"),
+             *([f"- Buyer personas (the ONLY roles a campaign may contact): {'; '.join(facts['personas'])}"]
+               if facts.get("personas") else []),
              f"- Weeks left this month: {weeks} (Mondays {', '.join(facts['week_starts'])}). Every weekly list has "
              f"exactly {weeks} numbers."]
     for c in facts["channels"]:
@@ -294,6 +330,14 @@ def check_campaigns(plan: dict, facts: dict) -> list[str]:
             problems.append(f"{cid} needs messages A and B, each with an angle.")
         elif angles[0]["angle"].strip().lower() == angles[1]["angle"].strip().lower():
             problems.append(f"{cid} messages A and B have the same angle: make B clearly different.")
+        personas = facts.get("personas") or []
+        outside = [t for t in (c.get("segment") or {}).get("titles") or [] if not persona_ok(t, personas)]
+        if outside:
+            problems.append(f"{cid} titles {', '.join(repr(t) for t in outside)} are not buyer personas: contact only "
+                            f"these roles: {'; '.join(personas)}. Who our customer's buyers buy through (purchase, "
+                            "sourcing, plant ...) is never a contact.")
+        if personas and not (c.get("segment") or {}).get("titles"):
+            problems.append(f"{cid} has no titles: use the buyer personas ({'; '.join(personas)}).")
         if facts["project_type"] == "own_product" and any(m.get("cta") != "signup_link" for m in angles):
             problems.append(f"{cid}: an own product's messages A and B both use cta 'signup_link'.")
     if whole(target) and all(whole(c.get("goal")) for c in campaigns) and sum(c["goal"] for c in campaigns) < target:
@@ -546,6 +590,7 @@ def campaigns_to_tasks(plan: dict, facts: dict) -> list[dict]:
         tasks.append({**common, "task_id": f"{cid}-CON", "depends_on": [f"{cid}-ACC"], "week": week, "agent": "QuickICP",
                       "task_types": ["data_build"], "output_type": "contacts", "target": f"{leads['contacts']} contacts",
                       "weekly_contacts": leads["weekly_contacts"],
+                  **({"personas": facts["personas"]} if facts.get("personas") else {}),
                       "task": f"Find people for campaign {cid}: {', '.join(seg.get('titles') or [])}, about "
                               f"{seg.get('people_per_company')} per company"})
         # A ticked channel with 0 capacity waits (never blocks): its task is sized by the campaign's people, so the
@@ -821,6 +866,37 @@ def selftest() -> bool:
            and after["realism"] != fresh["realism"] and "20 a day per mailbox" in facts_text(lowered)
            and new_mailbox_month(4, {"email_per_mailbox_day": 20, "skip_warmup": True}) == 400
            and new_mailbox_month(4) == 575)
+
+    # Live 15 Dec (quickicp-7d996e-2026-12): campaigns titled Purchase Head / Sourcing Manager / Plant Head (who
+    # QuickICP's customers sell to), while the checklist's buyer personas are sales / marketing / owner roles.
+    personas = ["Director/Owner", "Sales Head", "Head of Marketing", "BD Manager", "Territory Manager", "Country Head"]
+    with_personas = build_facts({**quickicp_raw, "personas": personas})
+    wrong = plan_of(campaign(segment={"industries": ["Manufacturing"], "size": "50-500", "cities": ["Pune"],
+                                      "titles": ["Purchase Head", "Sourcing Manager", "Plant Head"],
+                                      "people_per_company": 2}))
+    right = plan_of(campaign(segment={"industries": ["Manufacturing"], "size": "50-500", "cities": ["Pune"],
+                                      "titles": ["Sales Head", "Business Development Manager", "Owner"],
+                                      "people_per_company": 2}))
+    title_problems = [p for p in check_campaigns(wrong, with_personas) if "buyer personas" in p]
+    expect("Personas: QuickICP replay titles Purchase Head / Sourcing Manager / Plant Head -> one problem naming all "
+           "three and the allowed personas; persona titles (Sales Head, Business Development Manager, Owner) pass; no personas = no check",
+           len(title_problems) == 1 and all(t in title_problems[0] for t in ("Purchase Head", "Sourcing Manager",
+                                                                              "Plant Head", "BD Manager"))
+           and not any("persona" in p for p in check_campaigns(right, with_personas))
+           and not any("persona" in p for p in check_campaigns(wrong, facts)))
+    expect("Personas: a purchase title passes only when a persona names purchase; 'Director' alone never lets a "
+           "Purchase Director in",
+           persona_ok("Purchase Head", ["Purchase Head", "Sales Head"])
+           and not persona_ok("Purchase Director", personas) and persona_ok("Managing Director", personas)
+           and persona_ok("Business Development Manager", personas) and not persona_ok("Procurement Manager", personas))
+    master_agent_rules = master_agent.hard_rules(with_personas)
+    expect("Personas reach the prompt (FACTS + a hard rule: ONLY these roles, never purchase / plant) and the "
+           "contacts task (work order personas)",
+           "Buyer personas (the ONLY roles" in facts_text(with_personas) and "ONLY from the buyer personas" in
+           master_agent_rules and "procurement" in master_agent_rules
+           and [t.get("personas") for t in campaigns_to_tasks(normalize(right), with_personas)
+                if t["task_id"].endswith("-CON")] == [personas]
+           and "personas" in master_agent.TASK_KEYS)
 
     print(f"\n{'ALL PASSED' if not failed else f'{len(failed)} FAILED'}")
     return not failed

@@ -647,6 +647,9 @@ def people_context(understanding: dict, work_order: dict) -> dict:
             "instructions": work_order.get("instructions"),
             "target": work_order.get("target"),
         },
+        "campaign_titles": (work_order.get("audience") or {}).get("titles") or [],
+        # The buyer personas: the ONLY relevant roles; a title outside them (e.g. purchase / plant) is not_relevant.
+        "only_these_buyer_personas": work_order.get("personas") or [],
     }
 
 

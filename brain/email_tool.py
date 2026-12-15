@@ -161,6 +161,8 @@ class CampaignContent(BaseModel):
 
 MAX_MUST_MENTION = 3
 DEFAULT_CTA = "Would a 15-minute demo next week be useful?"
+SIGNUP_CTA = "You can sign up here: {link}"
+LINK_MISSING = "the sign-up link is missing"
 
 # Words that show a phrase is internal strategy, never for a prospect's eyes.
 INTERNAL_WORDS = ["enquir", "cluster", "users", "calling", "motm", "segment", "target", "month", "lead"]
@@ -180,6 +182,12 @@ def write_content(ask=ask_llm, *, understanding: dict, work_order: dict) -> Camp
     understanding / work_order: the run's understanding and THIS task's work order (required; never data/).
     """
     display = display_name()
+    link = (work_order.get("signup_url") or "").strip()     # our own product: every email ends with this link
+    cta_rule = (f"- cta: ONE short line that contains the sign-up link {link} written out in full, e.g. 'You can "
+                f"sign up here: {link}'. Never ask whether a link would be useful. It ends every email word for word.\n"
+                if link else
+                "- cta: ONE short question, e.g. 'Would a 15-minute demo next week be useful?'. It ends every email "
+                "word for word.\n")
     prompt = (
         "You are the Master Agent of MOTM Revenue OS. Prepare a HYPER-PERSONALIZED email campaign.\n"
         "The email tool's AI rewrites your reference emails for every recipient.\n"
@@ -188,8 +196,7 @@ def write_content(ask=ask_llm, *, understanding: dict, work_order: dict) -> Camp
         "calling, MOTM, or any internal strategy.\n"
         "- Use only facts about the customer's product from the understanding. Never invent claims or numbers.\n"
         "- objective: what each email should achieve for the reader, e.g. 'Book a 15-minute demo'.\n"
-        "- cta: ONE short question, e.g. 'Would a 15-minute demo next week be useful?'. It ends every email "
-        "word for word.\n"
+        + cta_rule +
         "- must_mention: at most 3 short product phrases (max 5 words each), e.g. 'no-code automation'.\n"
         "- never_say: hype words the emails must avoid. These are ALWAYS forbidden (they are added "
         f"automatically): {json.dumps(NEVER_SAY_DEFAULTS)}. Do not use any of them in any subject, "
@@ -211,10 +218,11 @@ def write_content(ask=ask_llm, *, understanding: dict, work_order: dict) -> Camp
         content = ask(CampaignContent, prompt + feedback, "Campaign content")
         if not content.emails:
             raise ToolError("Campaign content: the LLM returned no emails.")
-        content = enforce_rules(content)
+        content = enforce_rules(content, link)
         hits = never_say_hits(content)
         if not hits:
-            return add_signature(content, display, long_names(understanding, display))
+            return add_signature(content, display, long_names(understanding, display),
+                                 sender_name() if link else None)
         print(f"  never_say list (ours first, then the LLM's): {content.objective.never_say}")
         print(f"  Reference emails use never_say phrases {hit_phrases(hits)}: asking for one rewrite.")
         for line in hit_lines(hits):
@@ -222,6 +230,11 @@ def write_content(ask=ask_llm, *, understanding: dict, work_order: dict) -> Camp
         feedback = rewrite_request(hits, content.objective.never_say)
     raise ToolError(f"STOPPED: the reference emails still contain never_say phrases {hit_phrases(hits)} after one "
                     "rewrite:\n  " + "\n  ".join(hit_lines(hits)))
+
+
+def sender_name() -> str | None:
+    """The sending mailbox's name (SMTP_DISPLAY_NAME, from run_for); an own product's emails are signed with it."""
+    return (os.getenv("SMTP_DISPLAY_NAME") or "").strip() or None
 
 
 def display_name() -> str:
@@ -300,9 +313,10 @@ def long_names(understanding: dict, display: str) -> list[str]:
     return sorted(unique.values(), key=len, reverse=True)
 
 
-def add_signature(content: CampaignContent, display: str, names: list[str]) -> CampaignContent:
-    """Long customer names -> display name everywhere (one pass, longest first); every body ends with 'Regards, Team <display>'."""
-    signature = f"<p>Regards,<br>Team {display}</p>"
+def add_signature(content: CampaignContent, display: str, names: list[str], signer: str | None = None) -> CampaignContent:
+    """Long customer names -> display name everywhere (one pass, longest first); every body ends with
+    'Regards, <signer>' (an own product: the sender's name), else 'Regards, Team <display>'."""
+    signature = f"<p>Regards,<br>{signer or 'Team ' + display}</p>"
     ordered = sorted(names, key=len, reverse=True)
     pattern = re.compile("|".join(re.escape(name) for name in ordered), re.IGNORECASE) if ordered else None
     for email in content.emails:
@@ -315,13 +329,17 @@ def add_signature(content: CampaignContent, display: str, names: list[str]) -> C
     return content
 
 
-def enforce_rules(content: CampaignContent) -> CampaignContent:
-    """Guarantee the tool's rules in code, whatever the LLM wrote."""
+def enforce_rules(content: CampaignContent, link: str = "") -> CampaignContent:
+    """Guarantee the tool's rules in code, whatever the LLM wrote. link: an own product's sign-up URL."""
     objective = content.objective
 
-    # CTA must be one question.
+    # CTA: an own product's contains the sign-up link literally; otherwise one short question.
     cta = objective.cta.strip()
-    if not cta.endswith("?") or len(cta.split()) > 20:
+    if link:
+        if link not in cta or len(cta.split()) > 20:
+            print(f"  CTA '{cta}' lacks the sign-up link; using the link line.")
+            cta = SIGNUP_CTA.format(link=link)
+    elif not cta.endswith("?") or len(cta.split()) > 20:
         print(f"  CTA '{cta}' is not a short question; using default.")
         cta = DEFAULT_CTA
     objective.cta = cta
@@ -370,6 +388,12 @@ def enforce_rules(content: CampaignContent) -> CampaignContent:
     print(f"  CTA: {objective.cta}")
     print(f"  must_mention: {objective.must_mention}")
     return content
+
+
+def link_note(link: str) -> str:
+    """The rewrite note when samples miss an own product's sign-up link (sent by code, before anyone sees them)."""
+    return (f"Every email must end with the sign-up link {link} written out in full. Never ask whether a link "
+            "would be useful.")
 
 
 # ================= RECIPIENTS (SUPABASE) =================
@@ -844,7 +868,7 @@ def compact(text: str) -> str:
     return " ".join((text or "").split()).lower()
 
 
-def sample_problems(reply: dict, body: dict) -> list[str]:
+def sample_problems(reply: dict, body: dict, link: str = "") -> list[str]:
     """
     Our checks on every sample of a NEW-shape batch (code, no LLM). One readable line per problem, e.g.
     "Rahul (email 2): never_say 'guaranteed' in body". Empty = nothing found.
@@ -854,6 +878,7 @@ def sample_problems(reply: dict, body: dict) -> list[str]:
         must_mention every phrase is in the BODY (case ignored)
         greeting     the BODY starts with 'Hi <first_name>,' (skipped only when the tool gave no first name)
         tool state   state exactly 'OK' (not PENDING / FAILED) and no failure_codes
+        link         an own product's sign-up link (link) is in the body, written out or as a link
     """
     objective = body.get("objective") or {}
     never_say = list(dict.fromkeys(p.strip().lower() for p in NEVER_SAY_DEFAULTS + (objective.get("never_say") or [])
@@ -871,6 +896,8 @@ def sample_problems(reply: dict, body: dict) -> list[str]:
                 for phrase in COLD_PHRASES:
                     if phrase_pattern(phrase).search(value):
                         problems.append(f"{where}: implies an earlier conversation ('{phrase}') in {field}")
+            if link and link not in text and link not in (e["body_html"] or ""):
+                problems.append(f"{where}: {LINK_MISSING} ({link})")
             if objective.get("cta") and compact(objective["cta"]) not in compact(text):
                 problems.append(f"{where}: the call to action '{objective['cta']}' is missing")
             for phrase in objective.get("must_mention") or []:

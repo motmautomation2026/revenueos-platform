@@ -611,9 +611,10 @@ def make_job_titles(work_order: dict) -> list[str]:
     """LLM lists the job titles to search, from the contacts work order."""
     prompt = (
         "List the job-title keywords to search for the decision-makers this work order targets.\n"
-        "- Use the roles and buying committee named in the work order.\n"
+        "- Use ONLY the roles named in the work order (its personas and audience titles when given); never add "
+        "roles it does not name.\n"
         "- Short keywords, lowercase, correctly spelled, no duplicates.\n"
-        "- Include common variants, e.g. 'procurement', 'purchase head', 'sourcing'.\n\n"
+        "- Include common variants of those roles, e.g. 'sales head' -> 'head of sales', 'vp sales'.\n\n"
         "Work order:\n" + json.dumps(work_order, ensure_ascii=False)
     )
     titles = ask_llm(JobTitles, prompt, "Job titles").job_titles

@@ -100,6 +100,15 @@ def enrich_cap(count: int) -> int:
     return min(count, TEST_MAX_EMAIL_PEOPLE) if TEST_MODE else count
 
 
+def keep_personas(people: list[dict], personas: list[str] | None) -> list[dict]:
+    """A passed person whose title is not a buyer persona fails (code, after the judge: the title map is shared)."""
+    from campaigns import persona_ok
+    return [p if (p.get("validation") or {}).get("status") != "pass" or persona_ok(p.get("JOB POSITION") or "", personas)
+            else {**p, "validation": {**p["validation"], "status": "fail", "buying_role": "not_relevant",
+                                      "reason": "Not one of the project's buyer personas", "checked_by": "code"}}
+            for p in people]
+
+
 # ================= REAL TOOLS =================
 
 class RealContactsTools(PeopleLoopTools):
@@ -130,9 +139,12 @@ class RealContactsTools(PeopleLoopTools):
         return (entry_score(entry) if entry else None) or 0
 
     def job_titles(self, work_order: dict) -> list[str]:
-        """Job titles to search (LLM)."""
+        """Job titles to search (LLM), only those that fit the buyer personas (none fit = the personas themselves)."""
+        from campaigns import persona_ok
         from quickicp import make_job_titles
-        return make_job_titles(work_order)
+        personas = work_order.get("personas") or []
+        titles = [t for t in make_job_titles(work_order) if persona_ok(t, personas)]
+        return titles or [p.lower() for p in personas]
 
     def existing_people(self, customer: str, companies: list[dict]) -> list[dict]:
         """This customer's people saved in these companies, in QuickICP field names (+ '_id')."""
@@ -154,7 +166,8 @@ class RealContactsTools(PeopleLoopTools):
     def judge(self, people: list[dict]) -> list[dict]:
         """People judge, with THIS run's T3 companies as the allowed companies and the run's context."""
         from validator import judge_people, people_context
-        return judge_people(people, self.company_keys, context=people_context(self.understanding, self.work_order))
+        judged = judge_people(people, self.company_keys, context=people_context(self.understanding, self.work_order))
+        return keep_personas(judged, self.work_order.get("personas"))
 
     def enrich(self, kind: str, people: list[dict]) -> list[dict]:
         """PAID email or phone finder for one batch."""

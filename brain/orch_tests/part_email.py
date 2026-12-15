@@ -273,6 +273,25 @@ def selftest_email() -> bool:
                kept[:4] == email_tool.NEVER_SAY_DEFAULTS and len(kept) == email_tool.MAX_PHRASES
                and [p.lower() for p in kept].count("cheapest") == 1)
 
+        # E8e. QuickICP replay (15 Dec): "Would a sign-up link next week be useful?" with no link, signed "Team
+        # quickicp". An own product (work order signup_url): the CTA carries the link; signed with the sender's name.
+        link, own_asked, sender_before = "https://quickicp.com/", [], os.environ.get("SMTP_DISPLAY_NAME")
+        os.environ["SMTP_DISPLAY_NAME"] = "Riya from QuickICP"
+        try:
+            own = email_tool.write_content(
+                ask=lambda s, p, n: (own_asked.append(p), content("s", "Find buyers faster."))[1],
+                understanding=understanding, work_order={**work_order, "signup_url": link})
+        finally:
+            os.environ.pop("SMTP_DISPLAY_NAME", None)
+            if sender_before is not None:
+                os.environ["SMTP_DISPLAY_NAME"] = sender_before
+        expect("E8e own product: the CTA 'Would a short demo help?' (no link) becomes 'You can sign up here: <link>', "
+               "every body has it and ends 'Regards, Riya from QuickICP'; the prompt asks for the link written out",
+               own.objective.cta == f"You can sign up here: {link}"
+               and all(link in e.body_html and e.body_html.endswith("<p>Regards,<br>Riya from QuickICP</p>")
+                       for e in own.emails)
+               and "Never ask whether a link would be useful" in own_asked[0] and link in own_asked[0])
+
         # E8c. email 3 is a calm follow-up; the rewrite names every hit field and says ALL fields count
         def three(subject3="A last idea for {{company}}", preheader3="One more thought", body3="Happy to help later."):
             def mail(subject, preheader, body, wait):
@@ -467,6 +486,29 @@ def selftest_email() -> bool:
                and decision(run)["question"]["batch_id"] == "b2")
         expect("F3 the resend got the tool's duplicate reply: duplicate true, the SAME new batch b2",
                fb[0]["response"] == {"campaign_id": "c-1", "batch_id": "b2", "samples_status": "generating", "duplicate": True})
+
+        # F3b. QuickICP replay (15 Dec): an own product's samples without the sign-up link go back for a rewrite by
+        # code, before anyone sees them; the rewrite with the link is shown.
+        from runner_email import FEEDBACK_ROUNDS
+        from state_store import update_task
+        link = "https://quickicp.com/"
+        fake = FakeEmailTools(rows_f, new_shape=True, link=link)
+        run = setup("2033-11", fake)
+        update_task(t2(run)["id"], work_order={**t2(run)["work_order"], "signup_url": link})
+        cmd_run(customer, "2033-11")
+        fb = rows_of(run, "feedback")
+        reference = rows_of(run, "request")[0]["output"]["body"]["reference"]
+        expect("F3b samples without the sign-up link: no question; ONE feedback on b1 keyed '<ref>:feedback:link:b1' "
+               "asking for the link written out; the task is 'running'",
+               decision(run) is None and len(fb) == 1 and fb[0]["idempotency_key"] == f"{reference}:feedback:link:b1"
+               and link in fb[0]["request"]["feedback"] and fb[0]["request"]["batch_id"] == "b1"
+               and t2(run)["status"] == "running")
+        cmd_run(customer, "2033-11")
+        cmd_run(customer, "2033-11")
+        q = decision(run)["question"]
+        expect("F3b the rewrite (b2) has the link: shown with no failed checks, one round used",
+               q["batch_id"] == "b2" and q["checks"] == [] and q["feedback_rounds_left"] == FEEDBACK_ROUNDS - 1
+               and fake.calls["feedback"] == 1)
 
         # F4. 3 rounds -> a 4th 'feedback' is not offered, refused when answered, and makes NO call
         fake = FakeEmailTools(rows_f, new_shape=True)

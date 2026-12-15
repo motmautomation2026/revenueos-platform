@@ -171,6 +171,7 @@ class FakeEmailTools:
         bad_sample      batch b1: 'guaranteed' in Rahul's email 2 body
         bad_preheader   batch b1: 'guaranteed' in Rahul's email 1 preheader
         email_state     state of Rahul's email 1 (default 'OK')
+        link            an own product's sign-up link: batch b1 leaves it out, rewrites (b2+) end with it
     """
 
     PEOPLE = [("Rahul", "CTO", "Acme"), ("Priya", "COO", "Brightline"), ("Arjun", "CFO", "Corvus"),
@@ -178,12 +179,13 @@ class FakeEmailTools:
 
     def __init__(self, rows, samples_after=1, crash_launch=None, crash_approve=None, standard=False,
                  new_shape=False, crash_feedback=None, approve_errors=(), feedback_errors=(), statuses=(),
-                 bad_sample=False, bad_preheader=False, email_state="OK"):
+                 bad_sample=False, bad_preheader=False, email_state="OK", link=None):
         self.rows = rows
         self.standard = standard
         self.samples_after = samples_after
         self.crash_launch, self.crash_approve, self.crash_feedback = crash_launch, crash_approve, crash_feedback
         self.new_shape, self.bad_sample, self.bad_preheader, self.email_state = new_shape, bad_sample, bad_preheader, email_state
+        self.link = link
         self.approve_errors, self.feedback_errors, self.statuses = list(approve_errors), list(feedback_errors), list(statuses)
         self.calls = {"build": 0, "launch": 0, "samples": 0, "approve": 0, "start": 0, "feedback": 0}
         self.launch_bodies = []
@@ -261,7 +263,9 @@ class FakeEmailTools:
                 email = {"email_number": number, "state": self.email_state if first and number == 1 else "OK",
                          "subject": f"SAP at {company} (v{self.batch})",
                          "body_html": self.PREHEADER.format(text=pre) + f"<p>Hi {name},</p><p>We help teams run SAP "
-                                      f"faster.{body_bad}</p><p>Would a short call help?</p><p>Regards,<br>Team Anvixa</p>",
+                                      f"faster.{body_bad}</p><p>Would a short call help?</p>"
+                                      + (f"<p>Sign up: {self.link}</p>" if self.link and self.batch > 1 else "")
+                                      + "<p>Regards,<br>Team Anvixa</p>",
                          "fallback_used": False, "failure_codes": []}
                 emails.append(email)
                 flat.append({**email, "recipient_first_name": name, "recipient_company": company})
@@ -430,7 +434,18 @@ def run_email(ctx: RunnerContext, tools) -> RunnerResult:
                        note=" ".join(filter(None, [note, NOT_APPROVABLE[status]])), status=status)
         if status != "ready":
             return None
-        batch, problems = email_tool.batch_of(samples), email_tool.sample_problems(samples, body)
+        link = (task.get("work_order") or {}).get("signup_url") or ""
+        batch, problems = email_tool.batch_of(samples), email_tool.sample_problems(samples, body, link)
+        if any(email_tool.LINK_MISSING in p for p in problems) and len(accepted) < FEEDBACK_ROUNDS:
+            # An own product's samples without the sign-up link go back for a rewrite before anyone sees them.
+            note, key = email_tool.link_note(link), f"{reference}:feedback:link:{batch['batch_id']}"
+            try:
+                ctx.resendable_call("feedback", key, lambda: tools.feedback(state, batch["batch_id"], note),
+                                    email_tool.feedback_body(batch["batch_id"], note), tool="email_tool")
+                return RunnerResult.running(f"campaign {reference}: the samples missed the sign-up link {link}; "
+                                            "sent back for a rewrite.")
+            except (email_tool.SamplesChanged, email_tool.FeedbackRefused):
+                pass                                    # shown to a person with the failed checks instead
         asked = ask(email_tool.flat_samples(samples), batch, problems, note)
         prior = None if problems else reusable_approval(ctx, batch.get("config_digest"))
         if prior:                                 # the same version a person approved, never warned about
