@@ -502,6 +502,10 @@ def hard_rules(facts: dict) -> str:
         "name any other outreach channel anywhere in the plan.",
         "Per channel and week, the sends of ALL campaigns together stay within that week's capacity; their "
         "max_per_day together stays within the daily cap.",
+        "Units: weekly_sends = sends per WEEK (all working days together: a 50-a-day cap is up to 250 a week); "
+        f"max_per_day = sends per DAY. weekly_sends <= max_per_day x {campaigns.caps.WORKING_DAYS} working days "
+        f"(calls x {campaigns.caps.CALL_DAYS}). While the target is not met, use the capacity: plan each week's sends "
+        "close to that week's capacity (contacts with them), and every campaign that buys contacts sends to them.",
         f"Numbers add up: weekly_contacts and every weekly_sends have exactly {weeks} numbers; weekly_contacts add up "
         "to contacts; a channel sends at most once per person (sends <= contacts; email: one email, no sequences); "
         f"accounts <= contacts x {campaigns.ACCOUNTS_PER_PERSON}.",
@@ -574,7 +578,7 @@ def validate_plan(state: MasterState) -> dict:
     for error in errors:
         print("  -", error)
     if errors and attempts >= MAX_PLAN_ROUNDS:
-        plan = campaigns.shrink(plan, facts)
+        plan = campaigns.fill(campaigns.shrink(plan, facts), facts)
         left = campaigns.check_campaigns(plan, facts)
         if left:
             from orch.brain_log import write
@@ -583,10 +587,12 @@ def validate_plan(state: MasterState) -> dict:
             print("Plan failed after shrink (admin log only):\n  - " + "\n  - ".join(left))
             report_event("plan_failed", text, "error", customer=(os.getenv("CUSTOMER_KEY") or "").strip())
             raise ToolError(PLAN_FAILED)
-        print("Numbers scaled down by code to the caps and the lead budget (realism below).")
+        print("Numbers fitted by code to the caps and the lead budget (realism below).")
         errors = []
     if errors:
         return {"month_plan": plan, "plan_errors": errors, "plan_attempts": attempts}
+    filled = campaigns.fill(plan, facts)             # a clean plan short of its target: unused capacity filled
+    plan = plan if campaigns.check_campaigns(filled, facts) else filled
     return {"month_plan": campaigns.publish(plan, facts), "plan_errors": [], "plan_attempts": attempts}
 
 

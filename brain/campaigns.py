@@ -7,6 +7,7 @@ campaigns.py  -  the month plan as CAMPAIGNS (R2). The LLM writes the campaigns;
     facts_text(facts)       the FACTS block of the prompt
     check_campaigns(plan, facts) -> [problem]   pure; empty = the plan may be shown
     shrink(plan, facts)     after the last AI round: numbers scaled down to the caps and the budget
+    fill(plan, facts)       then, while the plan misses its target: unused capacity filled (scaled UP, within caps)
     realism(plan, facts)    fits | stretch | wont_fit + calculated options (code, never the LLM)
     derive_needs(plan, facts)  what the plan needs beyond what is connected ("2 more mailboxes"): advice, never a block
     refresh_stale(customer) a plan marked realism_stale (a credential was added / removed) gets realism, needs and
@@ -49,6 +50,12 @@ CTA = Literal["signup_link", "book_call", "reply"]
 # Buyer personas (checklist: who raises the need / decides): the ONLY roles a campaign may contact. The roles our
 # customer's buyers buy through (purchase, sourcing, plant ...) are never contacts unless a persona names them.
 BUYING_SIDE = ("purchas", "procure", "sourcing", "plant")
+UNDER_USE = 0.5                           # a channel sending under half its month capacity while the target is missed
+
+
+def send_days(channel: str) -> int:
+    """Days a week a channel sends (weekly_sends <= max_per_day x this)."""
+    return caps.CALL_DAYS if channel == "call" else caps.WORKING_DAYS
 
 
 # ================= SCHEMA (the LLM writes this) =================
@@ -69,8 +76,9 @@ class Leads(BaseModel):
 
 class ChannelPlan(BaseModel):
     channel: Literal["email", "whatsapp", "call"]
-    weekly_sends: list[int] = Field(description="Sends per week, one number per week; one send per person at most")
-    max_per_day: int
+    weekly_sends: list[int] = Field(description="Sends per WEEK (all working days together), one number per week; "
+                                                "one send per person at most")
+    max_per_day: int = Field(description="Sends per DAY at most (weekly_sends <= max_per_day x working days)")
 
 
 class Message(BaseModel):
@@ -308,6 +316,18 @@ def check_campaigns(plan: dict, facts: dict) -> list[str]:
                                 "person at most.")
             if not whole(ch.get("max_per_day"), 1 if max(cap[name]["per_day"], default=0) else 0):
                 problems.append(f"{cid} {name} max_per_day must be a whole number greater than 0.")
+            elif len(sends) == weeks and all(whole(n, 0) for n in sends) \
+                    and max(sends, default=0) > ch["max_per_day"] * send_days(name):
+                problems.append(f"{cid} {name} weekly_sends {sends} (per WEEK) is above max_per_day {ch['max_per_day']} "
+                                f"(per DAY) x {send_days(name)} days = {ch['max_per_day'] * send_days(name)}: impossible. "
+                                "Raise max_per_day or lower weekly_sends.")
+        live = [ch for ch in c.get("channels") or [] if ch.get("channel") in facts["channels"]
+                and sum(cap[ch["channel"]]["per_week"])]
+        if whole(leads.get("contacts")) and live and all(
+                all(whole(n, 0) for n in ch.get("weekly_sends") or []) and not sum(ch.get("weekly_sends") or [])
+                for ch in live):
+            problems.append(f"{cid} buys {leads['contacts']} contacts but sends 0 on "
+                            f"{', '.join(ch['channel'] for ch in live)}: give it weekly_sends or drop the campaign.")
         angles = [((c.get("messages") or {}).get(v) or {}) for v in ("A", "B")]
         if not all((m.get("angle") or "").strip() for m in angles):
             problems.append(f"{cid} needs messages A and B, each with an angle.")
@@ -342,6 +362,17 @@ def check_campaigns(plan: dict, facts: dict) -> list[str]:
         if facts["project_type"] == "own_product" and rows and cap[name]["per_week"][0] > 0 \
                 and sum(ch["weekly_sends"][0] for ch in rows) == 0:
             problems.append(f"An own product sends from week 1: {name} has 0 sends in week 1.")
+    valid = [ch for c in campaigns for ch in c.get("channels") or [] if ch.get("channel") in facts["channels"]
+             and len(ch.get("weekly_sends") or []) == weeks and all(whole(n, 0) for n in ch["weekly_sends"])]
+    expected = sum(sum(ch["weekly_sends"]) * facts["rates"][ch["channel"]]["rate"] for ch in valid)
+    for name in facts["channels"] if whole(target) and expected < target else []:
+        sent = sum(sum(ch["weekly_sends"]) for ch in valid if ch["channel"] == name)
+        room = min(sum(cap[name]["per_week"]), facts["lead_budget"])
+        if sent < UNDER_USE * room:
+            problems.append(f"{name} sends {sent} this month in all campaigns, far below its capacity {room} (per week "
+                            f"{cap[name]['per_week']}), while the plan reaches only about {expected:.1f} of the target "
+                            f"{target}. weekly_sends counts sends per WEEK (max_per_day x {send_days(name)} days), not "
+                            "per day: raise weekly_sends (and contacts with them) toward each week's capacity.")
     off = [c for c in OUTREACH_CHANNELS if c not in facts["channels"]]
     for name in off:
         if any(MENTIONS[name].search(t) for t in texts(plan)):
@@ -391,8 +422,8 @@ def shrink(plan: dict, facts: dict) -> dict:
             ch["max_per_day"] = max(1, n) if max(facts["capacity"][name]["per_day"], default=0) else 0   # cap 0 -> 0
     for c in campaigns:
         for ch in c["channels"]:
-            weekly = scale(ch["weekly_sends"], c["leads"]["contacts"])
-            ch["weekly_sends"] = weekly
+            weekly = [min(n, ch["max_per_day"] * send_days(ch["channel"])) for n in ch["weekly_sends"]]
+            ch["weekly_sends"] = scale(weekly, c["leads"]["contacts"])
     target = (plan.get("goal") or {}).get("target")
     goals = [c.get("goal") if whole(c.get("goal")) else 1 for c in campaigns]
     if whole(target) and sum(goals) < target:
@@ -400,6 +431,52 @@ def shrink(plan: dict, facts: dict) -> dict:
         goals = [g + math.ceil(short / len(goals)) for g in goals]
     for c, g in zip(campaigns, goals):
         c["goal"] = g
+    return {**plan, "campaigns": campaigns}
+
+
+def fill(plan: dict, facts: dict) -> dict:
+    """
+    The other way of shrink, for a plan whose sends miss the target: each channel's unused weekly capacity is shared
+    across its campaigns, one send at a time. Never above a week's capacity, the daily cap (max_per_day shared, each
+    row keeping what it already needs), max_per_day x days, the lead budget, or the people found by that week (new
+    contacts are bought for the week, within the budget). A plan that reaches its target is returned unchanged.
+    """
+    plan = normalize(plan)
+    target, weeks = (plan.get("goal") or {}).get("target"), facts["weeks"]
+    rate = {c: facts["rates"][c]["rate"] for c in facts["channels"]}
+    if not whole(target) or sum(sum(ch["weekly_sends"]) * rate[ch["channel"]]
+                                for c in plan["campaigns"] for ch in c["channels"]) >= target:
+        return plan
+    campaigns = [{**c, "leads": {**c["leads"], "weekly_contacts": list(c["leads"]["weekly_contacts"])},
+                  "channels": [{**ch, "weekly_sends": list(ch["weekly_sends"])} for ch in c["channels"]]}
+                 for c in plan["campaigns"]]
+    budget = facts["lead_budget"] - sum(sum(c["leads"]["weekly_contacts"]) for c in campaigns)
+    for name in facts["channels"]:
+        cap, days = facts["capacity"][name], send_days(name)
+        rows = [(c, ch) for c in campaigns for ch in c["channels"] if ch["channel"] == name]
+        need = [math.ceil(max(ch["weekly_sends"], default=0) / days) for _, ch in rows]
+        spare = max(cap["per_day"], default=0) - sum(need)
+        if not rows or spare < 0:
+            continue
+        for k, (_, ch) in enumerate(rows):          # the daily cap's spare shared evenly
+            ch["max_per_day"] = need[k] + spare // len(rows) + (k < spare % len(rows))
+        for w in range(weeks):
+            room = cap["per_week"][w] - sum(ch["weekly_sends"][w] for _, ch in rows)
+            open_rows = list(range(len(rows)))
+            while room > 0 and open_rows:
+                for k in list(open_rows):
+                    c, ch = rows[k]
+                    found = sum(c["leads"]["weekly_contacts"][:w + 1]) - sum(ch["weekly_sends"][:w + 1])
+                    if room <= 0 or ch["weekly_sends"][w] >= ch["max_per_day"] * days or (found <= 0 and budget <= 0):
+                        open_rows.remove(k)
+                        continue
+                    if found <= 0:
+                        c["leads"]["weekly_contacts"][w] += 1
+                        budget -= 1
+                    ch["weekly_sends"][w] += 1
+                    room -= 1
+    for c in campaigns:
+        c["leads"]["contacts"] = sum(c["leads"]["weekly_contacts"])
     return {**plan, "campaigns": campaigns}
 
 
@@ -746,7 +823,55 @@ def selftest() -> bool:
            and all(target_number(t["target"]) for t in tasks))
     shared_calls = sum(ch["weekly_sends"][0] for c in two_plan["campaigns"] for ch in c["channels"] if ch["channel"] == "call")
     expect("shrink shares one channel's weekly capacity across campaigns (calls week 1 <= cap)",
-           shared_calls <= client["capacity"]["call"]["per_week"][0] and check_campaigns(two_plan, client) == [])
+           shared_calls <= client["capacity"]["call"]["per_week"][0]
+           and check_campaigns(fill(two_plan, client), client) == [])
+    # Live 15 Dec (QuickICP 2026-12-r2): limits email 50/day, WhatsApp 35/day, skip_warmup; the AI wrote daily
+    # numbers as weekly (35/15/0 a week for max 34/14/1 a day) -> ~50 emails a week of ~250; C3 bought 60, sent 0.
+    live = build_facts({**quickicp_raw, "channels": ["email", "whatsapp"], "today": date(2026, 12, 15),
+                        "sending": {**quickicp_raw["sending"], "phones": [{"age_days": 2, "paused": False}],
+                                    "limits": {"email_per_mailbox_day": 50, "whatsapp_per_phone_day": 35,
+                                               "skip_warmup": True}}})
+    mail_day, wa_day = live["capacity"]["email"]["per_day"][0], live["capacity"]["whatsapp"]["per_day"][0]
+
+    n = live["weeks"]
+
+    def daily_as_weekly(cid, contacts, mail, wa, mail_max, wa_max):
+        weekly = [contacts // n] * n
+        weekly[0] += contacts - sum(weekly)
+        return campaign(cid=cid, contacts=contacts, accounts=contacts, weekly=weekly, goal=4, a=f"angle A {cid}",
+                        b=f"angle B {cid}", channels=[
+                            {"channel": "email", "weekly_sends": [mail] * n, "max_per_day": mail_max},
+                            {"channel": "whatsapp", "weekly_sends": [wa] * n, "max_per_day": wa_max}])
+    short = plan_of(daily_as_weekly("C1", 120, 35, 15, 34, 15), daily_as_weekly("C2", 60, 15, 15, 14, 15),
+                    daily_as_weekly("C3", 60, 0, 0, 1, 1), target=12)
+    said = check_campaigns(short, live)
+    expect("live replay 15 Dec: 2 weeks (from Monday 21), email 50/day = 250/week, WhatsApp 35/day = 175/week (no warm-up); the check "
+           "flags email + WhatsApp under-use (per WEEK, not per day) and C3 buying 60 contacts with 0 sends",
+           n == 2 and (mail_day, wa_day) == (50, 35) and live["capacity"]["email"]["per_week"] == [250] * n
+           and any(p.startswith("email sends 100 this month") and "per WEEK" in p for p in said)
+           and any(p.startswith("whatsapp sends 60 this month") for p in said)
+           and any(p.startswith("C3 buys 60 contacts but sends 0") for p in said))
+    expect("impossible numbers: 100 a week at 10 a day (x 5 days = 50) is flagged",
+           any("is above max_per_day 10 (per DAY) x 5 days = 50: impossible" in p for p in check_campaigns(
+               plan_of(campaign(channels=[{"channel": "email", "weekly_sends": [50, 100, 100, 100],
+                                           "max_per_day": 10}])), facts)))
+    full = fill(shrink(short, live), live)
+    rows = lambda name: [ch for c in full["campaigns"] for ch in c["channels"] if ch["channel"] == name]
+    expect("fill: weekly sends of all campaigns = caps x 5 (250 email, 175 WhatsApp each week), shared by C1-C3, "
+           "no 0-send campaign, within the lead budget and the people found by each week; the check passes",
+           [sum(ch["weekly_sends"][w] for ch in rows("email")) for w in range(n)] == [5 * mail_day] * n
+           and [sum(ch["weekly_sends"][w] for ch in rows("whatsapp")) for w in range(n)] == [5 * wa_day] * n
+           and all(min(ch["weekly_sends"]) > 0 for c in full["campaigns"] for ch in c["channels"])
+           and sum(c["leads"]["contacts"] for c in full["campaigns"]) <= live["lead_budget"]
+           and all(sum(ch["weekly_sends"][:w + 1]) <= sum(c["leads"]["weekly_contacts"][:w + 1])
+                   for c in full["campaigns"] for ch in c["channels"] for w in range(n))
+           and check_campaigns(full, live) == []
+           and realism(full, live)["expected"] > 2 * realism(short, live)["expected"])
+    expect("fill never touches a plan that reaches its target, nor one with no room (capacity 0)",
+           realism(short, live)["expected"] == 0.6 and realism(full, live)["expected"] >= 3
+           and fill({**short, "goal": {**short["goal"], "target": 1}}, {**live, "rates": {
+               "email": {"rate": 0.01}, "whatsapp": {"rate": 0.01}}}) == normalize({**short, "goal": {**short["goal"], "target": 1}})
+           and fill(shrink(replay, zero), zero)["campaigns"][0]["channels"][0]["weekly_sends"] == [0, 0, 0, 0])
     own, cli = human_steps("own_product"), human_steps("client")
     expect("human steps: own product = approve messages, exclude list, sign-up help; client adds list approval by the "
            "client and the handover to their sales team",
