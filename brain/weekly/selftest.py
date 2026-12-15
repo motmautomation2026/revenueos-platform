@@ -739,6 +739,13 @@ def campaign_weeks() -> None:
            "= its biggest send 125",
            by["W1-C2-CALL-A"]["target"] == "50 calls" and by["W1-C2-CON"]["target"] == "150 contacts"
            and by["W1-C1-CON"]["target"] == "125 contacts")
+    sized = CampaignReads()                               # campaigns.fill sized C1's accounts at 0.7 a company
+    sized.task_rows[0]["work_order"]["weekly_accounts"] = [143] * 4
+    acc = {wo["task_id"]: wo for wo in planner.plan_customer("acme", sized, date(2026, 12, 14))["add"]}
+    expect("a plan's weekly_accounts keeps its people per company (C1: 400 of 572 -> 125 people = 179 accounts, not "
+           "the guess 2 = 63); C2 without it keeps the guess",
+           by["W1-C1-ACC"]["target"] == "63 accounts" and acc["W1-C1-ACC"]["target"] == "179 accounts"
+           and acc["W1-C2-ACC"]["target"] == by["W1-C2-ACC"]["target"])
     expect("each campaign's outreach waits for its own contacts; its versions are its messages A / B",
            by["W1-C2-CALL-B"]["depends_on"] == ["W1-C2-CON"] and by["W1-C1-CON"]["depends_on"] == ["W1-C1-ACC"]
            and by["W1-C1-EMAIL-A"]["approach"] == "C1 saves time" and "C1 costs less" in by["W1-C1-EMAIL-B"]["challenge"]
