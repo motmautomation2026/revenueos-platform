@@ -444,6 +444,33 @@ def selftest_contacts() -> bool:
         cmd_run(customer, "2028-08")
         expect("K6c stop -> task stopped, nothing bought", t2(run)["status"] == "stopped" and fake.calls["search"] == 0)
 
+        # K6d. --until-wait: a paid buy inside the APPROVED month budget runs without a person (logged); over it ->
+        # budget_over; a budget that was only suggested (not approved) -> stops as before
+        import contextlib, io
+        approved_targets = lambda budget, source="approved": {"lead_budget": budget, "target_interested": 1, "source": source}  # noqa: E731
+        fake = FakeContactsTools(companies(5))
+        run = new_run("2035-01", "10 contacts", fake, [11, 12, 13, 14, 15])
+        update_run(run["id"], plan={**(run.get("plan") or {}), "targets": approved_targets(20)})
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            cmd_run_until_wait(customer, "2035-01")
+        expect("K6d inside the approved budget (10 of 20): --until-wait buys T2 itself, logged 'auto (within approved budget)'",
+               fake.calls["search"] >= 1 and t2(run)["status"] == "done"
+               and "auto (within approved budget): 10 of 20" in said.getvalue())
+        fake = FakeContactsTools(companies(5))
+        run = new_run("2035-02", "10 contacts", fake, [11, 12, 13, 14, 15])
+        update_run(run["id"], plan={**(run.get("plan") or {}), "targets": approved_targets(4)})
+        out = cmd_run_until_wait(customer, "2035-02")
+        expect("K6d over the approved budget (10 of 4): --until-wait opens budget_over, nothing bought",
+               len(kinds(run, "budget_over")) == 1 and fake.calls["search"] == 0
+               and "would buy data" not in out["stopped_because"])
+        fake = FakeContactsTools(companies(5))
+        run = new_run("2035-03", "10 contacts", fake, [11, 12, 13, 14, 15])
+        update_run(run["id"], plan={**(run.get("plan") or {}), "targets": approved_targets(20, "suggested")})
+        out = cmd_run_until_wait(customer, "2035-03")
+        expect("K6d budget not approved (suggested only): --until-wait stops before buying, as before",
+               "would buy data (T2)" in out["stopped_because"] and t2(run)["status"] == "pending"
+               and fake.calls["search"] == 0)
+
         # K7. save_people fills an EMPTY email / phone, never overwrites (real QuickICP tables, selftest customer)
         save_companies([{"COMPANY": "Fill Test", "WEBSITE": "filltest.test"}], customer)
         lookups = __import__("supabase_store").company_lookups(customer)

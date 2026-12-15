@@ -23,7 +23,7 @@ from runner_quickicp_contacts import RealContactsTools, run_quickicp_contacts
 from runner_email import RealEmailTools, run_email
 from runner_calls import RealCallTools, run_calls
 from runner_whatsapp import RealWhatsAppTools, run_whatsapp
-from orch.common import find_run, month_of
+from orch.common import approval_of, find_run, month_of
 
 
 # ================= RUN (part 1: human tasks; tool runners plug in later) =================
@@ -346,7 +346,7 @@ def run_step(run: dict, holder: str, stop_before_new_paid: bool = False) -> dict
     applied = auto_applied + apply_answers(run) + apply_task_failed(run)
 
     # At most ONE tool runner per call: first a tool task to continue, else (below) a new one.
-    tool_line, tool_kind, started, decision, not_wired, blocked_paid = None, None, None, None, [], None
+    tool_line, tool_kind, started, decision, not_wired, blocked_paid, auto_paid = None, None, None, None, [], None, None
     resume = tool_task_to_resume(run)
     if resume:
         result = invoke_runner(run, resume, holder)
@@ -359,8 +359,12 @@ def run_step(run: dict, holder: str, stop_before_new_paid: bool = False) -> dict
                 break
             if runner in WIRED_RUNNERS:
                 if stop_before_new_paid and task["agent"] in PAID_DATA_AGENTS:
-                    blocked_paid = task["task_id"]
-                    break
+                    auto_paid = paid_within_budget(run, task)
+                    if not auto_paid:
+                        blocked_paid = task["task_id"]
+                        break
+                    from orch import brain_log
+                    brain_log.write("INFO", f"--until-wait: {task['task_id']} {auto_paid}")
                 started = update_task(task["id"], status="running", started_at=now_iso())
                 result = invoke_runner(run, started, holder)
                 tool_kind, tool_line = result.kind, apply_result(run, started, result)
@@ -377,6 +381,8 @@ def run_step(run: dict, holder: str, stop_before_new_paid: bool = False) -> dict
         print(f"  Resumed:  {task_id} (half-done after a crash; its decision is open now)")
     for line in not_wired:
         print(f"  Waiting:  {line}")
+    if auto_paid:
+        print(f"  Paid:     {started['task_id']} {auto_paid}")
     if tool_line:
         print(f"  Tool:     {tool_line}")
     if blocked_paid:
@@ -399,11 +405,32 @@ def run_step(run: dict, holder: str, stop_before_new_paid: bool = False) -> dict
         print("  RUN DONE: every task is done.")
     return {"run_status": run["status"], "applied": applied, "resumed": resumed,
             "started": started["task_id"] if started else None, "not_wired": not_wired, "tool": tool_line,
-            "tool_kind": tool_kind, "human_started": bool(decision), "blocked_paid": blocked_paid}
+            "tool_kind": tool_kind, "human_started": bool(decision), "blocked_paid": blocked_paid,
+            "auto_paid": auto_paid}
 
 
-# --until-wait never STARTS a new task of these agents: they buy data without a human gate.
+# --until-wait STARTS a new task of these agents (they buy data) only inside the approved month budget.
 PAID_DATA_AGENTS = {"QuickICP"}
+
+
+def paid_within_budget(run: dict, task: dict) -> str | None:
+    """
+    Phase B: the month plan's lead budget is approved once; buys inside it need no person. A paid task may start
+    in --until-wait when the plan is approved (plan_approval 'yes' + the brain_targets lead budget) and every
+    contacts task's people (done / stopped = got, the rest = target, as runner_kit.budget_over counts) stay
+    within it. A contacts task over it starts too: its runner opens budget_over before buying. None = stop.
+    """
+    targets = (run.get("plan") or {}).get("targets") or {}
+    budget = targets.get("lead_budget")
+    if not budget or targets.get("source") != "approved" or not approval_of(run["id"]):
+        return None
+    total = sum((t.get("achieved_number") or 0) if t["status"] in ("done", "stopped") else (t.get("target_number") or 0)
+                for t in get_tasks(run["id"]) if t["output_type"] == "contacts")
+    if total <= budget:
+        return f"auto (within approved budget): {total} of {budget} people"
+    if task["output_type"] == "contacts":
+        return f"started over the approved budget ({total} of {budget} people): it asks budget_over before buying"
+    return None
 UNTIL_WAIT_MAX_STEPS = 20
 
 

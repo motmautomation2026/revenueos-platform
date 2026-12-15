@@ -212,6 +212,11 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   contacts tasks counted as the planner counts them + this task's target > the run's `targets.lead_budget` -> an open
   `budget_over` (trim = buy only what is left | allow | stop) before anything is bought. A buy already started before
   this check existed goes on as planned. Runs without `targets` (not weekly) are never checked.
+- **Paid buys inside the approved budget run in `--until-wait`** (2026-12-15, `orch/run.py paid_within_budget`): a new
+  QuickICP task starts without a person when the run has `plan_approval` 'yes' AND `targets.source` = "approved"
+  (brain_targets) AND every contacts task (done = got, else target) fits `lead_budget`; printed/logged
+  "auto (within approved budget)". A contacts task over it starts too (its runner asks `budget_over` before buying);
+  an accounts task over it, or no approved budget = "next would buy data" as before. Test mode / staging caps unchanged.
 - **Approval reuse, email only** (`runner_email.reusable_approval`): a ready sample batch with no failed checks whose
   `config_digest` a person (or the brain) already approved with 'yes' in a run of this customer with the SAME test
   mode, and no task of that digest ever got a `campaign_health` decision -> the brain records the `email_approve`
