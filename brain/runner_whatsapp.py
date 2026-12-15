@@ -310,15 +310,18 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
     ctx.resendable_call("launch", f"{reference}:launch", lambda: tools.launch(request),
                         {"reference": reference, "auto_start": False}, tool="whatsapp")
 
-    # Remove superseded drafts: each regeneration round / re-run made a NEW draft; cancel the customer's
-    # OTHER drafts so unapproved drafts do not pile up. The approved/running campaign is not a draft, so it
-    # is never cancelled. Best-effort: a failure is ignored (it may already be gone).
-    for old_ref in tools.draft_references(customer):
-        if old_ref and old_ref != reference:
+    # Remove THIS task's superseded drafts (an earlier Improve round launched under another reference), only
+    # while still drafts. Never another task's: two WhatsApp tasks waiting at once cancelled each other
+    # (QuickICP 2026-12-r2, 409 'already cancelled' on start). Best-effort, but a failure is logged.
+    own_old = {(row.get("request") or {}).get("reference") for row in ctx.steps("launch")} - {reference, None}
+    if own_old:
+        for old_ref in sorted(own_old & set(tools.draft_references(customer))):
             try:
                 tools.cancel(old_ref, customer)
-            except ToolError:
-                pass
+            except ToolError as error:
+                from orch import brain_log
+                brain_log.write("WARNING", f"whatsapp: could not cancel {task['task_id']}'s old draft {old_ref}",
+                                error=error)
 
     # 5./6. a human approves (yes), stops (no), or asks to Improve (feedback -> regenerated above, re-ask).
     started = [r for r in ctx.steps("start") if r["status"] == "done"]

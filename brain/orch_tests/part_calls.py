@@ -196,6 +196,56 @@ def selftest_calls() -> bool:
                [r["phone"] for r in picked["recipients"]] == ["+919061242125", "+919811300501"]
                and picked["person_ids"] == [1, 4] and [s["person_id"] for s in picked["skipped"]] == [2, 3])
 
+        # Q3i. two WhatsApp tasks waiting at once never cancel each other's draft (QuickICP 2026-12-r2: 409
+        # 'already cancelled' on start); a task's own earlier (Improve round) draft is still cancelled.
+        server = {}                                     # the WA tool's campaigns: reference -> status
+
+        class _Shared(FakeWhatsAppTools):
+            def __init__(self, name):
+                super().__init__([{"id": 1, "customer": customer, "full_name": "P1 X", "phone_number": "+919811300501"}])
+                self.name, self.built = name, 0
+
+            def build_request(self, customer_, recipients, messages, device=None):
+                self.built += 1
+                return {**super().build_request(customer_, recipients, messages, device),
+                        "reference": f"WA-{self.name}-{self.built}"}
+
+            def launch(self, request):
+                server.setdefault(request["reference"], "draft")
+                return super().launch(request)
+
+            def draft_references(self, customer_):
+                return [ref for ref, status in server.items() if status == "draft"]
+
+            def cancel(self, reference, customer_):
+                server[reference] = "cancelled"
+                return {"reference": reference, "status": "cancelled"}
+        saved_wa = (runner_whatsapp.contacts_split, runner_whatsapp.list_clean, runner_whatsapp.dnc_filter,
+                    runner_whatsapp.TEST_MODE, runner_whatsapp.reuse_approval)
+        runner_whatsapp.contacts_split = lambda ctx: ([1], [], [])
+        runner_whatsapp.list_clean = lambda ctx, channel, people: (people, {})
+        runner_whatsapp.dnc_filter = lambda ctx, channel, people: (people, [])
+        runner_whatsapp.TEST_MODE = False
+        runner_whatsapp.reuse_approval = lambda ctx, kind, question, field_name="version": None
+        try:
+            runs = [outreach_fixture(customer, month, "WhatsApp Agent", "messages", [1]) for month in ("2036-01", "2036-02")]
+            ctxs = [_Ctx(run=r, task=t2(r), lock_holder=None) for r in runs]
+            fa, fb = _Shared("A"), _Shared("B")
+            first_a = run_whatsapp(ctxs[0], fa)
+            first_b = run_whatsapp(ctxs[1], fb)
+            again_a = run_whatsapp(ctxs[0], fa)
+            expect("Q3i two WhatsApp tasks waiting at once: both drafts stay drafts (neither cancels the other)",
+                   first_a.kind == first_b.kind == again_a.kind == "waiting"
+                   and server == {"WA-A-1": "draft", "WA-B-1": "draft"})
+            record_decision(runs[0]["id"], "whatsapp_send", "feedback", "user", "shorter", task_row_id=t2(runs[0])["id"])
+            improved = run_whatsapp(ctxs[0], fa)
+            expect("Q3i an Improve round: the task's OWN old draft is cancelled, the other task's draft is not",
+                   improved.kind == "waiting"
+                   and server == {"WA-A-1": "cancelled", "WA-B-1": "draft", "WA-A-2": "draft"})
+        finally:
+            (runner_whatsapp.contacts_split, runner_whatsapp.list_clean, runner_whatsapp.dnc_filter,
+             runner_whatsapp.TEST_MODE, runner_whatsapp.reuse_approval) = saved_wa
+
         b = {"task_id": "W1-WA-B", "week": 1, "week_start": "2026-12-14", "split": [1, 2], "variant": "B",
              "target": "20 messages", "instructions": ["x"], "challenge": "new angle"}
         a = {"task_id": "W2-WA-A", "week": 2, "week_start": "2026-12-21", "split": [0, 2], "variant": "A",
