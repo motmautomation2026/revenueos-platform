@@ -139,23 +139,93 @@ def selftest_calls() -> bool:
         link = "https://quickicp.test/signup"
         profile = {"company_name": "MOTM Technologies", "email": "owner@x.test", "location": "Pune"}
         asked = []
+        # Two different fake own products: the 5-part layout must come only from each one's understanding.
+        products = {
+            "Lumora": {"und": {"customer_name": "Lumora", "product": "Online appointment booking for clinics",
+                               "offer": "14-day free trial", "industries": ["Dental clinics", "Physiotherapy",
+                                                                            "Dermatology", "Eye care"]},
+                       "msg": ("⏳ Are no-shows costing Pune dental clinics hours every week?\n\n"
+                               "Hi Ravi, greetings from Lumora\n\n\U0001f4c5 What we do\nLumora lets patients book "
+                               "and reschedule clinic appointments online.\n\n\U0001f9b7 Why teams use Lumora\n"
+                               "✔ Clinic managers see the whole day's schedule at a glance\n"
+                               "✔️ Automatic reminders cut no-shows\n"
+                               "✔️ Start with a 14-day free trial\n\n\U0001f3e5 Built for\n"
+                               "Dental clinics | Physiotherapy | Dermatology\nhttps://lumora.test/x")},
+            "FleetPulse": {"und": {"customer_name": "FleetPulse", "product": "Live GPS tracking for truck fleets",
+                                   "industries": ["Logistics", "Construction", "Cold chain"]},
+                           "msg": ("\U0001f4c9 How many idle hours do your Chennai trucks lose each week?\n\n"
+                                   "Hi Meena, greetings from FleetPulse\n\n\U0001f69a What we do\nFleetPulse shows "
+                                   "every truck's live location and idle time.\n\n\U0001f4ca Why teams use FleetPulse\n"
+                                   "✔️ Fleet heads spot idle trucks the same hour\n"
+                                   "✔️ Fuel and route reports without spreadsheets\n"
+                                   "✔️ Set up in a day with your existing trucks\n\n\U0001f3d7️ Built for\n"
+                                   "Logistics | Construction | Cold chain")},
+        }
+        broken = {"n": 0}    # how many broken answers to give before the good one
 
         def wa_ask(schema, prompts, name, max_concurrency=5):
             asked.append((schema, prompts))
-            return [schema(message="Hi Ravi, QuickICP finds buyers for Acme.\nSee https://quickicp.test/signup")
-                    for _ in prompts]
-        own = whatsapp_tool.write_messages({"customer_name": "QuickICP"}, {"signup_url": link},
-                                           [{"name": "Ravi Kumar", "company": "Acme"}], profile, ask=wa_ask)
+            if schema is not whatsapp_tool.OwnProductWhatsAppMessage:
+                return [schema(message="Hi Ravi, about Acme.") for _ in prompts]
+            out = []
+            for prompt in prompts:
+                good = next(p["msg"] for n, p in products.items() if f"from {n} to" in prompt)
+                if broken["n"]:
+                    broken["n"] -= 1
+                    good = good.replace("✔️ Start with a 14-day free trial\n", "") + "\nmail me: a@b.test"
+                out.append(schema(message=good))
+            return out
+        cta = SIGNUP_CTA.format(link=link)
+        people = {"Lumora": {"name": "Ravi Kumar", "company": "Smile Dental", "city": "Pune", "custom": "Clinic Manager",
+                             "industry": "Dental clinics"},
+                  "FleetPulse": {"name": "Meena Iyer", "company": "Swift Haul", "city": "Chennai",
+                                 "custom": "Fleet Head", "industry": "Logistics"}}
+        own = {n: whatsapp_tool.write_messages(p["und"], {"signup_url": link}, [people[n]], profile, ask=wa_ask)[0]
+               for n, p in products.items()}
+        own_asked = [prompts[0] for schema, prompts in asked]
         client = whatsapp_tool.write_messages({"customer_name": "Acme Client"}, {}, [{"name": "Ravi Kumar"}], profile,
                                               ask=wa_ask)
-        expect("Q3g WhatsApp own product: short message as the product (understanding's name, not the legal name), "
-               "the LLM's link line dropped, no contact block, ends with the sign-up question + link",
-               own == [f"Hi Ravi, QuickICP finds buyers for Acme.\n\n{SIGNUP_CTA.format(link=link)}"]
-               and asked[0][0] is whatsapp_tool.OwnProductWhatsAppMessage and "from QuickICP" in asked[0][1][0]
-               and "MOTM Technologies" not in asked[0][1][0] and "owner@x.test" not in own[0])
+        client_asked = asked[-1]
+
+        def five_parts(text, name):
+            lines = [line for line in text.splitlines() if line]
+            return (lines[1] == f"Hi {people[name]['name'].split()[0]}, greetings from {name}" and "?" in lines[0]
+                    and any(line.endswith("What we do") for line in lines)
+                    and any(line.endswith(f"Why teams use {name}") for line in lines)
+                    and sum(line.startswith("✔️ ") for line in lines) == 3
+                    and lines[-3].endswith("Built for") and "|" in lines[-2] and lines[-1] == cta)
+        template = whatsapp_tool._own_product_rules({}, {})
+        expect("Q3g WhatsApp own product: two different products both get the 5-part layout (hook, greeting, What we "
+               "do, 3 ✔️ points, Built for) + the sign-up CTA last; ✔ normalised; the LLM's link line "
+               "dropped; no address / email; the person's industry reaches the prompt",
+               all(five_parts(own[n], n) for n in products) and "https://lumora" not in own["Lumora"]
+               and all("owner@x.test" not in t and "Pune" != t.splitlines()[-1] and "MOTM" not in t for t in own.values())
+               and '"industry": "Dental clinics"' in own_asked[0] and '"industry": "Logistics"' in own_asked[1]
+               and "MOTM Technologies" not in own_asked[0] and "from Lumora to" in own_asked[0])
+        expect("Q3g WhatsApp own product: nothing product-specific is hard-coded (neither product's words leak into "
+               "the other's prompt or text; the template has no QuickICP / 50 credits / fixed industries / fixed emoji)",
+               not any(w in own_asked[0] + own["Lumora"] for w in ("FleetPulse", "truck", "Logistics", "Chennai"))
+               and not any(w in own_asked[1] + own["FleetPulse"] for w in ("Lumora", "clinic", "Dental", "14-day"))
+               and not any(w in template for w in ("QuickICP", "50 credits", "Manufactur", "\U0001f6a8")))
+        asked.clear()
+        broken["n"] = 1
+        retried = whatsapp_tool.write_messages(products["Lumora"]["und"], {"signup_url": link}, [people["Lumora"]],
+                                               profile, ask=wa_ask)[0]
+        broken["n"] = 2
+        failed = capture_error(lambda: whatsapp_tool.write_messages(
+            products["Lumora"]["und"], {"signup_url": link}, [people["Lumora"]], profile, ask=wa_ask))
+        expect("Q3g WhatsApp own product: a broken layout (2 ✔️ points, an email) is retried once with "
+               "what it missed; still broken = a clear ToolError, nothing returned",
+               retried == own["Lumora"] and len(asked) == 4 and "exactly 3" in asked[1][1][0]
+               and "no email / phone / link" in asked[1][1][0]
+               and isinstance(failed, ToolError) and "own-product layout after a retry" in str(failed)
+               and "exactly 3" in str(failed))
+        request = whatsapp_tool.build_request("selftest-wa", [{**people["Lumora"], "phone": "+919811300501"}], ["x"])
+        expect("Q3g the industry is prompt-only: the /launch recipients never carry it",
+               "industry" not in request["recipients"][0] and request["recipients"][0]["city"] == "Pune")
         expect("Q3g WhatsApp client project unchanged: the structured prompt + the contact block",
-               asked[1][0] is whatsapp_tool.PersonalWhatsAppMessage
-               and "Greetings from MOTM Technologies" in asked[1][1][0]
+               client_asked[0] is whatsapp_tool.PersonalWhatsAppMessage
+               and "Greetings from MOTM Technologies" in client_asked[1][0]
                and client[0].endswith("\U0001f4cd Pune\n\U0001f4e7 owner@x.test"))
         expect("Q3g the fake WhatsApp tool follows the same own-product shape",
                FakeWhatsAppTools([], signup_url=link).write_messages([{"name": "Ravi"}])[0].endswith(

@@ -470,9 +470,15 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
 - Live (quickicp-7d996e-2026-12-r2): W1-C1-WA-A was the client "company profile" template ("Greetings from MOTM
   Technologies", the owner's email in the footer, no sign-up link); W1-C1-WA-B failed "recipients[4].phone is too
   long (max 40)": the phone finder returned comma lists (US numbers, landlines) and they were saved as is.
-- **Own product WhatsApp** (work order `signup_url`, `whatsapp_tool.write_messages`): a short message (about 55 words)
-  AS the product (understanding's `customer_name`, never the checklist legal name), no links / contact details /
-  sign-off from the LLM (a line with a link is dropped), NO contact block; code ends it with `email_tool.SIGNUP_CTA`.
+- **Own product WhatsApp** (work order `signup_url`, `whatsapp_tool.write_messages`): AS the product (understanding's
+  `customer_name`, never the checklist legal name), no links / contact details / sign-off from the LLM (a line with a
+  link is dropped), NO contact block; code ends it with `email_tool.SIGNUP_CTA`. Since 2026-12-15 (branch
+  wa-own-product-format) a FIXED 5-part layout, ~90-110 words: emoji hook question / "Hi <first>, greetings from
+  <product>" / "What we do" / "Why teams use <product>" + exactly 3 ✔️ points (3rd = how to start; trial / credits only
+  if the understanding says so) / "Built for" industries `|`. ALL content from the understanding + the person (first
+  name, role, company, city, company industry: `to_recipient` adds `industry`, prompt only, `build_request` drops it);
+  nothing product-specific in code. `_own_product_layout` checks every part (and no email / phone / link); broken = one
+  retry naming what was missing, still broken = ToolError (never sent).
   Client projects: the structured template + contact block as before.
 - **Phones** (`supabase_store`): `save_people` stores ONE number (`save_phone`: the first Indian mobile, else the first
   Indian landline, since AI calls dial landlines, else NULL); parts split on `, ; / |`, a `+1` / `1 ` part is never Indian.

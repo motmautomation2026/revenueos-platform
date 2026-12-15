@@ -63,9 +63,9 @@ class PersonalWhatsAppMessage(BaseModel):
 class OwnProductWhatsAppMessage(BaseModel):
     message: str = Field(
         description=(
-            "ONE short WhatsApp opening message for this prospect, max 55 words, written as the product. Start with "
-            "'Hi <first name>,'. No links, no contact details, no sign-off, no closing question (code adds the "
-            "sign-up question)."
+            "A WhatsApp message for this prospect, written as the product, ~90-110 words, following the EXACT 5-part "
+            "structure in the prompt (hook, greeting, What we do, Why teams use <product> with exactly 3 ✔️ points, "
+            "Built for). No links, no contact details, no sign-off, no closing question (code adds the sign-up question)."
         )
     )
 
@@ -180,20 +180,70 @@ def _structured_rules(understanding: dict, work_order: dict, profile: dict | Non
     )
 
 
+def _product_name(understanding: dict) -> str:
+    return understanding.get("customer_name") or "our product"
+
+
+CHECK = "✔️"
+
+
+def _own_product_layout(body: str, product: str) -> tuple[str, list[str]]:
+    """(the body with ✔ lines normalised to ✔️, the parts it misses). Parts: hook, greeting, What we do, 3 ✔️
+    points, Built for (+ its line); an email / phone / link in the text counts as broken too."""
+    lines = [line.strip() for line in body.splitlines()]
+    lines = [CHECK + " " + line.lstrip("✔️ ").strip() if line.startswith("✔") else line for line in lines]
+    text = "\n".join(lines).strip()
+    filled = [line for line in lines if line]
+    low = [line.lower() for line in filled]
+    missing = []
+    if not filled or filled[0].lower().startswith("hi ") or "?" not in filled[0]:
+        missing.append("the hook question (first line)")
+    if not any(line.startswith("hi ") and f"greetings from {product.lower()}" in line for line in low):
+        missing.append(f"the 'Hi <first name>, greetings from {product}' line")
+    if not any(re.fullmatch(r"\W*what we do\W*", line) for line in low):
+        missing.append("the 'What we do' heading")
+    if not any(f"why teams use {product.lower()}" in line for line in low):
+        missing.append(f"the 'Why teams use {product}' heading")
+    points = sum(line.startswith(CHECK) for line in filled)
+    if points != 3:
+        missing.append(f"exactly 3 ✔️ points (found {points})")
+    built = [i for i, line in enumerate(low) if "built for" in line]
+    if not built or built[-1] + 1 >= len(filled) or "|" not in filled[built[-1] + 1]:
+        missing.append("the 'Built for' heading with its | separated industries")
+    if re.search(r"[\w.+-]+@[\w-]+\.[\w.]+|https?://|www\.|\+?\d[\d \-]{8,}\d", text):
+        missing.append("no email / phone / link (found one)")
+    return text, missing
+
+
 def _own_product_rules(understanding: dict, work_order: dict, feedback: str | None = None) -> str:
-    """Our own product (work order signup_url): a short message AS the product (understanding's customer_name, never
-    the checklist's legal name); write_message()'s rules; the link and the question are added by code."""
-    product = understanding.get("customer_name") or "our product"
+    """Our own product (work order signup_url): a fixed 5-part layout AS the product (understanding's customer_name,
+    never the checklist's legal name) with every word of content from the understanding + the person; the link and
+    the question are added by code. Nothing product-specific lives here: it must work for any own product."""
+    product = _product_name(understanding)
     note = (f"\nIMPORTANT - the reviewer asked for these changes; apply ALL of them to every message:\n{feedback}\n"
             if feedback else "")
     return note + (
-        f"Write ONE short WhatsApp opening message from {product} to the specific prospect below, about {product}.\n"
+        f"Write ONE WhatsApp message from {product} to the specific prospect below, about {product}.\n"
+        "Use EXACTLY this structure (5 parts, this order, a blank line between parts, ~90-110 words in all):\n\n"
+        "<emoji> <ONE personalised question about the problem this product solves, for THIS prospect's city/industry>\n\n"
+        f"Hi <first name>, greetings from {product}\n\n"
+        "<emoji> What we do\n<ONE concrete line: what the product does>\n\n"
+        f"<emoji> Why teams use {product}\n"
+        "✔️ <a benefit tied to this prospect's role>\n"
+        "✔️ <the key product benefit>\n"
+        "✔️ <how to start: a free trial / free credits ONLY if the understanding says so, else how easy it is to start>\n\n"
+        "<emoji> Built for\n<3-4 industries from the understanding, the most relevant to this prospect first, "
+        "separated by | >\n\n"
         "Rules:\n"
-        "- Write for the PROSPECT. Never mention targeting, regions, MOTM, calling, or internal strategy.\n"
-        "- Max 55 words. Start with 'Hi <first name>,'. Frame it for their company, role and city. No hype.\n"
-        "- Use only facts about the product from the understanding. Never invent claims or numbers.\n"
-        "- No links, no address / phone / email / website, no sign-off and no closing question: code adds the "
-        "sign-up question with the link.\n\n"
+        "- Every fact (what it does, benefits, offer, industries) comes ONLY from the understanding / work order "
+        "below. Never invent claims, numbers, offers or industries.\n"
+        "- Emojis: pick ONE emoji for the hook and ONE per heading that fits this product and the prospect's "
+        "industry. Max 1 emoji per heading, none inside sentences. The 3 benefit lines always start with ✔️ "
+        "(exactly 3).\n"
+        "- Write for the PROSPECT. Never mention targeting, regions, MOTM, calling, or internal strategy. No hype, "
+        "no markdown bold (no **).\n"
+        "- No links, no address / phone / email / website, no sign-off, no 'About Us' or 'Core Solutions' headings "
+        "and no closing question: code adds the sign-up question with the link. Stop after the Built for line.\n\n"
         "Work order:\n" + json.dumps(work_order, ensure_ascii=False)
         + "\n\nCustomer understanding:\n" + json.dumps(understanding, ensure_ascii=False)
     )
@@ -215,22 +265,41 @@ def write_messages(understanding: dict, work_order: dict, recipients: list[dict]
     prompts = [
         base + "\n\nThis prospect:\n" + json.dumps(
             {"first_name": (r.get("name") or "").split()[0] if r.get("name") else "",
-             "company": r.get("company") or "", "city": r.get("city") or "", "role": r.get("custom") or ""},
+             "company": r.get("company") or "", "city": r.get("city") or "", "role": r.get("custom") or "",
+             **({"industry": r.get("industry") or ""} if link else {})},
             ensure_ascii=False)
         for r in recipients
     ]
-    results = ask(OwnProductWhatsAppMessage if link else PersonalWhatsAppMessage, prompts, "WhatsApp messages",
-                  max_concurrency=5)
+    schema = OwnProductWhatsAppMessage if link else PersonalWhatsAppMessage
+    results = ask(schema, prompts, "WhatsApp messages", max_concurrency=5)
     if link:
         from email_tool import SIGNUP_CTA
         ending = SIGNUP_CTA.format(link=link)
+        product = _product_name(understanding)
+
+        def own_body(content):    # the link once, from code: a line the LLM still wrote with a link goes
+            body = "\n".join(line for line in (content.message or "").splitlines()
+                             if "http" not in line and link not in line)
+            return _own_product_layout(body, product)
+        bodies = [own_body(content) for content in results]
+        bad = [i for i, (_, missing) in enumerate(bodies) if missing]
+        if bad:    # one retry for the broken ones, telling the LLM what it missed; still broken = never sent
+            again = ask(schema, [prompts[i] + "\n\nYour last message for this prospect was rejected: it was missing "
+                                 + "; ".join(bodies[i][1]) + ". Follow the 5-part structure exactly." for i in bad],
+                        "WhatsApp messages (retry)", max_concurrency=5)
+            for i, content in zip(bad, again):
+                bodies[i] = own_body(content)
+            still = [(i, missing) for i, (_, missing) in enumerate(bodies) if missing]
+            if still:
+                i, missing = still[0]
+                raise ToolError(f"WhatsApp messages: {len(still)} message(s) still miss the own-product layout after "
+                                f"a retry (recipient {i + 1}: {'; '.join(missing)}). Nothing was sent.")
+        results = [body for body, _ in bodies]
     else:
         ending = _contact_block(profile)
     messages = []
     for content in results:
-        body = (content.message or "").strip()
-        if link:    # the link once, from code: a line the LLM still wrote with a link goes
-            body = "\n".join(line for line in body.splitlines() if "http" not in line and link not in line).strip()
+        body = content if link else (content.message or "").strip()
         if not body:
             raise ToolError("WhatsApp messages: the LLM returned an empty message for one or more recipients.")
         messages.append(body + ("\n\n" + ending if ending else ""))
@@ -250,6 +319,7 @@ def to_recipient(person: dict) -> dict:
         "company": company.get("company_name") or "",
         "city": location.split(",")[0].strip() if location else "",
         "custom": person.get("job_position") or "",
+        "industry": company.get("industry") or "",    # prompt only: build_request drops it
     }
     return {key: value for key, value in recipient.items() if value}
 
@@ -260,7 +330,8 @@ def build_request(customer: str, recipients: list[dict], messages: list[str], de
     template is still sent as a fallback the tool requires; the per-recipient message always wins.
     device: the connected device's id/name to send from; required when the account has more than one."""
     recipients = recipients[:MAX_RECIPIENTS]
-    out = [{**recipient, "message": message} for recipient, message in zip(recipients, messages)]
+    out = [{**{k: v for k, v in recipient.items() if k != "industry"}, "message": message}
+           for recipient, message in zip(recipients, messages)]
     request = {
         "reference": campaign_reference(customer),
         "client_reference": customer,
