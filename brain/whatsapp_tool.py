@@ -61,13 +61,21 @@ class PersonalWhatsAppMessage(BaseModel):
 
 
 class OwnProductWhatsAppMessage(BaseModel):
-    message: str = Field(
-        description=(
-            "A WhatsApp message for this prospect, written as the product, ~90-110 words, following the EXACT 5-part "
-            "structure in the prompt (hook, greeting, What we do, Why teams use <product> with exactly 3 ✔️ points, "
-            "Built for). No links, no contact details, no sign-off, no closing question (code adds the sign-up question)."
-        )
-    )
+    """The own-product message's CONTENT only; code builds the fixed layout around it (_own_product_text)."""
+    hook_emoji: str = Field("", description="ONE emoji for the hook, fitting this product and the prospect's industry.")
+    hook_question: str = Field("", description=(
+        "ONE personalised question (max 18 words, ends with '?') about the problem this product solves, for this "
+        "prospect's city / industry. No greeting, no 'Hi', no first name."))
+    what_emoji: str = Field("", description="ONE emoji for the 'What we do' heading.")
+    what_we_do: str = Field("", description="ONE concrete sentence (max 25 words): what the product does.")
+    why_emoji: str = Field("", description="ONE emoji for the 'Why teams use <product>' heading.")
+    benefits: list[str] = Field(default_factory=list, description=(
+        "EXACTLY 3 short benefits (max 14 words each, no emoji, no bullet): 1) tied to this prospect's role, 2) the "
+        "key product benefit, 3) how to start (a free trial / credits ONLY if the understanding says so, else how "
+        "easy it is to start)."))
+    built_for_emoji: str = Field("", description="ONE emoji for the 'Built for' heading.")
+    industries: list[str] = Field(default_factory=list, description=(
+        "3-4 industries from the understanding (max 4 words each), the most relevant to this prospect first."))
 
 
 def campaign_daily_limit() -> int:
@@ -184,66 +192,93 @@ def _product_name(understanding: dict) -> str:
     return understanding.get("customer_name") or "our product"
 
 
-CHECK = "✔️"
+CHECK = "\u2714\ufe0f"
+# Word caps per field: hook 18 + what 25 + 3 x 14 + industries 4 x 4 + the fixed words (~20) stays ~90-120 words.
+WORD_CAPS = {"hook_question": 18, "what_we_do": 25, "benefits": 14, "industries": 4}
+CONTACT = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+|https?://|www\.|\+?\d[\d \-]{8,}\d", re.I)
 
 
-def _own_product_layout(body: str, product: str) -> tuple[str, list[str]]:
-    """(the body with ✔ lines normalised to ✔️, the parts it misses). Parts: hook, greeting, What we do, 3 ✔️
-    points, Built for (+ its line); an email / phone / link in the text counts as broken too."""
-    lines = [line.strip() for line in body.splitlines()]
-    lines = [CHECK + " " + line.lstrip("✔️ ").strip() if line.startswith("✔") else line for line in lines]
-    text = "\n".join(lines).strip()
-    filled = [line for line in lines if line]
-    low = [line.lower() for line in filled]
-    missing = []
-    if not filled or filled[0].lower().startswith("hi ") or "?" not in filled[0]:
-        missing.append("the hook question (first line)")
-    if not any(line.startswith("hi ") and f"greetings from {product.lower()}" in line for line in low):
-        missing.append(f"the 'Hi <first name>, greetings from {product}' line")
-    if not any(re.fullmatch(r"\W*what we do\W*", line) for line in low):
-        missing.append("the 'What we do' heading")
-    if not any(f"why teams use {product.lower()}" in line for line in low):
-        missing.append(f"the 'Why teams use {product}' heading")
-    points = sum(line.startswith(CHECK) for line in filled)
-    if points != 3:
-        missing.append(f"exactly 3 ✔️ points (found {points})")
-    built = [i for i, line in enumerate(low) if "built for" in line]
-    if not built or built[-1] + 1 >= len(filled) or "|" not in filled[built[-1] + 1]:
-        missing.append("the 'Built for' heading with its | separated industries")
-    if re.search(r"[\w.+-]+@[\w-]+\.[\w.]+|https?://|www\.|\+?\d[\d \-]{8,}\d", text):
-        missing.append("no email / phone / link (found one)")
-    return text, missing
+def _one_emoji(value: str) -> bool:
+    """One emoji: a ZWJ sequence / skin tone / variation selector / flag pair counts as one; no letters or spaces.
+    shortcut: a code-point heuristic (no emoji library), upgrade if a real emoji is ever refused."""
+    if not value or len(value) > 12 or re.search(r"[\w\s]", value) or any(ord(c) < 0x2000 for c in value):
+        return False
+    parts = re.sub(r"[\ufe0f\U0001F3FB-\U0001F3FF]", "", value).split("\u200d")
+    flag = len(parts) == 1 and len(parts[0]) == 2 and all(0x1F1E6 <= ord(c) <= 0x1F1FF for c in parts[0])
+    return flag or all(len(part) == 1 for part in parts)
+
+
+def _own_product_fields(content, first_name: str) -> tuple[dict, list[str]]:
+    """(the cleaned fields, what is wrong with them). Whitespace collapsed; a bullet / check the LLM put before a
+    benefit is dropped; every rule of the fixed layout checked here, never by reading built text."""
+    def clean(value) -> str:
+        return " ".join(str(value or "").split())
+    fields = {key: clean(getattr(content, key, "")) for key in
+              ("hook_emoji", "hook_question", "what_emoji", "what_we_do", "why_emoji", "built_for_emoji")}
+    fields["benefits"] = [clean(b).lstrip("\u2714\ufe0f\u2022*- ").strip() for b in (getattr(content, "benefits", None) or [])]
+    fields["benefits"] = [b for b in fields["benefits"] if b]
+    fields["industries"] = [clean(i) for i in (getattr(content, "industries", None) or []) if clean(i)]
+    problems = []
+    for key in ("hook_emoji", "what_emoji", "why_emoji", "built_for_emoji"):
+        if not _one_emoji(fields[key]):
+            problems.append(f"{key} must be exactly ONE emoji (got {fields[key]!r})")
+    hook = fields["hook_question"]
+    if not hook.endswith("?"):
+        problems.append("hook_question must be one question ending with '?'")
+    if re.search(r"\bhi\b", hook, re.I) or (first_name and re.search(rf"\b{re.escape(first_name)}\b", hook, re.I)):
+        problems.append("hook_question must not greet or name the person (no 'Hi', no first name)")
+    if not fields["what_we_do"]:
+        problems.append("what_we_do is missing")
+    if len(fields["benefits"]) != 3:
+        problems.append(f"benefits must be exactly 3 (got {len(fields['benefits'])})")
+    if not 3 <= len(fields["industries"]) <= 4:
+        problems.append(f"industries must be 3-4 (got {len(fields['industries'])})")
+    if any("|" in i for i in fields["industries"]):
+        problems.append("an industry must not contain '|'")
+    for key, cap in WORD_CAPS.items():
+        values = fields[key] if isinstance(fields[key], list) else [fields[key]]
+        if any(len(v.split()) > cap for v in values):
+            problems.append(f"{key}: max {cap} words each")
+    texts = [fields[k] for k in ("hook_question", "what_we_do")] + fields["benefits"] + fields["industries"]
+    if any(CONTACT.search(t) for t in texts):
+        problems.append("no link, email or phone number anywhere")
+    return fields, problems
+
+
+def _own_product_text(fields: dict, first_name: str, product: str, cta: str) -> str:
+    """The fixed own-product layout; only the fields change."""
+    return "\n".join([
+        f"{fields['hook_emoji']} {fields['hook_question']}", "",
+        f"Hi {first_name or 'there'}, greetings from {product}", "",
+        f"{fields['what_emoji']} What we do", fields["what_we_do"], "",
+        f"{fields['why_emoji']} Why teams use {product}", *(f"{CHECK} {b}" for b in fields["benefits"]), "",
+        f"{fields['built_for_emoji']} Built for", " | ".join(fields["industries"]), "",
+        cta,
+    ])
 
 
 def _own_product_rules(understanding: dict, work_order: dict, feedback: str | None = None) -> str:
-    """Our own product (work order signup_url): a fixed 5-part layout AS the product (understanding's customer_name,
-    never the checklist's legal name) with every word of content from the understanding + the person; the link and
-    the question are added by code. Nothing product-specific lives here: it must work for any own product."""
+    """Our own product (work order signup_url): the LLM writes only the CONTENT fields (OwnProductWhatsAppMessage);
+    code builds the fixed layout, the greeting and the sign-up line. Every word of content from the understanding +
+    the person. Nothing product-specific lives here: it must work for any own product."""
     product = _product_name(understanding)
-    note = (f"\nIMPORTANT - the reviewer asked for these changes; apply ALL of them to every message:\n{feedback}\n"
-            if feedback else "")
+    note = (f"\nIMPORTANT - the reviewer asked for these changes; apply ALL of them to the wording of every field "
+            f"(the layout is fixed by code):\n{feedback}\n" if feedback else "")
     return note + (
-        f"Write ONE WhatsApp message from {product} to the specific prospect below, about {product}.\n"
-        "Use EXACTLY this structure (5 parts, this order, a blank line between parts, ~90-110 words in all):\n\n"
-        "<emoji> <ONE personalised question about the problem this product solves, for THIS prospect's city/industry>\n\n"
-        f"Hi <first name>, greetings from {product}\n\n"
-        "<emoji> What we do\n<ONE concrete line: what the product does>\n\n"
-        f"<emoji> Why teams use {product}\n"
-        "✔️ <a benefit tied to this prospect's role>\n"
-        "✔️ <the key product benefit>\n"
-        "✔️ <how to start: a free trial / free credits ONLY if the understanding says so, else how easy it is to start>\n\n"
-        "<emoji> Built for\n<3-4 industries from the understanding, the most relevant to this prospect first, "
-        "separated by | >\n\n"
+        f"Write the content of ONE WhatsApp message from {product} to the specific prospect below, about {product}. "
+        "Fill ONLY the fields of the answer; code builds the message around them (a hook line, "
+        f"'Hi <first name>, greetings from {product}', 'What we do', 'Why teams use {product}' with your 3 benefits as "
+        "check points, 'Built for' with your industries, then the sign-up link).\n"
         "Rules:\n"
         "- Every fact (what it does, benefits, offer, industries) comes ONLY from the understanding / work order "
         "below. Never invent claims, numbers, offers or industries.\n"
-        "- Emojis: pick ONE emoji for the hook and ONE per heading that fits this product and the prospect's "
-        "industry. Max 1 emoji per heading, none inside sentences. The 3 benefit lines always start with ✔️ "
-        "(exactly 3).\n"
+        "- Personalise to THIS prospect: the hook question for their city / industry, the first benefit for their role, "
+        "their industry first among the industries when the understanding lists it.\n"
+        "- Emojis: each emoji field is ONE emoji that fits this product and the prospect's industry. No emoji anywhere "
+        "else.\n"
         "- Write for the PROSPECT. Never mention targeting, regions, MOTM, calling, or internal strategy. No hype, "
-        "no markdown bold (no **).\n"
-        "- No links, no address / phone / email / website, no sign-off, no 'About Us' or 'Core Solutions' headings "
-        "and no closing question: code adds the sign-up question with the link. Stop after the Built for line.\n\n"
+        "no markdown.\n"
+        "- No links, address, phone, email, website or sign-off in any field.\n\n"
         "Work order:\n" + json.dumps(work_order, ensure_ascii=False)
         + "\n\nCustomer understanding:\n" + json.dumps(understanding, ensure_ascii=False)
     )
@@ -256,50 +291,45 @@ def write_messages(understanding: dict, work_order: dict, recipients: list[dict]
     hook + the company sections; the contact block (📍📞📧🌐, from the checklist profile) is appended in code
     so the details are always exact. FREE call. recipients carry {name, company, city, custom}. feedback, when
     set (the reviewer's 'Improve' note), is applied to every message.
-    Own product (work order signup_url): a short message as the product, no contact block; code ends it with
-    email_tool.SIGNUP_CTA (the sign-up question with the link), as the own-product emails.
+    Own product (work order signup_url): the LLM returns content fields only (OwnProductWhatsAppMessage), checked
+    by _own_product_fields (one retry with the reasons, then ToolError); code builds the fixed layout, no contact
+    block, ending with email_tool.SIGNUP_CTA (the sign-up question with the link).
     """
     link = (work_order.get("signup_url") or "").strip()
     base = (_own_product_rules(understanding, work_order, feedback) if link
             else _structured_rules(understanding, work_order, profile, feedback))
+    firsts = [(r.get("name") or "").split()[0] if r.get("name") else "" for r in recipients]
     prompts = [
         base + "\n\nThis prospect:\n" + json.dumps(
-            {"first_name": (r.get("name") or "").split()[0] if r.get("name") else "",
-             "company": r.get("company") or "", "city": r.get("city") or "", "role": r.get("custom") or "",
-             **({"industry": r.get("industry") or ""} if link else {})},
+            {"first_name": first, "company": r.get("company") or "", "city": r.get("city") or "",
+             "role": r.get("custom") or "", **({"industry": r.get("industry") or ""} if link else {})},
             ensure_ascii=False)
-        for r in recipients
+        for r, first in zip(recipients, firsts)
     ]
     schema = OwnProductWhatsAppMessage if link else PersonalWhatsAppMessage
     results = ask(schema, prompts, "WhatsApp messages", max_concurrency=5)
     if link:
         from email_tool import SIGNUP_CTA
-        ending = SIGNUP_CTA.format(link=link)
         product = _product_name(understanding)
-
-        def own_body(content):    # the link once, from code: a line the LLM still wrote with a link goes
-            body = "\n".join(line for line in (content.message or "").splitlines()
-                             if "http" not in line and link not in line)
-            return _own_product_layout(body, product)
-        bodies = [own_body(content) for content in results]
-        bad = [i for i, (_, missing) in enumerate(bodies) if missing]
-        if bad:    # one retry for the broken ones, telling the LLM what it missed; still broken = never sent
-            again = ask(schema, [prompts[i] + "\n\nYour last message for this prospect was rejected: it was missing "
-                                 + "; ".join(bodies[i][1]) + ". Follow the 5-part structure exactly." for i in bad],
+        checked = [_own_product_fields(content, first) for content, first in zip(results, firsts)]
+        bad = [i for i, (_, problems) in enumerate(checked) if problems]
+        if bad:    # one retry for the invalid ones, with the reasons; still invalid = never sent
+            again = ask(schema, [prompts[i] + "\n\nYour last answer for this prospect was rejected: "
+                                 + "; ".join(checked[i][1]) + ". Fix these and fill every field." for i in bad],
                         "WhatsApp messages (retry)", max_concurrency=5)
             for i, content in zip(bad, again):
-                bodies[i] = own_body(content)
-            still = [(i, missing) for i, (_, missing) in enumerate(bodies) if missing]
+                checked[i] = _own_product_fields(content, firsts[i])
+            still = [(i, problems) for i, (_, problems) in enumerate(checked) if problems]
             if still:
-                i, missing = still[0]
-                raise ToolError(f"WhatsApp messages: {len(still)} message(s) still miss the own-product layout after "
-                                f"a retry (recipient {i + 1}: {'; '.join(missing)}). Nothing was sent.")
-        results = [body for body, _ in bodies]
-    else:
-        ending = _contact_block(profile)
+                i, problems = still[0]
+                raise ToolError(f"WhatsApp messages: {len(still)} own-product message(s) still invalid after a retry "
+                                f"(recipient {i + 1}: {'; '.join(problems)}). Nothing was sent.")
+        return [_own_product_text(fields, first, product, SIGNUP_CTA.format(link=link))
+                for (fields, _), first in zip(checked, firsts)]
+    ending = _contact_block(profile)
     messages = []
     for content in results:
-        body = content if link else (content.message or "").strip()
+        body = (content.message or "").strip()
         if not body:
             raise ToolError("WhatsApp messages: the LLM returned an empty message for one or more recipients.")
         messages.append(body + ("\n\n" + ending if ending else ""))

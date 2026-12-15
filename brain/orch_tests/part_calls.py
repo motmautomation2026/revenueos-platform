@@ -139,87 +139,118 @@ def selftest_calls() -> bool:
         link = "https://quickicp.test/signup"
         profile = {"company_name": "MOTM Technologies", "email": "owner@x.test", "location": "Pune"}
         asked = []
-        # Two different fake own products: the 5-part layout must come only from each one's understanding.
+        # Two different fake own products: the LLM returns content fields only, code builds the fixed layout.
         products = {
             "Lumora": {"und": {"customer_name": "Lumora", "product": "Online appointment booking for clinics",
                                "offer": "14-day free trial", "industries": ["Dental clinics", "Physiotherapy",
                                                                             "Dermatology", "Eye care"]},
-                       "msg": ("⏳ Are no-shows costing Pune dental clinics hours every week?\n\n"
-                               "Hi Ravi, greetings from Lumora\n\n\U0001f4c5 What we do\nLumora lets patients book "
-                               "and reschedule clinic appointments online.\n\n\U0001f9b7 Why teams use Lumora\n"
-                               "✔ Clinic managers see the whole day's schedule at a glance\n"
-                               "✔️ Automatic reminders cut no-shows\n"
-                               "✔️ Start with a 14-day free trial\n\n\U0001f3e5 Built for\n"
-                               "Dental clinics | Physiotherapy | Dermatology\nhttps://lumora.test/x")},
+                       "fields": {"hook_emoji": "\u23f3",
+                                  "hook_question": "Are no-shows costing Pune dental clinics hours every week?",
+                                  "what_emoji": "\U0001f4c5",
+                                  "what_we_do": "Lumora lets patients book and reschedule clinic appointments online.",
+                                  "why_emoji": "\U0001f9b7",
+                                  "benefits": ["\u2714 Clinic managers see the whole day's schedule at a glance",
+                                               "Automatic reminders cut no-shows", "Start with a 14-day free trial"],
+                                  "built_for_emoji": "\U0001f3e5",
+                                  "industries": ["Dental clinics", "Physiotherapy", "Dermatology"]}},
             "FleetPulse": {"und": {"customer_name": "FleetPulse", "product": "Live GPS tracking for truck fleets",
                                    "industries": ["Logistics", "Construction", "Cold chain"]},
-                           "msg": ("\U0001f4c9 How many idle hours do your Chennai trucks lose each week?\n\n"
-                                   "Hi Meena, greetings from FleetPulse\n\n\U0001f69a What we do\nFleetPulse shows "
-                                   "every truck's live location and idle time.\n\n\U0001f4ca Why teams use FleetPulse\n"
-                                   "✔️ Fleet heads spot idle trucks the same hour\n"
-                                   "✔️ Fuel and route reports without spreadsheets\n"
-                                   "✔️ Set up in a day with your existing trucks\n\n\U0001f3d7️ Built for\n"
-                                   "Logistics | Construction | Cold chain")},
+                           "fields": {"hook_emoji": "\U0001f4c9",
+                                      "hook_question": "How many idle hours do your Chennai trucks lose each week?",
+                                      "what_emoji": "\U0001f69a",
+                                      "what_we_do": "FleetPulse shows every truck's live location and idle time.",
+                                      "why_emoji": "\U0001f4ca",
+                                      "benefits": ["Fleet heads spot idle trucks the same hour",
+                                                   "Fuel and route reports without spreadsheets",
+                                                   "Set up in a day with your existing trucks"],
+                                      "built_for_emoji": "\U0001f3d7\ufe0f",
+                                      "industries": ["Logistics", "Construction", "Cold chain", "Mining"]}},
         }
-        broken = {"n": 0}    # how many broken answers to give before the good one
+        bad_answers = []    # answers to give (in order) before the good one
 
         def wa_ask(schema, prompts, name, max_concurrency=5):
             asked.append((schema, prompts))
             if schema is not whatsapp_tool.OwnProductWhatsAppMessage:
                 return [schema(message="Hi Ravi, about Acme.") for _ in prompts]
-            out = []
-            for prompt in prompts:
-                good = next(p["msg"] for n, p in products.items() if f"from {n} to" in prompt)
-                if broken["n"]:
-                    broken["n"] -= 1
-                    good = good.replace("✔️ Start with a 14-day free trial\n", "") + "\nmail me: a@b.test"
-                out.append(schema(message=good))
-            return out
+            return [schema(**(bad_answers.pop(0) if bad_answers else
+                              next(p["fields"] for n, p in products.items() if f"from {n} to" in prompt)))
+                    for prompt in prompts]
         cta = SIGNUP_CTA.format(link=link)
         people = {"Lumora": {"name": "Ravi Kumar", "company": "Smile Dental", "city": "Pune", "custom": "Clinic Manager",
                              "industry": "Dental clinics"},
                   "FleetPulse": {"name": "Meena Iyer", "company": "Swift Haul", "city": "Chennai",
                                  "custom": "Fleet Head", "industry": "Logistics"}}
-        own = {n: whatsapp_tool.write_messages(p["und"], {"signup_url": link}, [people[n]], profile, ask=wa_ask)[0]
+        own = {n: whatsapp_tool.write_messages(p["und"], {"signup_url": link}, [people[n]], profile, ask=wa_ask,
+                                               feedback="Shorter hook" if n == "FleetPulse" else None)[0]
                for n, p in products.items()}
         own_asked = [prompts[0] for schema, prompts in asked]
         client = whatsapp_tool.write_messages({"customer_name": "Acme Client"}, {}, [{"name": "Ravi Kumar"}], profile,
                                               ask=wa_ask)
         client_asked = asked[-1]
-
-        def five_parts(text, name):
-            lines = [line for line in text.splitlines() if line]
-            return (lines[1] == f"Hi {people[name]['name'].split()[0]}, greetings from {name}" and "?" in lines[0]
-                    and any(line.endswith("What we do") for line in lines)
-                    and any(line.endswith(f"Why teams use {name}") for line in lines)
-                    and sum(line.startswith("✔️ ") for line in lines) == 3
-                    and lines[-3].endswith("Built for") and "|" in lines[-2] and lines[-1] == cta)
+        lumora = ("\u23f3 Are no-shows costing Pune dental clinics hours every week?\n\n"
+                  "Hi Ravi, greetings from Lumora\n\n"
+                  "\U0001f4c5 What we do\nLumora lets patients book and reschedule clinic appointments online.\n\n"
+                  "\U0001f9b7 Why teams use Lumora\n"
+                  "\u2714\ufe0f Clinic managers see the whole day's schedule at a glance\n"
+                  "\u2714\ufe0f Automatic reminders cut no-shows\n\u2714\ufe0f Start with a 14-day free trial\n\n"
+                  "\U0001f3e5 Built for\nDental clinics | Physiotherapy | Dermatology\n\n" + cta)
+        fleet = own["FleetPulse"].splitlines()
         template = whatsapp_tool._own_product_rules({}, {})
-        expect("Q3g WhatsApp own product: two different products both get the 5-part layout (hook, greeting, What we "
-               "do, 3 ✔️ points, Built for) + the sign-up CTA last; ✔ normalised; the LLM's link line "
-               "dropped; no address / email; the person's industry reaches the prompt",
-               all(five_parts(own[n], n) for n in products) and "https://lumora" not in own["Lumora"]
-               and all("owner@x.test" not in t and "Pune" != t.splitlines()[-1] and "MOTM" not in t for t in own.values())
+        expect("Q3g WhatsApp own product: code builds the fixed layout from the LLM's fields (hook, greeting as the "
+               "product, What we do, Why teams use <product> + 3 \u2714\ufe0f, Built for a | b | c, CTA last); a "
+               "\u2714 the LLM put before a benefit dropped; the person's industry reaches the prompt",
+               own["Lumora"] == lumora
+               and fleet[2] == "Hi Meena, greetings from FleetPulse" and fleet[-3] == "Logistics | Construction | Cold chain | Mining"
+               and fleet[-1] == cta and sum(line.startswith("\u2714\ufe0f ") for line in fleet) == 3
                and '"industry": "Dental clinics"' in own_asked[0] and '"industry": "Logistics"' in own_asked[1]
-               and "MOTM Technologies" not in own_asked[0] and "from Lumora to" in own_asked[0])
+               and "MOTM Technologies" not in own_asked[0] and "from Lumora to" in own_asked[0]
+               and all("owner@x.test" not in t and "MOTM" not in t for t in own.values()))
+        expect("Q3g WhatsApp own product: the Improve note reaches the prompt (wording only; the layout stays)",
+               "Shorter hook" in own_asked[1] and "layout is fixed by code" in own_asked[1]
+               and "Shorter hook" not in own_asked[0])
         expect("Q3g WhatsApp own product: nothing product-specific is hard-coded (neither product's words leak into "
                "the other's prompt or text; the template has no QuickICP / 50 credits / fixed industries / fixed emoji)",
                not any(w in own_asked[0] + own["Lumora"] for w in ("FleetPulse", "truck", "Logistics", "Chennai"))
                and not any(w in own_asked[1] + own["FleetPulse"] for w in ("Lumora", "clinic", "Dental", "14-day"))
                and not any(w in template for w in ("QuickICP", "50 credits", "Manufactur", "\U0001f6a8")))
+
+        def lumora_with(**changes):
+            return {**products["Lumora"]["fields"], **changes}
         asked.clear()
-        broken["n"] = 1
+        bad_answers[:] = [lumora_with(hook_question="Hi Ravi, are no-shows hurting Smile Dental?")]
         retried = whatsapp_tool.write_messages(products["Lumora"]["und"], {"signup_url": link}, [people["Lumora"]],
                                                profile, ask=wa_ask)[0]
-        broken["n"] = 2
+        hook_retry = list(asked)
+        asked.clear()
+        bad_answers[:] = [{k: v for k, v in lumora_with().items() if k != "what_we_do"}] * 2
         failed = capture_error(lambda: whatsapp_tool.write_messages(
             products["Lumora"]["und"], {"signup_url": link}, [people["Lumora"]], profile, ask=wa_ask))
-        expect("Q3g WhatsApp own product: a broken layout (2 ✔️ points, an email) is retried once with "
-               "what it missed; still broken = a clear ToolError, nothing returned",
-               retried == own["Lumora"] and len(asked) == 4 and "exactly 3" in asked[1][1][0]
-               and "no email / phone / link" in asked[1][1][0]
-               and isinstance(failed, ToolError) and "own-product layout after a retry" in str(failed)
-               and "exactly 3" in str(failed))
+        expect("Q3g WhatsApp own product: a hook with 'Hi <name>' is rejected and retried once with the reason; a missing "
+               "field twice = ToolError 'Nothing was sent'",
+               retried == lumora and len(hook_retry) == 2 and "must not greet or name" in hook_retry[1][1][0]
+               and len(asked) == 2 and "what_we_do is missing" in asked[1][1][0]
+               and isinstance(failed, ToolError) and "Nothing was sent" in str(failed)
+               and "what_we_do is missing" in str(failed))
+        checks = {
+            "two emojis": lumora_with(why_emoji="\U0001f9b7\U0001f3e5"),
+            "a word as emoji": lumora_with(what_emoji="calendar"),
+            "no question mark": lumora_with(hook_question="No-shows cost clinics hours."),
+            "2 benefits": lumora_with(benefits=["a b", "c d"]),
+            "4 benefits": lumora_with(benefits=["a", "b", "c", "d"]),
+            "2 industries": lumora_with(industries=["Dental clinics", "Physiotherapy"]),
+            "5 industries": lumora_with(industries=["a", "b", "c", "d", "e"]),
+            "a link": lumora_with(what_we_do="See lumora.test at https://lumora.test"),
+            "an email": lumora_with(benefits=["Mail hi@lumora.test", "b", "c"]),
+            "a phone": lumora_with(industries=["Call +91 98113 00501", "b", "c"]),
+            "a long hook": lumora_with(hook_question=" ".join(["word"] * 19) + "?"),
+        }
+        rejected = {name: bool(whatsapp_tool._own_product_fields(
+            whatsapp_tool.OwnProductWhatsAppMessage(**fields), "Ravi")[1]) for name, fields in checks.items()}
+        expect("Q3g WhatsApp own product field checks: one emoji each (a ZWJ / variation-selector emoji is one), "
+               "'?', 3 benefits, 3-4 industries, no link / email / phone, word caps",
+               all(rejected.values()) and not whatsapp_tool._own_product_fields(
+                   whatsapp_tool.OwnProductWhatsAppMessage(**lumora_with(why_emoji="\U0001f469\u200d\U0001f4bb",
+                                                                         what_emoji="\U0001f3d7\ufe0f")), "Ravi")[1])
         request = whatsapp_tool.build_request("selftest-wa", [{**people["Lumora"], "phone": "+919811300501"}], ["x"])
         expect("Q3g the industry is prompt-only: the /launch recipients never carry it",
                "industry" not in request["recipients"][0] and request["recipients"][0]["city"] == "Pune")
