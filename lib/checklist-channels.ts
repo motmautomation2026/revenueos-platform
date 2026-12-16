@@ -69,10 +69,21 @@ export function pickedChannels(answer: string | null | undefined): Channel[] {
 
 const hasOutreach = (channels: readonly Channel[]) => channels.some((c) => c !== LANDING_CHANNEL);
 
-/** The channels to use: the ticked ones; with no outreach channel ticked, the three outreach ones are added. */
+/**
+ * The channels to use:
+ *   an outreach channel ticked  -> exactly the ticked ones (landing page kept only if also ticked)
+ *   ONLY the landing page ticked -> just the landing page (an inbound-only project). This case cannot be
+ *     reached today: channelsAnswerProblem still blocks landing-only at submit and save, so no landing-only
+ *     answer is ever persisted. It is groundwork for a future standalone landing+pSEO channel; when that gate
+ *     opens the Brain's intake_adapter.channel_codes() must mirror this (today it still expands to all three).
+ *   nothing recognised ticked (empty, unknown, an older checklist) -> the three outreach channels, never the
+ *     landing page, so existing projects behave exactly as before.
+ */
 export function parseChannels(answer: string | null | undefined): Channel[] {
   const picked = pickedChannels(answer);
-  return hasOutreach(picked) ? picked : CHANNEL_OPTIONS.filter((c) => c !== LANDING_CHANNEL || picked.includes(c));
+  if (hasOutreach(picked)) return picked;
+  if (picked.includes(LANDING_CHANNEL)) return [LANDING_CHANNEL];
+  return [...OUTREACH_CHANNELS];
 }
 
 /** Why a channels answer cannot be submitted or saved, or null. At least one outreach channel is required. */

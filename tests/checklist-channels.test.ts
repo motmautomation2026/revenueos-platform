@@ -32,8 +32,9 @@ test("parseChannels: ticked ones in order; nothing ticked = the 3 outreach chann
   for (const nothing of [null, undefined, "", "  ", "Fax, LinkedIn"]) {
     assert.deepEqual(parseChannels(nothing), ["Email", "WhatsApp", "AI calls"]);
   }
-  // Landing page alone is not enough to submit; read, it keeps the outreach defaults beside it.
-  assert.deepEqual(parseChannels(LANDING_CHANNEL), ["Email", "WhatsApp", "AI calls", LANDING_CHANNEL]);
+  // Landing page alone is not enough to submit (channelsAnswerProblem blocks it), so this is never
+  // persisted today; read, it resolves to the landing page only (inbound-only groundwork, gated off).
+  assert.deepEqual(parseChannels(LANDING_CHANNEL), [LANDING_CHANNEL]);
   assert.deepEqual(pickedChannels("Fax"), []);
   assert.equal(formatChannels(["AI calls", "Email", "Fax"]), "Email, AI calls");
   assert.deepEqual(Object.keys(CHANNEL_CODES), [...CHANNEL_OPTIONS]);
