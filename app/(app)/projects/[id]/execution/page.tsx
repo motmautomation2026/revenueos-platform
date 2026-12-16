@@ -24,6 +24,8 @@ import { RunModeCard } from "@/components/brain/run-mode-card";
 import { AutoApproveCard } from "@/components/brain/auto-approve-card";
 import { ChannelsCard } from "@/components/brain/channels-card";
 import { SeoChannelCard } from "@/components/brain/seo-channel-card";
+import { SeoAutomationPanel } from "@/components/brain/seo-automation-panel";
+import { loadSeoAutomation } from "@/lib/brain/seo-automation-store";
 import { loadChannels } from "@/lib/brain/channels-store";
 import { loadSeoChannel } from "@/lib/brain/seo-channel-store";
 import { LANDING_CHANNEL } from "@/lib/checklist-channels";
@@ -73,7 +75,14 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
   // The "Landing page + pSEO" channel spans two human-driven tools; show a guided status card only when
   // it's ticked. Read both tools lazily (not in the Promise.all) so projects without it skip the reads.
   const seoChannel = channels.channels.includes(LANDING_CHANNEL) ? await loadSeoChannel(project.id) : null;
-  const seoChannelCard = seoChannel && <SeoChannelCard view={seoChannel} />;
+  // Owner-only one-approval auto build+publish for this channel (hidden until migration 0025 is applied).
+  const seoAutomation = seoChannel && project.owner_id === user.id ? await loadSeoAutomation(project.id) : null;
+  const seoChannelCard = seoChannel && (
+    <div className="grid gap-4">
+      <SeoChannelCard view={seoChannel} />
+      {seoAutomation?.available && <SeoAutomationPanel projectId={project.id} initial={seoAutomation} />}
+    </div>
+  );
   // Never-block (Build 2): only when no ticked channel can send at all; one missing sender only waits.
   const accountsHref = gaps.nothingCanSend ? credentialsHref(project.id) : undefined;
   const saved = readStaging(project);
