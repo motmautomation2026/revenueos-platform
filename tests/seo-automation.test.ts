@@ -82,8 +82,16 @@ test("site exists, no plan -> generate the plan; plan made but no entries yet ->
   );
 });
 
-test("entries planned: publish the idle ones, wait when all are in flight, done when all live", () => {
-  const base = { landing: { live: true }, site: { exists: true, hasPlan: true, entries: 5 } };
+test("the gate also covers pSEO pages: planned entries never publish without approval", () => {
+  // Landing already live, plan has entries, but NOT approved -> wait at the gate (the key bug the live test found).
+  assert.deepEqual(
+    nextSeoAction(snap({ approved: false, landing: { live: true }, site: { exists: true, hasPlan: true, entries: 5, readyToPublish: 3 } })),
+    { phase: "awaiting_approval", step: "none", waiting: true }
+  );
+});
+
+test("entries planned (approved): publish the idle ones, wait when all are in flight, done when all live", () => {
+  const base = { approved: true, landing: { live: true }, site: { exists: true, hasPlan: true, entries: 5 } };
   assert.deepEqual(
     nextSeoAction(snap({ ...base, site: { ...base.site, published: 2, readyToPublish: 3 } })),
     { phase: "publishing_pages", step: "publish_pages", waiting: false }

@@ -9,7 +9,6 @@ import {
   tickSeoAutomation,
 } from "@/app/(app)/projects/[id]/execution/seo-automation-actions";
 import type { SeoAutomationView } from "@/lib/brain/seo-automation-store";
-import { cn } from "@/lib/utils";
 
 // Owner-only panel on the Execution page: one-approval auto build+publish of the landing page + SEO pages.
 // The server holds the real state; this drives it forward by polling tickSeoAutomation while a step is in
@@ -118,10 +117,10 @@ export function SeoAutomationPanel({ projectId, initial }: { projectId: string; 
           {/* The single approval gate */}
           {phase === "awaiting_approval" && (
             <div className="grid gap-2 rounded-lg border border-primary/40 bg-primary/5 p-3">
-              <p className="text-sm font-medium">Your landing page is ready to review.</p>
+              <p className="text-sm font-medium">Ready to publish — your approval is needed.</p>
               <p className="text-sm text-muted-foreground">
-                Check it, then publish. Publishing puts the landing page live and automatically creates and
-                publishes your SEO pages onto it.
+                Review your landing page, then publish. This puts the landing page live (if it isn&apos;t
+                already) and publishes your SEO pages onto it. Nothing goes public until you approve.
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <a

@@ -130,12 +130,16 @@ export function nextSeoAction(s: SeoAutoSnapshot): SeoAutoDecision {
     return act("need_landing", "generate_landing");
   }
 
-  // --- pSEO phase: the landing is live (or a site already exists). ---
+  // --- pSEO phase: the landing is live (or a site already exists). Creating the site + plan are not
+  // public, so they run automatically; PUBLISHING pages is public, so it waits for the one approval too.
+  // (When a new landing was built, `approved` is already set from its gate, so there is no second gate;
+  // when a landing was ALREADY live, this is the only gate — pages never go public without approval.)
   if (!s.site.exists) return act("need_site", "create_site");
   if (s.site.entries === 0) {
     return s.site.hasPlan ? wait("planning") : act("need_plan", "generate_plan");
   }
   if (s.site.published < s.site.entries) {
+    if (!s.approved) return wait("awaiting_approval");
     return s.site.readyToPublish > 0 ? act("publishing_pages", "publish_pages") : wait("publishing_pages");
   }
   return stop("done");
