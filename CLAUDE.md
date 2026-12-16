@@ -6,9 +6,12 @@ repo, no patch sync): edit it directly.
 ## Outreach channels choice (decisions, 2026-12-11)
 
 - **One fixed checklist item `CHANNELS`** (`lib/checklist-channels.ts`, category "Outreach channels"), checkboxes
-  Email / WhatsApp / AI calls / "Landing page + pSEO (in development)". At least one of the three OUTREACH channels
-  (UI and submit; landing page alone is not enough). Always added first by `withFixedQuestions`; the checklist agent
-  never asks its own channel question. Stored as the ticked labels joined by ", ".
+  Email / WhatsApp / AI calls / "Landing page + pSEO (in development)". At least ONE channel must be ticked (UI and
+  submit, `channelsAnswerProblem`). **Landing-page-only is allowed (2026-12-16, was blocked):** such an inbound-only
+  project builds its landing + SEO pages from the Execution page's "Landing page + SEO" Auto-build card, and is kept
+  out of the Brain's campaign run (`createRequest` refuses it with a pointer to that card — `isLandingOnlyChannels`;
+  the Brain's campaign planner has no inbound-only path yet). Always added first by `withFixedQuestions`; the checklist
+  agent never asks its own channel question. Stored as the ticked labels joined by ", ".
 - **No outreach channel ticked (empty, unknown, old checklists) = Email + WhatsApp + AI calls, never the landing
   page** (`parseChannels`): existing projects behave as before. The Brain reads it in round 2 by `CHANNELS_CODE`,
   labels mapped by `CHANNEL_CODES` (email / whatsapp / call / landing_pseo). No Brain logic yet.

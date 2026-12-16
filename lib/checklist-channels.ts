@@ -30,7 +30,7 @@ export const CHANNEL_CODES: Record<Channel, string> = {
 export const CHANNELS_ITEM = {
   code: CHANNELS_CODE,
   category: CHANNELS_CATEGORY,
-  question: "Which channels should MOTM run for you? Tick at least one of Email, WhatsApp or AI calls.",
+  question: "Which channels should MOTM run for you? Tick at least one.",
   options: [...CHANNEL_OPTIONS] as string[],
   reason: "Decides which tool channels the plan and the Brain use.",
 };
@@ -69,6 +69,11 @@ export function pickedChannels(answer: string | null | undefined): Channel[] {
 
 const hasOutreach = (channels: readonly Channel[]) => channels.some((c) => c !== LANDING_CHANNEL);
 
+/** True when the ONLY channel chosen is the landing page + pSEO (an inbound-only project). */
+export function isLandingOnlyChannels(channels: readonly Channel[]): boolean {
+  return channels.length > 0 && channels.every((c) => c === LANDING_CHANNEL);
+}
+
 /**
  * The channels to use:
  *   an outreach channel ticked  -> exactly the ticked ones (landing page kept only if also ticked)
@@ -86,9 +91,13 @@ export function parseChannels(answer: string | null | undefined): Channel[] {
   return [...OUTREACH_CHANNELS];
 }
 
-/** Why a channels answer cannot be submitted or saved, or null. At least one outreach channel is required. */
+/**
+ * Why a channels answer cannot be submitted or saved, or null. At least one channel must be ticked; a
+ * landing-page-only (inbound) project is allowed — its landing page + SEO pages are built from the
+ * Execution page's Auto-build card, and it is kept out of the Brain's campaign run (createRequest).
+ */
 export function channelsAnswerProblem(answer: string | null | undefined): string | null {
-  return hasOutreach(pickedChannels(answer)) ? null : "Tick at least one of Email, WhatsApp or AI calls.";
+  return pickedChannels(answer).length > 0 ? null : "Tick at least one channel.";
 }
 
 /** The stored form of a set of ticked channels. */

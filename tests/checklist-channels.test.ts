@@ -11,6 +11,7 @@ import {
   channelsRepairMessage,
   channelsMismatchNote,
   formatChannels,
+  isLandingOnlyChannels,
   parseChannels,
   pickedChannels,
   CHANNEL_CODES,
@@ -41,12 +42,19 @@ test("parseChannels: ticked ones in order; nothing ticked = the 3 outreach chann
   assert.deepEqual(Object.values(CHANNEL_CODES), ["email", "whatsapp", "call", "landing_pseo"]);
 });
 
-test("at least one OUTREACH channel is required (landing page alone is not enough)", () => {
+test("at least one channel is required; landing page alone is now allowed (inbound-only)", () => {
   assert.match(channelsAnswerProblem("") ?? "", /at least one/);
-  assert.match(channelsAnswerProblem("LinkedIn") ?? "", /at least one/);
-  assert.match(channelsAnswerProblem(LANDING_CHANNEL) ?? "", /at least one/);
+  assert.match(channelsAnswerProblem("LinkedIn") ?? "", /at least one/); // unknown = nothing ticked
+  assert.equal(channelsAnswerProblem(LANDING_CHANNEL), null); // landing-only is allowed to submit
   assert.equal(channelsAnswerProblem("Email"), null);
   assert.equal(channelsAnswerProblem(`WhatsApp, ${LANDING_CHANNEL}`), null);
+});
+
+test("isLandingOnlyChannels: only when landing is the single chosen channel", () => {
+  assert.equal(isLandingOnlyChannels([LANDING_CHANNEL]), true);
+  assert.equal(isLandingOnlyChannels(["Email", LANDING_CHANNEL]), false);
+  assert.equal(isLandingOnlyChannels(["Email", "WhatsApp", "AI calls"]), false);
+  assert.equal(isLandingOnlyChannels([]), false);
 });
 
 test("the channels question is always added first, with fixed code and options", () => {

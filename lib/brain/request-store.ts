@@ -2,7 +2,9 @@ import "server-only";
 import { cache } from "react";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { loadSetupGaps } from "./setup";
+import { loadChannels } from "./channels-store";
 import { brainCustomerFor } from "./read";
+import { isLandingOnlyChannels } from "@/lib/checklist-channels";
 import {
   ACTIVE_STATUSES,
   APPROVER_MAX,
@@ -80,6 +82,19 @@ export async function createRequest(input: {
 }): Promise<RequestResult> {
   const customer = await brainCustomerFor(input.projectId);
   if (!customer) return { ok: false, error: "This project has no Brain key yet." };
+
+  // Landing-page-only (inbound) projects have no outreach campaign for the Brain to run — they are built
+  // from the Execution page's "Landing page + SEO" Auto-build card. Keep them out of the campaign run (the
+  // Brain's campaign planner has no inbound-only path yet).
+  const { channels } = await loadChannels(input.projectId);
+  if (isLandingOnlyChannels(channels)) {
+    return {
+      ok: false,
+      error:
+        "This project uses Landing page + pSEO only — there's no outreach campaign to run. Build it from the " +
+        "Landing page + SEO card on this page (Auto-build).",
+    };
+  }
 
   // Never-block (Build 2): a ticked channel without a sender only waits (its tasks start once it is connected); only
   // "no ticked channel can send at all" stops the start, with the exact "connect ..." message.
