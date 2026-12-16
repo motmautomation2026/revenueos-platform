@@ -68,12 +68,13 @@ class RealWhatsAppTools:
     def people(self, customer: str, ids: list[int]) -> list[dict]:
         """T4's people for THIS customer, each with its company joined, in the given order."""
         from supabase_store import COMPANY_TABLE, PEOPLE_TABLE, db
+        from company_match import effective_company   # the person's own company (all channels)
         people = (db.table(PEOPLE_TABLE).select("*").eq("customer", customer).in_("id", ids).execute().data)
         company_ids = sorted({p["company_id"] for p in people if p.get("company_id")})
         companies = ({c["id"]: c for c in db.table(COMPANY_TABLE).select("*").eq("customer", customer)
                       .in_("id", company_ids).execute().data} if company_ids else {})
         for person in people:
-            person["company"] = companies.get(person.get("company_id")) or {}
+            person["company"] = effective_company(person, companies.get(person.get("company_id")) or {})
         order = {person_id: i for i, person_id in enumerate(ids)}
         return sorted(people, key=lambda p: order.get(p["id"], 10**9))
 

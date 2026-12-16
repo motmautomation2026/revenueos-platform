@@ -487,3 +487,20 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   WhatsApp (`runner_whatsapp._pick`) sends only to `indian_mobile()` (+91XXXXXXXXXX, normalised before the
   do-not-contact filter); others go to `skipped`. Rows saved before this keep their old value (fill-empty never
   overwrites): clean them by SQL.
+
+## Company match (E1a, 2026-12-16)
+
+- Live (QuickICP week 1): 14 of 89 emails named the wrong company. Our company record held another firm's website,
+  people were found by that domain, and `save_people` dropped the person's own company.
+- **`company_match.py`** (pure): `decide(our name, own name, own domain, generic)` -> MATCH | SAME_GROUP (a shared
+  distinctive word also in the person's domain, or the domain root inside our name) | MISMATCH | UNVERIFIED. Generic
+  words come from frequency in our company table (`generic_words`, `supabase_store.company_names`), never a list.
+- **Runs in the people judge, before any paid email / phone lookup** (`validator.judge_people(company_names=...)`,
+  set by the contacts runner): MISMATCH whose OWN industry clearly fails the industry map = dropped; empty /
+  "Executive Offices" / unjudged industry never drops alone. A full name equal to a company name = not a person.
+  Saved: `own_company_name`, `own_company_domain`, `company_match` (sql/006). A website that gave only people of one
+  other firm -> `website_other_firm` on our company row; never searched again.
+- **Every channel uses `company_match.effective_company`**: the person's own name unless MATCH; MISMATCH never takes
+  our record's industry. Email re-decides a missing decision in `fetch_people` (second guard).
+- Backfill: `python tools/backfill_own_company.py` (dry run; `--apply` writes, needs "run it"), from
+  `brain_tool_calls.response.items` of the `people` steps. `python company_match.py selftest`.

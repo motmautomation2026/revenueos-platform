@@ -289,6 +289,7 @@ def supabase_people(urls: list[str]) -> list[dict]:
     check_settings("SUPABASE_URL", "SUPABASE_KEY")
     from supabase import create_client   # imported here so preview errors are clear if missing
     from state_store import current_customer
+    from company_match import effective_company   # the person's own company (all channels)
     customer = current_customer()
     client = create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_KEY"))
     people = (client.table(PEOPLE_TABLE).select("*").eq("customer", customer)
@@ -300,7 +301,7 @@ def supabase_people(urls: list[str]) -> list[dict]:
                       .in_("id", company_ids).execute().data or [])
         companies = {row["id"]: row for row in rows}
     for person in people:
-        person["company"] = companies.get(person.get("company_id")) or {}
+        person["company"] = effective_company(person, companies.get(person.get("company_id")) or {})
     return people
 
 

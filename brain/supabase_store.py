@@ -123,7 +123,7 @@ PASSED_COMPANIES_FILE = "data/companies_passed.json"   # read by the read-only '
 
 # Words removed from company names before matching, so
 # "Maruti Suzuki India Limited" and "Maruti Suzuki" are treated as the same company.
-NAME_STOP_WORDS = {"limited", "ltd", "pvt", "private", "india", "inc", "llp", "the", "co", "company"}
+from company_match import NAME_STOP_WORDS  # noqa: E402 -- one list, shared with the company match
 
 # Separation test rows always use a customer starting with this, and only those are ever deleted.
 SELFTEST_PREFIX = "selftest-"
@@ -224,7 +224,8 @@ def find_company_id(person: dict, lookups: dict[str, dict[str, int]]) -> int | N
 def saved_people(customer: str) -> dict[str, dict]:
     """Everyone already saved FOR THIS CUSTOMER, keyed by LinkedIn profile URL."""
     check_customer_key(customer)
-    rows = (db.table(PEOPLE_TABLE).select("id, user_social, company_id, email, phone_number")
+    rows = (db.table(PEOPLE_TABLE).select("id, user_social, company_id, email, phone_number, own_company_name, "
+                                          "own_company_domain, company_match")
               .eq("customer", customer).execute().data)
     return {row["user_social"]: row for row in rows if row["user_social"]}
 
@@ -332,6 +333,35 @@ def save_companies(companies: list[dict], customer: str) -> dict[str, dict[str, 
 
 # ================= SAVE PEOPLE =================
 
+def own_company(person: dict) -> dict:
+    """The person's OWN company as QuickICP gave it, and the judge's match with our record (empty = left out)."""
+    values = {"own_company_name": (person.get("COMPANY NAME") or "").strip() or None,
+              "own_company_domain": clean_domain(person.get("COMPANY URL")) or None,
+              "company_match": person.get("_company_match")}
+    return {column: value for column, value in values.items() if value}
+
+
+def company_names() -> list[str]:
+    """Every company name in our company table (all customers: word counts only, for company_match.generic_words).
+    Paged: a select returns at most 1000 rows."""
+    names, start = [], 0
+    while True:
+        rows = db.table(COMPANY_TABLE).select("company_name").order("id").range(start, start + 999).execute().data
+        names += [r["company_name"] for r in rows if r.get("company_name")]
+        if len(rows) < 1000:
+            return names
+        start += 1000
+
+
+def flag_website_other_firm(customer: str, flags: dict[int, str]) -> None:
+    """Mark our company rows whose website belongs to another firm (never searched again). Fill-empty only."""
+    check_customer_key(customer)
+    for company_id, firm in flags.items():
+        (db.table(COMPANY_TABLE).update({"website_other_firm": firm[:200]})
+           .eq("id", company_id).eq("customer", customer).is_("website_other_firm", "null").execute())
+        print(f"  Company {company_id}: its website belongs to '{firm}'; it will not be searched again.")
+
+
 def save_people(people: list[dict], lookups: dict[str, dict[str, int]], customer: str) -> None:
     """
     Insert new people for this customer into the people table, each linked to their company.
@@ -371,6 +401,9 @@ def save_people(people: list[dict], lookups: dict[str, dict[str, int]], customer
                 updates["email"] = person["email"]
             if not saved.get("phone_number") and save_phone(person.get("phone")):
                 updates["phone_number"] = save_phone(person.get("phone"))
+            for column, value in own_company(person).items():
+                if not saved.get(column) and value:
+                    updates[column] = value
             if updates:
                 (db.table(PEOPLE_TABLE).update(updates)
                    .eq("id", saved["id"]).eq("customer", customer).execute())
@@ -396,6 +429,7 @@ def save_people(people: list[dict], lookups: dict[str, dict[str, int]], customer
             "company_id": company_id,
             "email": person.get("email"),          # added by the email finder
             "phone_number": save_phone(person.get("phone")),   # from the phone finder: one Indian number or None
+            **own_company(person),
         })
 
     # One insert call for all new rows.

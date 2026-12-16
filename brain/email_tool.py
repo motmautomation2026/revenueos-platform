@@ -456,14 +456,30 @@ def fetch_people(links: list[str]) -> list[dict]:
         if row["company"] and row["company"].get("customer") != customer:
             raise ToolError(f"STOPPED: person {row.get('full_name')} is linked to a company of another "
                             f"customer ('{row['company'].get('customer')}'). Check company_id {row.get('company_id')}.")
+    decide_missing_matches(rows)
     return rows
+
+
+def decide_missing_matches(rows: list[dict], generic=None) -> None:
+    """Second guard (the first is the people judge): a person with an own company but no saved match decision
+    gets one now, so to_recipient never writes our record's name to someone of another firm."""
+    from company_match import decide
+    todo = [r for r in rows if r.get("own_company_name") and not r.get("company_match")]
+    if todo and generic is None:
+        from company_match import generic_words
+        from supabase_store import company_names
+        generic = generic_words(company_names())
+    for row in todo:
+        row["company_match"] = decide(row["company"].get("company_name"), row["own_company_name"],
+                                      row.get("own_company_domain"), generic)[0]
 
 
 def to_recipient(row: dict, email: str) -> dict:
     """Supabase person + company -> the tool's recipient fields. Empty fields are left out."""
+    from company_match import effective_company
     first, last = split_name(row.get("full_name"))
     city, state, country = split_location(row.get("location"))
-    company = row["company"]
+    company = effective_company(row, row["company"])
     website = company.get("website") or ""
     if website and not website.startswith("http"):
         website = "https://" + website
@@ -502,8 +518,12 @@ def recipients_for(rows: list[dict], run_tag: str) -> list[tuple]:
         inboxes = test_inboxes()
         return [(row.get("id"), to_recipient(row, plus_address(inboxes[i % len(inboxes)], f"hp{run_tag}{i}")))
                 for i, row in enumerate(rows[:TEST_HP_COUNT])]
+    from company_match import is_company_not_person
     pairs, seen = [], set()
     for row in rows:
+        if is_company_not_person(row.get("full_name"), row.get("own_company_name"), row["company"].get("company_name")):
+            print(f"  Left out {row.get('full_name')}: the name is a company name, not a person.")
+            continue
         email = (row.get("email") or "").strip().lower()
         if EMAIL_PATTERN.match(email) and email not in seen:
             seen.add(email)
