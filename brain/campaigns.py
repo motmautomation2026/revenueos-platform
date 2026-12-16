@@ -248,9 +248,9 @@ def facts_text(facts: dict) -> str:
                      f"{c} {r['rate']:.2%} ({r['sent']} sent, {r['interested']} interested)" for c, r in facts["rates"].items()))
     lim = facts.get("limits") or {}
     if lim:
-        lines.append(f"- Sending limits (owner, Credentials tab): email {lim['email_per_mailbox_day']} a day per mailbox, "
-                     f"WhatsApp {lim['whatsapp_per_phone_day']} a day per phone (each never above the tool's own "
-                     f"ceiling); warm-up {'skipped' if lim['skip_warmup'] else 'on for new senders'}.")
+        lines.append("- Sending limits: email = each mailbox's own daily cap in the email tool; "
+                     f"WhatsApp {lim['whatsapp_per_phone_day']} a day per phone (owner, Credentials tab; never above "
+                     f"the tool's own ceiling); warm-up {'skipped' if lim['skip_warmup'] else 'on for new senders'}.")
     lines.append(f"- Lead budget: at most {facts['lead_budget']} people this month (all campaigns' contacts together). "
                  "It counts people only: accounts (companies) are not counted in it, but a campaign's accounts are at "
                  f"most contacts x {ACCOUNTS_PER_PERSON}.")
@@ -1002,15 +1002,16 @@ def selftest() -> bool:
            and stale_db.updates[1] == {"plan": {"tasks": []}}
            and platform_approval.compulsory_problems({**fresh, "channels_source": "checklist"}, []) == [])
 
-    lowered = build_facts({**quickicp_raw, "sending": {**quickicp_raw["sending"],
-                                                       "limits": {"email_per_mailbox_day": 20, "skip_warmup": True}}})
+    lowered = build_facts({**quickicp_raw, "sending": {
+        **quickicp_raw["sending"], "limits": {"skip_warmup": True},
+        "mailboxes": [{**m, "cap": 20} for m in quickicp_raw["sending"]["mailboxes"]]}})
     after = recalc({**alone, "channels": ["email"]}, lowered)
-    expect("Sending limits: the owner's 20 a day, warm-up skipped -> 20 every week day from week 1; recalc gives a new "
-           "realism + lead budget suggestion from it (code only), and the FACTS block names the limits",
+    expect("Sending limits: the mailbox's tool cap 20 a day, warm-up skipped -> 20 every week day from week 1; recalc "
+           "gives a new realism + lead budget suggestion from it (code only), and the FACTS block names the limits",
            lowered["capacity"]["email"]["per_day"] == [20, 20, 20, 20] and lowered["lead_budget"] == 400
            and after["lead_budget_suggestion"] == 400 and after["channel_capacity"]["email"] == 400
-           and after["realism"] != fresh["realism"] and "20 a day per mailbox" in facts_text(lowered)
-           and new_mailbox_month(4, {"email_per_mailbox_day": 20, "skip_warmup": True}) == 400
+           and after["realism"] != fresh["realism"] and "own daily cap in the email tool" in facts_text(lowered)
+           and new_mailbox_month(4, {"email_per_mailbox_day": 20, "skip_warmup": True}) == 1000
            and new_mailbox_month(4) == 575)
 
     # Live 15 Dec (quickicp-7d996e-2026-12): campaigns titled Purchase Head / Sourcing Manager / Plant Head (who

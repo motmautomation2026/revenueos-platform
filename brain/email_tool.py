@@ -92,16 +92,16 @@ from quickicp import TEST_MODE, ToolError, ask_llm, check_settings
 
 load_dotenv()
 
-from sending_limits import CONFIG as SENDING, env_limits
+from sending_limits import CONFIG as SENDING
 
 
-def daily_limit(mailbox_ids: list | None = None) -> int:
-    """The campaign's daily_limit (a total over its mailboxes): test mode the config's test limit; else the owner's
-    per-mailbox Sending limit x the mailboxes handed over (none known = one: the safe side). The tool still holds each
-    mailbox to its own policy."""
+def daily_limit(mailbox_ids: list | None = None) -> int | None:
+    """The campaign's daily_limit: test mode the config's test limit; else None, so each mailbox sends up to its own
+    daily cap in the email tool (the one number the brain plans with, weekly/caps.py). A campaign number on top
+    would differ from what the plan assumed."""
     if TEST_MODE:
         return SENDING["email"]["test_campaign_daily_limit"]
-    return env_limits()["email_per_mailbox_day"] * max(1, len(mailbox_ids or []))
+    return None
 
 
 TEST_HP_COUNT = 3                      # test mode: how many prospects to mirror onto team inboxes

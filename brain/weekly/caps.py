@@ -1,8 +1,9 @@
 """
 weekly/caps.py  -  every sending limit in one place (pure, no I/O). The brain never plans above these.
 
-    email     per mailbox: the lower of the owner's Sending limit and the tool's cap (brain_email_mailboxes.daily_cap; the
-              config fallback when unread), at least 60 s apart, only inside the sending window;
+    email     per mailbox: the email tool's own daily cap (brain_email_mailboxes.daily_cap, set on the mailbox page in the
+              email tool: the one number the tool enforces per calendar day; the config fallback when unread), at
+              least 60 s apart, only inside the sending window;
               a new mailbox ramps up (WARMUP); a mailbox on a safety hold sends 0. A campaign sends from EVERY
               connected mailbox (the email tool's rotation), each warming up on its own. A mailbox shared by n
               projects (shared_by, weekly/facts.py) gives each 1/n of its cap, so it is never double-booked.
@@ -56,15 +57,15 @@ def _sender_cap(sender: dict, full: int, skip_warmup: bool) -> int:
 
 def email_per_day(mailboxes: list[dict], window_hours: float = EMAIL_WINDOW_HOURS, limits: dict | None = None) -> int:
     """mailboxes: [{'age_days', 'hold', 'shared_by'?, 'cap'? (the tool's own daily cap), 'sent_before'?}].
-    Each mailbox: the lower of the owner's setting and the tool's cap (the fallback when unread), spacing inside the
-    window, warm-up; a shared mailbox counts its share (floor of the total)."""
+    Each mailbox: the tool's cap (the fallback when unread; the brain plans with the number the tool enforces, so
+    there is no second email number), spacing inside the window, warm-up; a shared mailbox counts its share."""
     limits = owner_limits(limits)
     spacing = int(window_hours * 3600 // EMAIL_SPACING_SECONDS)
     total = 0.0
     for m in mailboxes:
         if m.get("hold"):
             continue
-        full = min(limits["email_per_mailbox_day"], m.get("cap") or EMAIL_PER_MAILBOX_24H, spacing)
+        full = min(m.get("cap") or EMAIL_PER_MAILBOX_24H, spacing)
         total += _sender_cap(m, full, limits["skip_warmup"]) / max(1, m.get("shared_by") or 1)
     return int(total + 1e-9)                                      # 1e-9: thirds add up to a whole again
 

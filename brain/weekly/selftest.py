@@ -206,11 +206,11 @@ def selftest() -> bool:
            == {"status": "reused", "caller_line": False, "configured": False} and facts.calls_account([])["status"] is None)
 
     # sending limits (0024): owner's setting vs the tool's ceiling, history, shared phones
-    expect("email: the lower of the owner's setting and the tool's cap; no tool cap read = the config fallback (50)",
-           caps.email_per_day([{"age_days": 99, "cap": 80}], limits={"email_per_mailbox_day": 30}) == 30
+    expect("email: the tool's own cap, whatever the owner's old email number; no tool cap read = the config fallback (50)",
+           caps.email_per_day([{"age_days": 99, "cap": 80}], limits={"email_per_mailbox_day": 30}) == 80
            and caps.email_per_day([{"age_days": 99, "cap": 20}], limits={"email_per_mailbox_day": 30}) == 20
            and caps.email_per_day([{"age_days": 99}], limits={"email_per_mailbox_day": 200}) == 50
-           and caps.email_per_day([{"age_days": 99, "cap": 120}], limits={"email_per_mailbox_day": 200}) == 120)
+           and caps.email_per_day([{"age_days": 99, "cap": 120}], limits={"email_per_mailbox_day": 7}) == 120)
     expect("warm-up skipped: the owner's toggle, or a sender that sent before; else a new one ramps up",
            caps.email_per_day([{"age_days": 0}], limits={"skip_warmup": True}) == 50
            and caps.email_per_day([{"age_days": 0, "sent_before": True}]) == 50
@@ -221,8 +221,9 @@ def selftest() -> bool:
            caps.whatsapp_per_day([{"age_days": 99, "cap_25h": 25}]) == 24
            and caps.whatsapp_per_day([{"age_days": 99}], limits={"whatsapp_per_phone_day": 20}) == 20
            and caps.whatsapp_per_day([{"age_days": 99, "shared_by": 2}]) == 24)
-    expect("per_day passes the owner's limits through facts['limits']",
-           caps.per_day({"mailboxes": [{"age_days": 99}], "limits": {"email_per_mailbox_day": 7}})["email"] == 7)
+    expect("per_day passes the owner's limits through facts['limits'] (WhatsApp; email is the tool's cap)",
+           caps.per_day({"mailboxes": [{"age_days": 99}], "limits": {"email_per_mailbox_day": 7}})["email"] == 50
+           and caps.per_day({"phones": [{"age_days": 99}], "limits": {"whatsapp_per_phone_day": 7}})["whatsapp"] == 7)
     old = facts.with_history([{"age_days": 0, "address": "quickicp@gmail.com"}, {"age_days": 5, "address": "new@x.co"},
                               {"age_days": 0, "address": "fresh@x.co"}], "address",
                              {"quickicp@gmail.com": "2026-10-01T10:00:00+00:00",

@@ -49,7 +49,7 @@ export function SendingLimitsCard({
     ceiling.fromTool
       ? `${tool}'s limit: ${ceiling.perDay} a day.`
       : `${tool}'s limit could not be read, so the default ${ceiling.perDay} a day is used.`;
-  const number = (key: "email_per_mailbox_day" | "whatsapp_per_phone_day") => (e: React.ChangeEvent<HTMLInputElement>) =>
+  const number = (key: "whatsapp_per_phone_day") => (e: React.ChangeEvent<HTMLInputElement>) =>
     setValue((current) => ({ ...current, [key]: e.target.value === "" ? 0 : Math.trunc(Number(e.target.value)) }));
 
   return (
@@ -64,13 +64,17 @@ export function SendingLimitsCard({
       <form onSubmit={save} className="grid gap-4" noValidate>
         <div className="grid gap-4 sm:grid-cols-2">
           {showEmail && (
+            // One number per mailbox, set in the email tool: the plan uses exactly what the tool enforces.
             <FormField
               id="limit-email"
               label="Emails per mailbox per day"
-              hint={`${ceilingText(email, "The email tool")} The plan uses ${effectiveLimit(value.email_per_mailbox_day, email)}.`}
+              hint={
+                email.fromTool
+                  ? "Set on each mailbox's page in the email tool (Sending limits). The plan uses that number."
+                  : `${ceilingText(email, "The email tool")} Set it on each mailbox's page in the email tool.`
+              }
             >
-              <Input id="limit-email" type="number" min={0} step={1} inputMode="numeric" disabled={busy}
-                value={value.email_per_mailbox_day} onChange={number("email_per_mailbox_day")} />
+              <Input id="limit-email" type="number" readOnly disabled value={email.perDay} />
             </FormField>
           )}
           {showWhatsApp && (

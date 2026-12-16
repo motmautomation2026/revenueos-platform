@@ -3,7 +3,8 @@ import CONFIG from "../brain/sending_limits.json";
 
 // The owner's Sending limits (Credentials tab, revenueos_projects.sending_limits, 0024). Defaults and the tools'
 // fallback ceilings come from brain/sending_limits.json: the same file the Brain reads, so no number lives here.
-// The Brain plans at the lower of the owner's setting and the tool's ceiling (weekly/caps.py); this file mirrors that.
+// WhatsApp: the Brain plans at the lower of the owner's setting and the tool's ceiling (weekly/caps.py). Email: the
+// Brain plans with the email tool's own per-mailbox cap only; email_per_mailbox_day is kept in saved data but unused.
 
 export type SendingLimits = { email_per_mailbox_day: number; whatsapp_per_phone_day: number; skip_warmup: boolean };
 

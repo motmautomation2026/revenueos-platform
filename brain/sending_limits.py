@@ -53,13 +53,14 @@ def selftest() -> bool:
     try:
         email_tool.TEST_MODE = False
         os.environ["SENDING_LIMITS"] = json.dumps({"email_per_mailbox_day": 20, "whatsapp_per_phone_day": 12})
-        checks["launch: email daily_limit = the owner's per mailbox x the mailboxes (none known = 1); WhatsApp per "
-               "campaign = the lower of the config's 30 and the owner's per phone"] = (
-            email_tool.daily_limit(["a", "b"]) == 40 and email_tool.daily_limit([]) == 20
+        checks["launch: no email campaign daily_limit (each mailbox's own tool cap, the number the plan uses, "
+               "whatever the owner's old email number); WhatsApp per campaign = the lower of the config's 30 and "
+               "the owner's per phone"] = (
+            email_tool.daily_limit(["a", "b"]) is None and email_tool.daily_limit([]) is None
             and whatsapp_tool.campaign_daily_limit() == 12)
         os.environ.pop("SENDING_LIMITS")
-        checks["launch defaults: email 50 per mailbox, WhatsApp 30 per campaign"] = (
-            email_tool.daily_limit(["a"]) == 50 and whatsapp_tool.campaign_daily_limit() == 30)
+        checks["launch defaults: no email campaign limit, WhatsApp 30 per campaign"] = (
+            email_tool.daily_limit(["a"]) is None and whatsapp_tool.campaign_daily_limit() == 30)
         email_tool.TEST_MODE = True
         checks["test mode: the config's test limit"] = email_tool.daily_limit(["a", "b"]) == CONFIG["email"][
             "test_campaign_daily_limit"]
