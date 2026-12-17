@@ -424,6 +424,9 @@ def selftest_email() -> bool:
             os.environ.update({"EMAIL_PRODUCT": json.dumps({"name": "QuickICP", "facts": ["Plain-English search"],
                                                             "link_policy": "all", "sample_list_offer": False,
                                                             "style_examples": ["Subject: x\nHi [name],\nBody."],
+                                                            "link_text": "Try it free, no card needed:",
+                                                            "thin_emails": [{"personas": ["marketing"],
+                                                                             "subject": "s", "body": "b"}],
                                                             "unknown": "x", "offer": ""}),
                                "SIGNUP_URL": "https://app.example.test/signup"})
             email_tool.TEST_MODE = False                 # real recipients (only 3 '+' copies in test mode)
@@ -444,6 +447,9 @@ def selftest_email() -> bool:
                    hyper["objective"]["product"] == {"name": "QuickICP", "facts": ["Plain-English search"],
                                                      "link_policy": "all", "sample_list_offer": False,
                                                      "style_examples": ["Subject: x\nHi [name],\nBody."],
+                                                     "link_text": "Try it free, no card needed:",
+                                                     "thin_emails": [{"personas": ["marketing"],
+                                                                      "subject": "s", "body": "b"}],
                                                      "signup_url": "https://app.example.test/signup"}
                    and "product" not in bare["objective"])
             os.environ.update({"EMAIL_CAMPAIGN_TYPE": "STANDARD", "EMAIL_MAILBOX_IDS": "mb-1, mb-2,,mb-3"})
