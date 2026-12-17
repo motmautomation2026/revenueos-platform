@@ -25,5 +25,8 @@ test("voices: a known voice resolves with its own language, and a label reads ni
   assert.equal(found?.voice.gender, "male");
   assert.equal(found?.language.language, "english");
   assert.equal(voiceLabel("dev_en_conversational"), "Dev · English (Indian)");
-  assert.equal(voiceLabel("XO3tSLyh5E7dEilRBQJG"), "Anshika · Hinglish (Hindi–English mix)");
+  // Anshika (not in our ElevenLabs account) is no longer offered: a saved Anshika falls back to the default.
+  assert.equal(findVoice("XO3tSLyh5E7dEilRBQJG"), null);
+  assert.deepEqual(voiceChoice("XO3tSLyh5E7dEilRBQJG"), { voiceId: "ritu_hi_conversation", language: "hindi" });
+  assert.equal(voiceLabel(null), "Ritu · Hindi");
 });

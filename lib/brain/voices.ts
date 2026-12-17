@@ -9,20 +9,19 @@
 export type Voice = { id: string; name: string; gender: "female" | "male" };
 export type VoiceLanguage = { language: string; label: string; voices: Voice[] };
 
-export const DEFAULT_LANGUAGE = "hinglish";
-// Hinglish is served by ElevenLabs (owner's choice, 24 Nov 2026); Anshika is the default voice.
-export const DEFAULT_VOICE_ID = "XO3tSLyh5E7dEilRBQJG";
+// Default: Ritu (Hindi, Sarvam). Anshika (Hinglish, ElevenLabs) was the default until 17 Dec 2026, but
+// she belongs to another ElevenLabs account, so every call with her failed (voice_id_does_not_exist).
+export const DEFAULT_LANGUAGE = "hindi";
+export const DEFAULT_VOICE_ID = "ritu_hi_conversation";
 
 // Only the languages the voice platform has enabled (pipelines.py `_ON`). The first voice of each is its
 // default, matching pipelines.default_voice (first of the list).
+//
+// Hinglish is left out: the voice platform speaks it with ElevenLabs, and its only voice (Anshika,
+// XO3tSLyh5E7dEilRBQJG) is not in our ElevenLabs account. To bring it back, add a voice to that account,
+// put it in the voice platform's Hinglish list, and add a "hinglish" entry here with its id.
+// A project that saved Anshika falls back to the default (findVoice no longer knows her id).
 export const VOICE_LANGUAGES: VoiceLanguage[] = [
-  {
-    language: "hinglish",
-    // ElevenLabs voices (the owner switched Hinglish from Sarvam to ElevenLabs). The ids are ElevenLabs
-    // voice ids, not Sarvam personas. Add more here as the owner adds them to the Hinglish list.
-    label: "Hinglish (Hindi–English mix)",
-    voices: [{ id: "XO3tSLyh5E7dEilRBQJG", name: "Anshika", gender: "female" }],
-  },
   {
     language: "hindi",
     label: "Hindi",
