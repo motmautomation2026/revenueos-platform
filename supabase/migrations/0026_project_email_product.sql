@@ -5,7 +5,9 @@
 -- email_tool.build_launch_request copies it into each campaign's objective). Never in code, never in the v1 prompt.
 --   {"name": str, "facts": [str], "approved_claims": [str], "forbidden_claims": [str], "offer": str,
 --    "deliverables": [str], "signup_url": str (optional; default revenueos_projects.signup_url),
---    "link_policy": "all" | "follow_ups" | "none", "sample_list_offer": bool, "tone": str}
+--    "link_policy": "all" | "follow_ups" | "none", "sample_list_offer": bool, "tone": str,
+--    "style_examples": [str] (max 5), "link_text": str,
+--    "thin_emails": [{"personas": [str], "subject": str, "body": str}] (max 12; the least used recently is sent)}
 -- The email tool validates it (12 items per list, 300 characters each). No new grants: the table keeps its own.
 -- Undo: alter table public.revenueos_projects drop column email_product;
 
