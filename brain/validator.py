@@ -682,22 +682,40 @@ def person_verdict(key: str, entry: dict) -> dict:
             "reason": reason, "checked_by": source}
 
 
-def judge_people(people: list[dict], company_keys: set[str], context: dict) -> list[dict]:
+def judge_people(people: list[dict], company_keys: set[str], context: dict,
+                 company_names: dict[str, str] | None = None, generic: frozenset[str] = frozenset()) -> list[dict]:
     """
     Judge every person; each gets a 'validation' block: status, score, buying_role, reason, checked_by.
     company_keys: domains / company LinkedIn pages allowed (the run's T3 companies; required).
     context: people_context of the run (required).
+    company_names: {domain or LinkedIn key: OUR company name}. Given = the company match (company_match.py)
+        runs here, BEFORE any paid email / phone lookup: each person gets '_company_match'; a MISMATCH person
+        whose own industry clearly fails the industry map is dropped. generic: company_match.generic_words.
     """
+    from company_match import MISMATCH, decide, is_company_not_person, mismatch_drop_reason
     data = load_map("title")
-    validations, person_keys, labels = {}, {}, {}
+    industries = load_map("industry")["items"] if company_names is not None else {}
+    validations, person_keys, labels, marks = {}, {}, {}, {}
+
+    def code_fail(reason: str) -> dict:
+        return {"status": "fail", "score": 0, "buying_role": "not_relevant", "reason": reason, "checked_by": "code"}
 
     for index, person in enumerate(people):
         domain = clean_domain(person.get("COMPANY URL"))
         company_page = linkedin_key(person.get("COMPANY SOCIAL LINK"))
         if domain not in company_keys and company_page not in company_keys:
-            validations[index] = {"status": "fail", "score": 0, "buying_role": "not_relevant",
-                                  "reason": "Company did not pass the company judge", "checked_by": "code"}
+            validations[index] = code_fail("Company did not pass the company judge")
             continue
+        ours = (company_names or {}).get(domain) or (company_names or {}).get(company_page)
+        if is_company_not_person(person.get("FULL NAME"), person.get("COMPANY NAME"), ours):
+            validations[index] = code_fail("Not a person: the name is a company name")
+            continue
+        if company_names is not None:
+            marks[index], why = decide(ours, person.get("COMPANY NAME"), person.get("COMPANY URL"), generic)
+            drop = mismatch_drop_reason(person.get("INDUSTRY"), industries, PASS_SCORE) if marks[index] == MISMATCH else None
+            if drop:
+                validations[index] = code_fail(f"Company mismatch: {why}; {drop}")
+                continue
         title = (person.get("JOB POSITION") or "").strip()
         key = title_key(title)
         if not key:
@@ -718,7 +736,8 @@ def judge_people(people: list[dict], company_keys: set[str], context: dict) -> l
         else:
             validations[index] = person_verdict(key, entry)
 
-    return [{**person, "validation": validations[index]} for index, person in enumerate(people)]
+    return [{**person, "validation": validations[index], **({"_company_match": marks[index]} if index in marks else {})}
+            for index, person in enumerate(people)]
 
 
 # ================= MAP COMMANDS =================
@@ -848,9 +867,60 @@ def selftest() -> None:
             os.environ.pop("CUSTOMER_KEY", None)
         else:
             os.environ["CUSTOMER_KEY"] = saved_key
+    failures += judge_company_match_selftest()
     print("VALIDATOR SELFTEST OK" if not failures else f"VALIDATOR SELFTEST FAILED ({failures})")
     if failures:
         sys.exit(1)
+
+
+def judge_company_match_selftest() -> int:
+    """The company match inside judge_people (before any paid lookup), with the maps and the LLM title fill
+    replaced in-process: no file, no LLM. Returns the number of failures."""
+    import company_match
+    try:
+        company_match.selftest()
+        failures = 0
+    except SystemExit:
+        failures = 1
+    saved = load_map, fill_map
+    maps = {"title": {"items": {}}, "industry": {"items": {"tax software": {"score": 10}}}}
+    globals()["load_map"] = lambda kind: maps[kind]
+    globals()["fill_map"] = lambda *args, **kwargs: None
+    try:
+        people = [
+            {"FULL NAME": "Asha Rao", "COMPANY URL": "webtel.in", "COMPANY NAME": "Webtel Electrosoft",
+             "INDUSTRY": "Tax Software", "JOB POSITION": "Sales Head"},
+            {"FULL NAME": "Ravi Iyer", "COMPANY URL": "webtel.in", "COMPANY NAME": "Webtel Electrosoft",
+             "INDUSTRY": "Executive Offices", "JOB POSITION": "Sales Head"},
+            {"FULL NAME": "Neha Jain", "COMPANY URL": "escortskubota.com", "COMPANY NAME": "Escorts Kubota Limited",
+             "INDUSTRY": "", "JOB POSITION": "Sales Head"},
+            {"FULL NAME": "Premier Seals", "COMPANY URL": "premierseals.in", "COMPANY NAME": "Premier Seals",
+             "JOB POSITION": "Owner"},
+            {"FULL NAME": "Karan Mehta", "COMPANY URL": "jpmgroup.co.in", "COMPANY NAME": "Jns Instruments Limited",
+             "INDUSTRY": "", "JOB POSITION": "Sales Head"},
+        ]
+        names = {"webtel.in": "M And M Machine Crafts", "escortskubota.com": "Kubota Agricultural Machinery India",
+                 "premierseals.in": "Premier Seals Pvt Ltd", "jpmgroup.co.in": "JP Minda Group"}
+        judged = judge_people(people, set(names), {}, company_names=names)
+        checks = [
+            ("MISMATCH + own industry fails the map -> dropped before any paid lookup",
+             judged[0]["validation"]["status"] == "fail" and "Company mismatch" in judged[0]["validation"]["reason"]),
+            ("MISMATCH + 'Executive Offices' -> kept, marked MISMATCH",
+             judged[1]["validation"]["status"] != "fail" and judged[1].get("_company_match") == "MISMATCH"),
+            ("SAME_GROUP + empty industry -> kept, marked SAME_GROUP",
+             judged[2]["validation"]["status"] != "fail" and judged[2].get("_company_match") == "SAME_GROUP"),
+            ("a company name as FULL NAME -> dropped", judged[3]["validation"]["reason"].startswith("Not a person")),
+            ("JP Minda Group / Jns Instruments, EMPTY industry -> kept, SAME_GROUP",
+             judged[4]["validation"]["status"] != "fail" and judged[4].get("_company_match") == "SAME_GROUP"),
+            ("no company_names -> no match marks (old callers unchanged)",
+             "_company_match" not in judge_people(people[1:2], set(names), {})[0]),
+        ]
+    finally:
+        globals()["load_map"], globals()["fill_map"] = saved
+    for label, ok in checks:
+        failures += not ok
+        print(f"  {'PASS' if ok else 'FAIL'}  {label}")
+    return failures
 
 
 MODES = {"maps": show_maps, "reset-maps": reset_maps, "selftest": selftest}

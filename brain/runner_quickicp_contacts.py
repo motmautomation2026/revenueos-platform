@@ -121,12 +121,16 @@ class RealContactsTools(PeopleLoopTools):
         self.raw_file = os.path.join(folder, f"{task_id}_people_raw.json")
         self.log_file = os.path.join(folder, f"{task_id}_people_loop_log.json")
         self.company_keys: set[str] = set()
+        # Set by the runner: {domain / LinkedIn key: our company row} for the company match, and the customer.
+        self.match_rows: dict[str, dict] = {}
+        self.customer = ""
+        self._generic = None
         self._industry_map = None
 
     def companies(self, customer: str, ids: list[int]) -> list[dict]:
         """Company rows with these ids that belong to THIS customer."""
         from supabase_store import COMPANY_TABLE, db
-        return (db.table(COMPANY_TABLE).select("id, company_name, website, linkedin, industry")
+        return (db.table(COMPANY_TABLE).select("id, company_name, website, linkedin, industry, website_other_firm")
                   .eq("customer", customer).in_("id", ids).execute().data)
 
     def company_score(self, company: dict) -> int:
@@ -151,22 +155,36 @@ class RealContactsTools(PeopleLoopTools):
         from supabase_store import PEOPLE_TABLE, db
         by_id = {c["id"]: c for c in companies}
         rows = (db.table(PEOPLE_TABLE).select("id, full_name, user_social, job_position, country, location, "
-                                              "industry, company_id, email, phone_number")
+                                              "industry, company_id, email, phone_number, own_company_name, "
+                                              "own_company_domain")
                   .eq("customer", customer).in_("company_id", list(by_id)).execute().data)
         people = []
         for r in rows:
             c = by_id[r["company_id"]]
             people.append({"_id": r["id"], "FULL NAME": r["full_name"], "USER SOCIAL": r["user_social"],
                            "JOB POSITION": r["job_position"], "COUNTRY": r["country"], "LOCATION": r["location"],
-                           "INDUSTRY": r["industry"], "COMPANY NAME": c["company_name"],
-                           "COMPANY URL": c["website"], "COMPANY SOCIAL LINK": c["linkedin"],
+                           "INDUSTRY": r["industry"],
+                           # The person's OWN company when known (the company match judges it again).
+                           "COMPANY NAME": r.get("own_company_name") or c["company_name"],
+                           "COMPANY URL": r.get("own_company_domain") or c["website"], "COMPANY SOCIAL LINK": c["linkedin"],
                            "email": r["email"], "phone": r["phone_number"]})
         return people
 
     def judge(self, people: list[dict]) -> list[dict]:
         """People judge, with THIS run's T3 companies as the allowed companies and the run's context."""
+        from company_match import generic_words, other_firms
+        from supabase_store import company_names, flag_website_other_firm
         from validator import judge_people, people_context
-        judged = judge_people(people, self.company_keys, context=people_context(self.understanding, self.work_order))
+        # No company rows (the runner sets them) = no company match, exactly as before.
+        names = ({key: row["company_name"] for key, row in self.match_rows.items() if row.get("company_name")}
+                 if self.match_rows else None)
+        if names is not None and self._generic is None:
+            self._generic = generic_words(company_names())
+        judged = judge_people(people, self.company_keys, context=people_context(self.understanding, self.work_order),
+                              company_names=names, generic=self._generic or frozenset())
+        flags = other_firms(judged, self.match_rows)
+        if flags and self.customer:
+            flag_website_other_firm(self.customer, flags)
         return keep_personas(judged, self.work_order.get("personas"))
 
     def enrich(self, kind: str, people: list[dict]) -> list[dict]:
@@ -339,6 +357,7 @@ def company_list(tools, customer: str, ids: list[int]) -> dict:
     rows = tools.companies(customer, ids)
     scored = [{"id": r["id"], "website": clean_domain(r.get("website")), "linkedin": r.get("linkedin"),
                "company_name": r.get("company_name"), "industry": r.get("industry"),
+               "website_other_firm": r.get("website_other_firm"),
                "score": tools.company_score(r)} for r in rows]
     scored.sort(key=lambda c: (-c["score"], c["id"]))
     return {"companies": scored, "dropped_other_customer": len(set(ids)) - len(rows)}
@@ -389,7 +408,11 @@ def run_quickicp_contacts(ctx: RunnerContext, tools) -> RunnerResult:
         raise ToolError(f"STOPPED: none of T3's {len(ids)} companies belong to customer '{customer}'.")
     tools.company_keys = ({c["website"] for c in companies if c["website"]}
                           | {linkedin_key(c["linkedin"]) for c in companies if c["linkedin"]})
-    queue = list(dict.fromkeys(c["website"] for c in companies if c["website"]))
+    tools.match_rows = ({c["website"]: c for c in companies if c["website"]}
+                          | {linkedin_key(c["linkedin"]): c for c in companies if c["linkedin"]})
+    tools.customer = customer
+    # A company whose website belongs to another firm (company_match.other_firms) is never searched again.
+    queue = list(dict.fromkeys(c["website"] for c in companies if c["website"] and not c.get("website_other_firm")))
     titles = ctx.free_call("titles", lambda: tools.job_titles(task["work_order"]))
     reuse = ctx.free_call("reuse", lambda: reuse_people(tools, customer, companies), tool="supabase")
     shortfall = max(0, target - len(reuse["passed"]))

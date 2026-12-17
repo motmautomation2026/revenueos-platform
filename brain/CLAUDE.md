@@ -487,3 +487,24 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   WhatsApp (`runner_whatsapp._pick`) sends only to `indian_mobile()` (+91XXXXXXXXXX, normalised before the
   do-not-contact filter); others go to `skipped`. Rows saved before this keep their old value (fill-empty never
   overwrites): clean them by SQL.
+
+## Company match (E1a, 2026-12-16)
+
+- Live (QuickICP week 1): 14 of 89 emails named the wrong company. Our company record held another firm's website,
+  people were found by that domain, and `save_people` dropped the person's own company.
+- **`company_match.py`** (pure): `decide(our name, own name, own domain, generic)` -> MATCH | SAME_GROUP (a shared
+  distinctive word also in the person's domain; the domain root inside our name, 3 letters when it is the own
+  name's word: MyTVS / tvs.in; the domain spelling our name from its word starts: JP Minda Group / jpmgroup.co.in;
+  unsure = any shared distinctive word: only MISMATCH can drop a lead) | MISMATCH | UNVERIFIED. Generic words come
+  from our company table (`generic_words`, `supabase_store.company_names`), never a list: in >= max(4, 0.4%) of the
+  names AND the first word of <= 50% of them (brands start names: Tata 9/9; generic words come later: finance 55).
+- **Runs in the people judge, before any paid email / phone lookup** (`validator.judge_people(company_names=...)`,
+  set by the contacts runner): MISMATCH whose OWN industry clearly fails the industry map = dropped; empty /
+  "Executive Offices" / unjudged industry never drops alone. A full name equal to a company name = not a person.
+  Saved: `own_company_name`, `own_company_domain`, `company_match` (sql/006). A website that gave only people of one
+  other firm -> `website_other_firm` on our company row; never searched again.
+- **Every channel uses `company_match.effective_company`**: the person's own name unless MATCH; MISMATCH never takes
+  our record's industry. Email re-decides a missing decision in `fetch_people` (second guard).
+- Backfill: `python tools/backfill_own_company.py` (dry run, works before sql/006; prints the generic words, counts
+  per customer and every distinct SAME_GROUP / MISMATCH pair with keep / drop; `--apply` writes, needs 006 and
+  "run it"), from `brain_tool_calls.response.items` of the `people` steps. `python company_match.py selftest`.
