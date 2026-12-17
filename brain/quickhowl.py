@@ -142,10 +142,12 @@ MAX_TEST_CALLS = 3              # never more than this many contacts in test mod
 # ---- Agent (the voice) ----
 # v2 runs on Sarvam only: no voice_provider, no ElevenLabs. voice_id must be a Sarvam voice for
 # AGENT_LANGUAGE; "" picks that language's default. The per-language voice list is in the payload guide.
-AGENT_NAME = "Simran"
-AGENT_LANGUAGE = "hinglish"     # hinglish, hindi, english, marathi, ... (see the guide)
-# Hinglish is served by ElevenLabs now (owner's choice); Anshika is the default voice ("" = language default).
-AGENT_VOICE_ID = "XO3tSLyh5E7dEilRBQJG"
+# Default: Ritu (Hindi, Sarvam). Anshika (Hinglish, ElevenLabs, XO3tSLyh5E7dEilRBQJG) was the default
+# until 17 Dec 2026, but she belongs to another ElevenLabs account, so every call with her failed.
+# Keep in step with lib/brain/voices.ts DEFAULT_VOICE_ID / DEFAULT_LANGUAGE.
+AGENT_NAME = "Ritu"
+AGENT_LANGUAGE = "hindi"        # hinglish, hindi, english, marathi, ... (see the guide)
+AGENT_VOICE_ID = "ritu_hi_conversation"
 AGENT_SPEECH_PACE = 1.0         # 0.7 to 1.5
 
 # ---- Campaign goal (decided by code, not the LLM) ----
