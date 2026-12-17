@@ -7,7 +7,12 @@ search replies (brain_tool_calls.response -> items: USER SOCIAL, COMPANY NAME, C
 match (company_match.py) and flags company rows whose website belongs to another firm.
 
 DRY RUN by default: reads only and prints what it would write. Fills ONLY empty columns; never overwrites.
-No LLM, no paid tool. Needs sql/006 applied.
+No LLM, no paid tool. The dry run works before sql/006 is applied; --apply needs it.
+
+It prints the generic-word threshold and words, the decisions per customer, and every distinct SAME_GROUP /
+MISMATCH pair (our name | own name | domain | own industry | people | keep or drop + reason). Keep / drop is
+what the people judge would do now (a MISMATCH whose own industry fails this customer's industry map);
+already-saved people are never deleted by this tool.
 
     python tools/backfill_own_company.py                                    # dry run, both customers below
     python tools/backfill_own_company.py --customer quickicp-7d996e         # dry run, one customer
@@ -25,12 +30,15 @@ DEFAULT_CUSTOMERS = ("quickicp-7d996e", "quickhowl-3e11e3")
 PAGE = 1000
 
 
-def plan(people: list[dict], companies: dict[int, dict], raw: dict[str, dict], generic) -> dict:
-    """Pure. people: saved rows; companies: {id: row}; raw: {USER SOCIAL: QuickICP item}.
-    -> {'updates': {person id: {column: value}}, 'flags': {company id: firm}, 'lines': [...], 'counts': {...}}"""
-    from company_match import decide, other_firms
+def plan(people: list[dict], companies: dict[int, dict], raw: dict[str, dict], generic,
+         industries: dict | None = None) -> dict:
+    """Pure. people: saved rows; companies: {id: row}; raw: {USER SOCIAL: QuickICP item}; industries: this
+    customer's industry map items (keep / drop). -> {'updates': {person id: {column: value}}, 'flags':
+    {company id: firm}, 'pairs': {(our, own, domain, industry): {...}}, 'counts': {...}}"""
+    from company_match import MISMATCH, decide, mismatch_drop_reason, other_firms
     from quickicp import clean_domain
-    updates, judged, lines, counts = {}, [], [], Counter()
+    from validator import PASS_SCORE
+    updates, judged, pairs, counts = {}, [], {}, Counter()
     for person in people:
         item = raw.get(person.get("user_social") or "")
         if not item:
@@ -47,13 +55,17 @@ def plan(people: list[dict], companies: dict[int, dict], raw: dict[str, dict], g
         if fill:
             updates[person["id"]] = fill
         if decision in ("SAME_GROUP", "MISMATCH"):
-            lines.append(f"  {decision:<10} person {person['id']} {person.get('full_name')}: {why}")
+            industry = (item.get("INDUSTRY") or "").strip()
+            key = (company.get("company_name") or "", own_name, own_domain, industry)
+            drop = mismatch_drop_reason(industry, industries or {}, PASS_SCORE) if decision == MISMATCH else None
+            pair = pairs.setdefault(key, {"decision": decision, "why": why, "people": 0, "drop": drop})
+            pair["people"] += 1
         if company:
             judged.append({"COMPANY URL": company.get("website"), "COMPANY NAME": own_name, "_company_match": decision})
     rows_by_key = {clean_domain(c.get("website")): c for c in companies.values() if c.get("website")}
     flags = {cid: firm for cid, firm in other_firms(judged, rows_by_key).items()
              if not companies[cid].get("website_other_firm")}
-    return {"updates": updates, "flags": flags, "lines": lines, "counts": dict(counts)}
+    return {"updates": updates, "flags": flags, "pairs": pairs, "counts": dict(counts)}
 
 
 def select_all(query_factory) -> list[dict]:
@@ -67,13 +79,26 @@ def select_all(query_factory) -> list[dict]:
         start += PAGE
 
 
-def read(customer: str) -> tuple[list[dict], dict[int, dict], dict[str, dict]]:
+OWN_COLUMNS = "own_company_name, own_company_domain, company_match"
+
+
+def read(customer: str) -> tuple[list[dict], dict[int, dict], dict[str, dict], bool]:
+    """(people, companies, raw replies, sql/006 applied?). Before 006 the new columns are simply not read."""
     from supabase_store import COMPANY_TABLE, PEOPLE_TABLE, db
+    has_006 = True
+    try:
+        db.table(PEOPLE_TABLE).select(OWN_COLUMNS).limit(1).execute()
+        db.table(COMPANY_TABLE).select("website_other_firm").limit(1).execute()
+    except Exception as error:              # postgrest APIError 42703: column does not exist
+        if "42703" not in str(error) and "does not exist" not in str(error):
+            raise
+        has_006 = False
+    extra = f", {OWN_COLUMNS}" if has_006 else ""
     people = select_all(lambda: db.table(PEOPLE_TABLE).select(
-        "id, user_social, full_name, company_id, own_company_name, own_company_domain, company_match")
-        .eq("customer", customer).order("id"))
+        f"id, user_social, full_name, company_id{extra}").eq("customer", customer).order("id"))
     companies = {c["id"]: c for c in select_all(lambda: db.table(COMPANY_TABLE).select(
-        "id, company_name, website, website_other_firm").eq("customer", customer).order("id"))}
+        "id, company_name, website" + (", website_other_firm" if has_006 else ""))
+        .eq("customer", customer).order("id"))}
     raw: dict[str, dict] = {}
     runs = db.table("brain_customer_runs").select("run_key").eq("customer", customer).execute().data
     for run in runs:
@@ -84,7 +109,32 @@ def read(customer: str) -> tuple[list[dict], dict[int, dict], dict[str, dict]]:
             for item in ((call.get("response") or {}).get("items") or []):
                 if item.get("USER SOCIAL") and item.get("COMPANY NAME"):
                     raw.setdefault(item["USER SOCIAL"], item)      # the first reply wins (same person, same data)
-    return people, companies, raw
+    return people, companies, raw, has_006
+
+
+def industry_items(customer: str) -> tuple[dict, str]:
+    """This customer's industry map items (validator's file; read only) and where it came from."""
+    import json
+    from validator import MAP_DIR
+    name = f"{customer.replace('-', '_')}_industry_map.json"
+    for path in (os.path.join(MAP_DIR, name), os.path.join("customers", customer, MAP_DIR, name)):
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as file:
+                return (json.load(file).get("items") or {}), path
+    return {}, "no industry map file found here: nothing would be dropped"
+
+
+def print_generic(names: list[str], generic: frozenset[str]) -> None:
+    from company_match import GENERIC_MAX_FIRST, generic_floor, word_stats
+    counts, first = word_stats(names)
+    floor = generic_floor(len(names))
+    print(f"Generic words = in >= {floor:g} of {len(names)} company names AND first word in <= "
+          f"{GENERIC_MAX_FIRST:.0%} of them (never distinctive):")
+    for word in sorted(generic, key=lambda w: -counts[w]):
+        print(f"   {word:<16} {counts[word]:>4} names, first in {first[word]:>3}")
+    brands = sorted((w for w, n in counts.items() if n >= floor and w not in generic), key=lambda w: -counts[w])
+    print("Frequent but mostly first (kept distinctive, likely brands):")
+    print("   " + (", ".join(f"{w} {counts[w]}/{first[w]}" for w in brands) or "(none)") + "\n")
 
 
 def main(argv: list[str]) -> None:
@@ -92,19 +142,35 @@ def main(argv: list[str]) -> None:
     customers = [argv[i + 1] for i, a in enumerate(argv) if a == "--customer" and i + 1 < len(argv)] or DEFAULT_CUSTOMERS
     from company_match import generic_words
     from supabase_store import COMPANY_TABLE, PEOPLE_TABLE, company_names, db
-    generic = generic_words(company_names())
-    print(f"Generic words (from our company table, never distinctive): {', '.join(sorted(generic)) or '(none)'}\n")
+    names = company_names()
+    generic = generic_words(names)
+    print_generic(names, generic)
     for customer in customers:
-        people, companies, raw = read(customer)
-        result = plan(people, companies, raw, generic)
-        print(f"== {customer}: {len(people)} people, {len(raw)} people in saved search replies")
-        print(f"   decisions: {result['counts']}")
-        print("\n".join(result["lines"]) or "   no SAME_GROUP / MISMATCH")
+        people, companies, raw, has_006 = read(customer)
+        industries, source = industry_items(customer)
+        result = plan(people, companies, raw, generic, industries)
+        counts = result["counts"]
+        print(f"== {customer}: {len(people)} people, {len(raw)} in saved search replies"
+              f"{'' if has_006 else ' (sql/006 not applied yet: reading without the new columns)'}")
+        print("   " + " | ".join(f"{k} {counts.get(k, 0)}" for k in
+                                 ("MATCH", "SAME_GROUP", "MISMATCH", "UNVERIFIED", "no saved search reply")))
+        print(f"   industry map: {source}")
+        print("   decision   | our name | own name | domain | own industry | people | keep or drop: reason")
+        order = sorted(result["pairs"].items(), key=lambda kv: (kv[1]["decision"], -kv[1]["people"], kv[0]))
+        for (ours, own, domain, industry), pair in order:
+            verdict = f"DROP: {pair['drop']}" if pair["drop"] else "keep"
+            print(f"   {pair['decision']:<10} | {ours} | {own} | {domain or '-'} | {industry or '(empty)'} | "
+                  f"{pair['people']} | {verdict}: {pair['why']}")
+        if not result["pairs"]:
+            print("   (no SAME_GROUP / MISMATCH)")
         print(f"   would fill {len(result['updates'])} people (empty columns only)")
         for cid, firm in result["flags"].items():
             print(f"   would flag company {cid} '{companies[cid].get('company_name')}': website belongs to '{firm}'")
+        print()
         if not apply:
             continue
+        if not has_006:
+            raise SystemExit("--apply needs sql/006 applied first. Nothing was written.")
         for person_id, values in result["updates"].items():
             db.table(PEOPLE_TABLE).update(values).eq("id", person_id).eq("customer", customer).execute()
         for cid, firm in result["flags"].items():
@@ -112,7 +178,7 @@ def main(argv: list[str]) -> None:
                .eq("customer", customer).is_("website_other_firm", "null").execute())
         print(f"   WROTE {len(result['updates'])} people, {len(result['flags'])} company flags")
     if not apply:
-        print("\nDRY RUN: nothing was written. Add --apply to write.")
+        print("DRY RUN: nothing was written. Add --apply to write.")
 
 
 def selftest() -> None:
@@ -122,10 +188,11 @@ def selftest() -> None:
               {"id": 11, "user_social": "b", "full_name": "Ravi", "company_id": 1, "own_company_name": "Kept"},
               {"id": 12, "user_social": "c", "full_name": "Neha", "company_id": 2},
               {"id": 13, "user_social": "d", "full_name": "Old", "company_id": 2}]
-    raw = {"a": {"COMPANY NAME": "Webtel Electrosoft", "COMPANY URL": "https://webtel.in"},
+    raw = {"a": {"COMPANY NAME": "Webtel Electrosoft", "COMPANY URL": "https://webtel.in", "INDUSTRY": "Tax Software"},
            "b": {"COMPANY NAME": "Webtel Electrosoft", "COMPANY URL": "webtel.in"},
            "c": {"COMPANY NAME": "Escorts Kubota Limited", "COMPANY URL": "escortskubota.com"}}
-    result = plan(people, companies, raw, frozenset())
+    result = plan(people, companies, raw, frozenset(), {"tax software": {"score": 10}})
+    webtel = result["pairs"][("M And M Machine Crafts", "Webtel Electrosoft", "webtel.in", "Tax Software")]
     checks = [
         ("MISMATCH filled", result["updates"][10] == {"own_company_name": "Webtel Electrosoft",
                                                      "own_company_domain": "webtel.in", "company_match": "MISMATCH"}),
@@ -133,6 +200,8 @@ def selftest() -> None:
         ("SAME_GROUP filled", result["updates"][12]["company_match"] == "SAME_GROUP"),
         ("no saved reply: untouched", 13 not in result["updates"] and result["counts"]["no saved search reply"] == 1),
         ("website of another firm flagged", result["flags"] == {1: "Webtel Electrosoft"}),
+        ("distinct pair: people counted, own industry fails -> drop", webtel["people"] == 1 and webtel["drop"]),
+        ("SAME_GROUP pair kept", all(not p["drop"] for p in result["pairs"].values() if p["decision"] == "SAME_GROUP")),
     ]
     failures = 0
     for label, ok in checks:

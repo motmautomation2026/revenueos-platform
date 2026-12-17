@@ -13,11 +13,14 @@ name ("M And M Machine Crafts") reaches a Webtel employee. The person's OWN comp
         MATCH       same name after normalising
         SAME_GROUP  a distinctive word both names share is also in the person's domain
                     ('Escorts Kubota Limited' / 'Kubota Agricultural Machinery India', escortskubota.com),
-                    or the person's domain root is inside our name ('MyTVS', mytvs.com)
+                    or the person's domain root is inside our name ('MyTVS' / 'Tvs Mobility', tvs.in),
+                    or the domain spells our name from its word starts ('JP Minda Group' / jpmgroup.co.in),
+                    or, unsure, the names share any distinctive word (only MISMATCH can drop a lead)
         MISMATCH    anything else ('M And M Machine Crafts' / 'Webtel Electrosoft')
         UNVERIFIED  the person's own company is not known
     Generic words (finance, infotech, engineering ...) never count as distinctive. They are not a fixed list:
-    generic_words() derives them from how common they are in our company table.
+    generic_words() derives them from our company table: common AND mostly not the first word of a name
+    (a brand starts names: 'Tata Steel'; a generic word comes later: 'Sundaram Finance').
 
 Both SAME_GROUP and MISMATCH use the person's OWN company name in every channel (effective_company).
 Only MISMATCH also drops our record's industry, and drops the person when their own industry clearly
@@ -69,28 +72,75 @@ def domain_root(domain: str | None) -> str:
     return re.sub(r"[^a-z0-9]", "", labels[-1]) if labels and labels[-1] else ""
 
 
-def generic_words(names: list[str], min_count: int = 3, min_share: float = 0.01) -> frozenset[str]:
-    """Words in at least max(min_count, min_share of all names) of our company names: too common to prove
-    two names are one group ('finance', 'engineering', 'infotech' in an Indian B2B table)."""
-    counts = Counter(word for name in names for word in set(tokens(name)))
-    floor = max(min_count, min_share * len(names))
-    return frozenset(word for word, n in counts.items() if n >= floor)
+GENERIC_MIN_COUNT = 4        # a word in fewer names than this is never generic ...
+GENERIC_MIN_SHARE = 0.004    # ... nor in fewer than 0.4% of them (903 names -> 4)
+GENERIC_MAX_FIRST = 0.5      # and it must START at most half of those names
+
+
+def word_stats(names: list[str]) -> tuple[Counter, Counter]:
+    """(in how many names each word is, how many names it starts). 'Tata Steel', 'Tata Motors': tata 2/2 first;
+    'Sundaram Finance', 'Bajaj Finance': finance 2/0 first."""
+    counts, first = Counter(), Counter()
+    for name in names:
+        words = tokens(name)
+        if words:
+            counts.update(set(words))
+            first[words[0]] += 1
+    return counts, first
+
+
+def generic_floor(total: int) -> float:
+    return max(GENERIC_MIN_COUNT, GENERIC_MIN_SHARE * total)
+
+
+def generic_words(names: list[str]) -> frozenset[str]:
+    """Words too common to prove two names are one group, from our own company table (no fixed list).
+    Frequency alone cannot tell a brand from a generic word (live: finance 55, tata 9, mahindra 4), but position
+    can: a brand STARTS names ('Tata Steel', 'Mahindra Logistics'), a generic word comes LATER ('Sundaram Finance',
+    'Adani Group'). Generic = in at least generic_floor() names AND starting at most GENERIC_MAX_FIRST of them."""
+    counts, first = word_stats(names)
+    floor = generic_floor(len(names))
+    return frozenset(w for w, n in counts.items() if n >= floor and first[w] / n <= GENERIC_MAX_FIRST)
+
+
+def _spells(root: str, words: list[str]) -> bool:
+    """Is the domain root built from the starts of the name's words, in order, beginning with the first word
+    ('jpmgroup' <- JP Minda Group: jp + m + group; 'mmcrafts' <- M And M Machine Crafts)? Later words may be
+    skipped; the first may not."""
+    def go(rest: str, i: int, used: bool) -> bool:
+        if not rest:
+            return used
+        if i == len(words):
+            return False
+        word = words[i]
+        for k in range(min(len(word), len(rest)), 0, -1):
+            if rest.startswith(word[:k]) and go(rest[k:], i + 1, True):
+                return True
+        return used and go(rest, i + 1, used)
+    return go(root, 0, False)
 
 
 def decide(our_name: str | None, own_name: str | None, own_domain: str | None,
            generic: frozenset[str] = frozenset()) -> tuple[str, str]:
-    """(decision, reason in plain words). See the module doc."""
+    """(decision, reason in plain words). See the module doc. When unsure between SAME_GROUP and MISMATCH this
+    prefers SAME_GROUP: both use the person's own name, but only MISMATCH can drop a good lead."""
     if not tokens(own_name):
         return UNVERIFIED, "the person's own company is not known"
     if not tokens(our_name) or squash(our_name) == squash(own_name):
         return MATCH, "same company"
     root = domain_root(own_domain)
-    shared = [w for w in set(tokens(our_name)) & set(tokens(own_name))
-              if len(w) >= MIN_WORD and w not in generic and w in root]
-    if shared:
-        return SAME_GROUP, f"'{own_name}' shares '{sorted(shared)[0]}' with '{our_name}' and its domain {root}"
-    if len(root) >= MIN_ROOT and root in squash(our_name):
+    ours, own = tokens(our_name), tokens(own_name)
+    shared = sorted(w for w in set(ours) & set(own) if len(w) >= MIN_WORD and w not in generic)
+    in_root = [w for w in shared if w in root]
+    if in_root:
+        return SAME_GROUP, f"'{own_name}' shares '{in_root[0]}' with '{our_name}' and its domain {root}"
+    if root and root in squash(our_name) and (len(root) >= MIN_ROOT or root in own):
         return SAME_GROUP, f"'{own_name}''s domain {root} is inside '{our_name}'"
+    if len(root) >= MIN_ROOT and _spells(root, ours):
+        return SAME_GROUP, f"'{own_name}''s domain {root} spells '{our_name}'"
+    if shared:
+        return SAME_GROUP, (f"unsure: '{own_name}' shares '{shared[0]}' with '{our_name}' (domain {root or 'none'}); "
+                            "kept as same group")
     return MISMATCH, f"works at '{own_name}' ({root or 'no domain'}), not '{our_name}'"
 
 
@@ -145,22 +195,39 @@ def other_firms(judged: list[dict], rows_by_key: dict[str, dict]) -> dict[int, s
 
 # ================= SELFTEST (pure, no network) =================
 
-# A stand-in for our company table: the generic words are found by frequency, as in the real table.
-SAMPLE_TABLE = (
-    ["Sundaram Finance", "Shriram Housing Finance", "Bajaj Finance", "Cholamandalam Finance", "Muthoot Finance",
-     "Impact Infotech", "ITC Infotech", "Sify Infotech", "Zen Infotech", "Mahindra Engineering", "Ss Engineers",
-     "Larsen Engineering", "Precision Engineering", "Kirloskar Engineering", "Tata Services", "Allied Services",
-     "Blue Star Services", "Quess Services", "Adani Group", "Hinduja Group", "Murugappa Group", "Liebherr Group",
-     "M And M Machine Crafts", "KLAUS Multiparking", "Apra Auto", "Paranjape Autocast", "UM Auto Comp",
-     "BharatPay", "MyTVS", "Kubota Agricultural Machinery India", "LIEBHERR CMCtec India",
-     "Electronica HiTech Engineering", "Premier Seals"]
-    + [f"Filler Firm {n}" for n in range(1, 70)]
-)
+# Live counts over 903 company names (2026-12-17), rebuilt with realistic word positions: brands mostly START
+# names (a few later: 'Tech Mahindra'), generic words mostly come later (a few first: 'Auto Ignition').
+LIVE_COUNTS = {  # word: (names containing it, names it starts)
+    "finance": (55, 3), "group": (48, 0), "services": (41, 2), "engineering": (18, 1), "auto": (12, 3),
+    "infotech": (6, 0), "bharat": (10, 8), "tata": (9, 9), "bajaj": (9, 9), "hero": (6, 5), "jindal": (5, 5),
+    "shriram": (4, 4), "hdfc": (4, 4), "mahindra": (4, 3),
+}
+GENERIC_EXPECTED = {"finance", "group", "services", "engineering", "auto", "infotech"}
+CASE_NAMES = ["M And M Machine Crafts", "KLAUS Multiparking", "Apra Auto", "Paranjape Autocast", "UM Auto Comp",
+              "BharatPay", "MyTVS", "Kubota Agricultural Machinery India", "LIEBHERR CMCtec India",
+              "Electronica HiTech Engineering", "Premier Seals", "Shriram Housing Finance", "Impact Infotech",
+              "Ss Engineers", "Mahindra Engineering", "JP Minda Group", "Tata Motors"]
+
+
+def live_like_table() -> list[str]:
+    """903 names with LIVE_COUNTS' frequencies and positions (the case names count towards them)."""
+    names = list(CASE_NAMES)
+    counts, first = word_stats(names)
+    for word, (total, starts) in LIVE_COUNTS.items():
+        need_first = max(0, starts - first[word])
+        need_later = max(0, total - counts[word] - need_first)
+        names += [f"{word.title()} Unit{n}" for n in range(need_first)]
+        names += [f"Plain{word}{n} {word.title()}" for n in range(need_later)]
+    names += [f"Distinct{n} Traders" if n % 50 == 0 else f"Distinct{n}" for n in range(903 - len(names))]
+    return names
+
 
 SAME_GROUP_CASES = [   # (our record, the person's own company, the person's company domain)
     ("Kubota Agricultural Machinery India", "Escorts Kubota Limited", "escortskubota.com"),
     ("Mahindra Engineering", "Mahindra Group", "mahindra.com"),
-    ("MyTVS", "Tvs Mobility", "mytvs.com"),
+    ("MyTVS", "Tvs Mobility Private Limited", "tvs.in"),                     # live domain
+    ("JP Minda Group", "Jns Instruments Limited", "jpmgroup.co.in"),         # domain spells our name
+    ("Tata Motors", "Tata Consultancy Services", "tcs.com"),                 # unsure: shared brand word only
     ("Electronica HiTech Engineering", "Electronica HiTech Machine Tools", "electronicahitech.com"),
     ("LIEBHERR CMCtec India", "Liebherr Group", "liebherr.com"),
 ]
@@ -185,17 +252,25 @@ def selftest() -> None:
         if not ok:
             failures.append(label)
 
-    generic = generic_words(SAMPLE_TABLE)
-    for word in ("finance", "infotech", "engineering", "services", "group"):
-        expect(f"'{word}' is generic by frequency", word in generic)
-    for word in ("kubota", "liebherr", "electronica", "mahindra", "bharat"):
-        expect(f"'{word}' is not generic", word not in generic)
+    table = live_like_table()
+    counts, first = word_stats(table)
+    generic = generic_words(table)
+    print(f"  generic = in >= {generic_floor(len(table)):g} of {len(table)} names and first in <= "
+          f"{GENERIC_MAX_FIRST:.0%} of them")
+    for word in sorted(LIVE_COUNTS, key=lambda w: -counts[w]):
+        print(f"    {word:<12} {counts[word]:>3} names, first in {first[word]:>2} -> "
+              f"{'GENERIC' if word in generic else 'brand (distinctive)'}")
+    expect("generic words on the live-like table", generic & set(LIVE_COUNTS) == GENERIC_EXPECTED)
     for ours, own, domain in SAME_GROUP_CASES:
         decision, why = decide(ours, own, domain, generic)
         expect(f"SAME_GROUP {ours} / {own} ({why})", decision == SAME_GROUP)
     for ours, own, domain in MISMATCH_CASES:
         decision, why = decide(ours, own, domain, generic)
         expect(f"MISMATCH {ours} / {own} ({why})", decision == MISMATCH)
+    expect("JNS (SAME_GROUP) with an EMPTY industry is never dropped",
+           decide("JP Minda Group", "Jns Instruments Limited", "jpmgroup.co.in", generic)[0] == SAME_GROUP
+           and mismatch_drop_reason("", {"": {"score": 0}}, 65) is None)
+    expect("domain spelling needs the first word", not _spells("mgroup", ["jp", "minda", "group"]))
     expect("MATCH ignores legal words", decide("Cipla", "Cipla Ltd.", "cipla.com", generic)[0] == MATCH)
     expect("UNVERIFIED without own company", decide("Cipla", "", "cipla.com", generic)[0] == UNVERIFIED)
     expect("company name as a person's name", is_company_not_person("Premier Seals", "Premier Seals Pvt Ltd"))

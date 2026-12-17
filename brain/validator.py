@@ -896,9 +896,11 @@ def judge_company_match_selftest() -> int:
              "INDUSTRY": "", "JOB POSITION": "Sales Head"},
             {"FULL NAME": "Premier Seals", "COMPANY URL": "premierseals.in", "COMPANY NAME": "Premier Seals",
              "JOB POSITION": "Owner"},
+            {"FULL NAME": "Karan Mehta", "COMPANY URL": "jpmgroup.co.in", "COMPANY NAME": "Jns Instruments Limited",
+             "INDUSTRY": "", "JOB POSITION": "Sales Head"},
         ]
         names = {"webtel.in": "M And M Machine Crafts", "escortskubota.com": "Kubota Agricultural Machinery India",
-                 "premierseals.in": "Premier Seals Pvt Ltd"}
+                 "premierseals.in": "Premier Seals Pvt Ltd", "jpmgroup.co.in": "JP Minda Group"}
         judged = judge_people(people, set(names), {}, company_names=names)
         checks = [
             ("MISMATCH + own industry fails the map -> dropped before any paid lookup",
@@ -908,6 +910,8 @@ def judge_company_match_selftest() -> int:
             ("SAME_GROUP + empty industry -> kept, marked SAME_GROUP",
              judged[2]["validation"]["status"] != "fail" and judged[2].get("_company_match") == "SAME_GROUP"),
             ("a company name as FULL NAME -> dropped", judged[3]["validation"]["reason"].startswith("Not a person")),
+            ("JP Minda Group / Jns Instruments, EMPTY industry -> kept, SAME_GROUP",
+             judged[4]["validation"]["status"] != "fail" and judged[4].get("_company_match") == "SAME_GROUP"),
             ("no company_names -> no match marks (old callers unchanged)",
              "_company_match" not in judge_people(people[1:2], set(names), {})[0]),
         ]
