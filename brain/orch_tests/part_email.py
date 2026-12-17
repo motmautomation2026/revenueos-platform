@@ -427,6 +427,7 @@ def selftest_email() -> bool:
                                                             "link_text": "Try it free, no card needed:",
                                                             "thin_emails": [{"personas": ["marketing"],
                                                                              "subject": "s", "body": "b"}],
+                                                            "sign_off": "Regards,\nNaitik",
                                                             "unknown": "x", "offer": ""}),
                                "SIGNUP_URL": "https://app.example.test/signup"})
             email_tool.TEST_MODE = False                 # real recipients (only 3 '+' copies in test mode)
@@ -442,7 +443,7 @@ def selftest_email() -> bool:
             bare, _ = email_tool.build_launch_request(people_rows, understanding={"customer_name": "Selftest"},
                                                       work_order={}, write=lambda: three())
             expect("F0b build_launch_request: the project's product data goes in the objective (known keys only, "
-                   "style examples kept, "
+                   "style examples and sign-off kept, "
                    "the project's sign-up link filled in, empty values dropped); none = no product key",
                    hyper["objective"]["product"] == {"name": "QuickICP", "facts": ["Plain-English search"],
                                                      "link_policy": "all", "sample_list_offer": False,
@@ -450,6 +451,7 @@ def selftest_email() -> bool:
                                                      "link_text": "Try it free, no card needed:",
                                                      "thin_emails": [{"personas": ["marketing"],
                                                                       "subject": "s", "body": "b"}],
+                                                     "sign_off": "Regards,\nNaitik",
                                                      "signup_url": "https://app.example.test/signup"}
                    and "product" not in bare["objective"])
             os.environ.update({"EMAIL_CAMPAIGN_TYPE": "STANDARD", "EMAIL_MAILBOX_IDS": "mb-1, mb-2,,mb-3"})
