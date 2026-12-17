@@ -11,11 +11,15 @@ No LLM, no paid tool. The dry run works before sql/006 is applied; --apply needs
 
 It prints the generic-word threshold and words, the decisions per customer, and every distinct SAME_GROUP /
 MISMATCH pair (our name | own name | domain | own industry | people | keep or drop + reason). Keep / drop is
-what the people judge would do now (a MISMATCH whose own industry fails this customer's industry map);
-already-saved people are never deleted by this tool.
+what the people judge would do now, by the same code (company_match.mismatch_drop_reason): a MISMATCH is kept
+only when its own industry is a positive fit in this customer's industry map. An industry the map has not rated
+is shown as RATE FIRST with the AI call and its estimated cost; --rate makes that call (the people judge's own
+rating step, cached in the same map file the real run reads), after which keep / DROP is exactly the real run's.
+Already-saved people are never deleted by this tool.
 
     python tools/backfill_own_company.py                                    # dry run, both customers below
     python tools/backfill_own_company.py --customer quickicp-7d996e         # dry run, one customer
+    python tools/backfill_own_company.py --customer quickicp-7d996e --rate  # + the AI rating (needs "run it")
     python tools/backfill_own_company.py --apply                            # writes (needs "run it")
     python tools/backfill_own_company.py selftest                           # pure, no database
 """
@@ -28,6 +32,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 DEFAULT_CUSTOMERS = ("quickicp-7d996e", "quickhowl-3e11e3")
 PAGE = 1000
+# shortcut: gpt-4.1 list price (USD per 1M tokens, the README default model); update when OPENAI_MODEL changes.
+PRICE_IN, PRICE_OUT = 2.00, 8.00
+OUT_TOKENS_PER_INDUSTRY = 40        # one {index, score, reason} verdict
 
 
 def plan(people: list[dict], companies: dict[int, dict], raw: dict[str, dict], generic,
@@ -35,10 +42,10 @@ def plan(people: list[dict], companies: dict[int, dict], raw: dict[str, dict], g
     """Pure. people: saved rows; companies: {id: row}; raw: {USER SOCIAL: QuickICP item}; industries: this
     customer's industry map items (keep / drop). -> {'updates': {person id: {column: value}}, 'flags':
     {company id: firm}, 'pairs': {(our, own, domain, industry): {...}}, 'counts': {...}}"""
-    from company_match import MISMATCH, decide, mismatch_drop_reason, other_firms
+    from company_match import MISMATCH, decide, mismatch_drop_reason, other_firms, unrated
     from quickicp import clean_domain
     from validator import PASS_SCORE
-    updates, judged, pairs, counts = {}, [], {}, Counter()
+    updates, judged, pairs, counts, to_rate = {}, [], {}, Counter(), {}
     for person in people:
         item = raw.get(person.get("user_social") or "")
         if not item:
@@ -57,15 +64,19 @@ def plan(people: list[dict], companies: dict[int, dict], raw: dict[str, dict], g
         if decision in ("SAME_GROUP", "MISMATCH"):
             industry = (item.get("INDUSTRY") or "").strip()
             key = (company.get("company_name") or "", own_name, own_domain, industry)
-            drop = mismatch_drop_reason(industry, industries or {}, PASS_SCORE) if decision == MISMATCH else None
-            pair = pairs.setdefault(key, {"decision": decision, "why": why, "people": 0, "drop": drop})
+            rate = unrated([industry], industries or {}) if decision == MISMATCH else {}
+            to_rate.update(rate)
+            drop = (mismatch_drop_reason(industry, industries or {}, PASS_SCORE)
+                    if decision == MISMATCH and not rate else None)
+            pair = pairs.setdefault(key, {"decision": decision, "why": why, "people": 0, "drop": drop,
+                                          "rate": bool(rate)})
             pair["people"] += 1
         if company:
             judged.append({"COMPANY URL": company.get("website"), "COMPANY NAME": own_name, "_company_match": decision})
     rows_by_key = {clean_domain(c.get("website")): c for c in companies.values() if c.get("website")}
     flags = {cid: firm for cid, firm in other_firms(judged, rows_by_key).items()
              if not companies[cid].get("website_other_firm")}
-    return {"updates": updates, "flags": flags, "pairs": pairs, "counts": dict(counts)}
+    return {"updates": updates, "flags": flags, "pairs": pairs, "counts": dict(counts), "to_rate": to_rate}
 
 
 def select_all(query_factory) -> list[dict]:
@@ -82,8 +93,9 @@ def select_all(query_factory) -> list[dict]:
 OWN_COLUMNS = "own_company_name, own_company_domain, company_match"
 
 
-def read(customer: str) -> tuple[list[dict], dict[int, dict], dict[str, dict], bool]:
-    """(people, companies, raw replies, sql/006 applied?). Before 006 the new columns are simply not read."""
+def read(customer: str) -> tuple[list[dict], dict[int, dict], dict[str, dict], bool, dict]:
+    """(people, companies, raw replies, sql/006 applied?, the latest run's understanding). Before 006 the new
+    columns are simply not read."""
     from supabase_store import COMPANY_TABLE, PEOPLE_TABLE, db
     has_006 = True
     try:
@@ -100,7 +112,7 @@ def read(customer: str) -> tuple[list[dict], dict[int, dict], dict[str, dict], b
         "id, company_name, website" + (", website_other_firm" if has_006 else ""))
         .eq("customer", customer).order("id"))}
     raw: dict[str, dict] = {}
-    runs = db.table("brain_customer_runs").select("run_key").eq("customer", customer).execute().data
+    runs = db.table("brain_customer_runs").select("run_key, understanding").eq("customer", customer).order("id").execute().data
     for run in runs:
         calls = select_all(lambda r=run: db.table("brain_tool_calls").select("response")
                            .like("idempotency_key", f"{r['run_key']}:%").eq("step", "people")
@@ -109,7 +121,8 @@ def read(customer: str) -> tuple[list[dict], dict[int, dict], dict[str, dict], b
             for item in ((call.get("response") or {}).get("items") or []):
                 if item.get("USER SOCIAL") and item.get("COMPANY NAME"):
                     raw.setdefault(item["USER SOCIAL"], item)      # the first reply wins (same person, same data)
-    return people, companies, raw, has_006
+    understanding = next((r["understanding"] for r in reversed(runs) if r.get("understanding")), {})
+    return people, companies, raw, has_006, understanding
 
 
 def industry_items(customer: str) -> tuple[dict, str]:
@@ -121,7 +134,38 @@ def industry_items(customer: str) -> tuple[dict, str]:
         if os.path.exists(path):
             with open(path, encoding="utf-8") as file:
                 return (json.load(file).get("items") or {}), path
-    return {}, "no industry map file found here: nothing would be dropped"
+    return {}, "no industry map file found here: every MISMATCH industry needs rating"
+
+
+def rating_cost(to_rate: dict, context: dict) -> str:
+    """The AI rating the real run would make for these industries: calls, tokens, estimated cost (no call)."""
+    from validator import BATCH_SIZE, industry_prompt
+    keys = list(to_rate)
+    batches = [keys[i:i + BATCH_SIZE] for i in range(0, len(keys), BATCH_SIZE)]
+    tokens_in = sum(len(industry_prompt(context, [(i, to_rate[k]) for i, k in enumerate(b)])) // 4 for b in batches)
+    tokens_out = OUT_TOKENS_PER_INDUSTRY * len(keys)
+    cost = (tokens_in * PRICE_IN + tokens_out * PRICE_OUT) / 1_000_000
+    return (f"{len(batches)} AI call(s) for {len(keys)} industries, ~{tokens_in} input + ~{tokens_out} output "
+            f"tokens, ~${cost:.4f} at gpt-4.1 list price")
+
+
+def rate(customer: str, to_rate: dict, context: dict, path: str | None) -> dict:
+    """PAID (LLM): the people judge's rating step for these industries, saved into this customer's industry map
+    file (the cache the real run reads). Returns the map's items."""
+    import json
+    from validator import MAP_DIR, judge_new_items
+    entries = judge_new_items("industry", to_rate, context)
+    path = path or os.path.join(MAP_DIR, f"{customer.replace('-', '_')}_industry_map.json")
+    data = {"customer": context.get("customer"), "kind": "industry", "items": {}, "company_overrides": {}}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as file:
+            data = json.load(file)
+    data.setdefault("items", {}).update(entries)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump(data, file, indent=2, ensure_ascii=False)
+    print(f"   RATED {len(entries)} of {len(to_rate)} industries into {path}")
+    return data["items"]
 
 
 def print_generic(names: list[str], generic: frozenset[str]) -> None:
@@ -138,17 +182,22 @@ def print_generic(names: list[str], generic: frozenset[str]) -> None:
 
 
 def main(argv: list[str]) -> None:
-    apply = "--apply" in argv
+    apply, rating = "--apply" in argv, "--rate" in argv
     customers = [argv[i + 1] for i, a in enumerate(argv) if a == "--customer" and i + 1 < len(argv)] or DEFAULT_CUSTOMERS
     from company_match import generic_words
+    from validator import PASS_SCORE, company_context
     from supabase_store import COMPANY_TABLE, PEOPLE_TABLE, company_names, db
     names = company_names()
     generic = generic_words(names)
     print_generic(names, generic)
     for customer in customers:
-        people, companies, raw, has_006 = read(customer)
+        people, companies, raw, has_006, understanding = read(customer)
         industries, source = industry_items(customer)
         result = plan(people, companies, raw, generic, industries)
+        context = company_context(understanding, {})        # the contacts runner's rating context
+        if result["to_rate"] and rating:
+            industries = rate(customer, result["to_rate"], context, source if os.path.exists(source) else None)
+            result = plan(people, companies, raw, generic, industries)
         counts = result["counts"]
         print(f"== {customer}: {len(people)} people, {len(raw)} in saved search replies"
               f"{'' if has_006 else ' (sql/006 not applied yet: reading without the new columns)'}")
@@ -158,11 +207,15 @@ def main(argv: list[str]) -> None:
         print("   decision   | our name | own name | domain | own industry | people | keep or drop: reason")
         order = sorted(result["pairs"].items(), key=lambda kv: (kv[1]["decision"], -kv[1]["people"], kv[0]))
         for (ours, own, domain, industry), pair in order:
-            verdict = f"DROP: {pair['drop']}" if pair["drop"] else "keep"
+            verdict = (f"RATE FIRST (keep only if rated >= {PASS_SCORE})" if pair["rate"]
+                       else f"DROP: {pair['drop']}" if pair["drop"] else "keep")
             print(f"   {pair['decision']:<10} | {ours} | {own} | {domain or '-'} | {industry or '(empty)'} | "
                   f"{pair['people']} | {verdict}: {pair['why']}")
         if not result["pairs"]:
             print("   (no SAME_GROUP / MISMATCH)")
+        if result["to_rate"]:
+            print(f"   AI rating the real run would make first: {rating_cost(result['to_rate'], context)}; "
+                  "add --rate to make it now (same cache)")
         print(f"   would fill {len(result['updates'])} people (empty columns only)")
         for cid, firm in result["flags"].items():
             print(f"   would flag company {cid} '{companies[cid].get('company_name')}': website belongs to '{firm}'")
@@ -189,10 +242,13 @@ def selftest() -> None:
               {"id": 12, "user_social": "c", "full_name": "Neha", "company_id": 2},
               {"id": 13, "user_social": "d", "full_name": "Old", "company_id": 2}]
     raw = {"a": {"COMPANY NAME": "Webtel Electrosoft", "COMPANY URL": "https://webtel.in", "INDUSTRY": "Tax Software"},
-           "b": {"COMPANY NAME": "Webtel Electrosoft", "COMPANY URL": "webtel.in"},
+           "b": {"COMPANY NAME": "Webtel Electrosoft", "COMPANY URL": "webtel.in", "INDUSTRY": "Banking"},
            "c": {"COMPANY NAME": "Escorts Kubota Limited", "COMPANY URL": "escortskubota.com"}}
     result = plan(people, companies, raw, frozenset(), {"tax software": {"score": 10}})
     webtel = result["pairs"][("M And M Machine Crafts", "Webtel Electrosoft", "webtel.in", "Tax Software")]
+    banking = result["pairs"][("M And M Machine Crafts", "Webtel Electrosoft", "webtel.in", "Banking")]
+    rated = plan(people, companies, raw, frozenset(), {"tax software": {"score": 10}, "banking": {"score": 80}})
+    banking_rated = rated["pairs"][("M And M Machine Crafts", "Webtel Electrosoft", "webtel.in", "Banking")]
     checks = [
         ("MISMATCH filled", result["updates"][10] == {"own_company_name": "Webtel Electrosoft",
                                                      "own_company_domain": "webtel.in", "company_match": "MISMATCH"}),
@@ -201,7 +257,12 @@ def selftest() -> None:
         ("no saved reply: untouched", 13 not in result["updates"] and result["counts"]["no saved search reply"] == 1),
         ("website of another firm flagged", result["flags"] == {1: "Webtel Electrosoft"}),
         ("distinct pair: people counted, own industry fails -> drop", webtel["people"] == 1 and webtel["drop"]),
-        ("SAME_GROUP pair kept", all(not p["drop"] for p in result["pairs"].values() if p["decision"] == "SAME_GROUP")),
+        ("SAME_GROUP pair kept", all(not p["drop"] and not p["rate"] for p in result["pairs"].values()
+                                     if p["decision"] == "SAME_GROUP")),
+        ("unrated MISMATCH industry -> RATE FIRST, listed once to rate",
+         banking["rate"] and not banking["drop"] and result["to_rate"] == {"banking": "Banking"}),
+        ("after rating a fit -> keep, nothing left to rate", not banking_rated["drop"] and not rated["to_rate"]),
+        ("rating cost shown", "1 AI call(s) for 1 industries" in rating_cost({"banking": "Banking"}, {})),
     ]
     failures = 0
     for label, ok in checks:

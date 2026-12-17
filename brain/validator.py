@@ -682,23 +682,49 @@ def person_verdict(key: str, entry: dict) -> dict:
             "reason": reason, "checked_by": source}
 
 
+def rate_industries(data: dict, industries, context: dict | None) -> None:
+    """Rate the industries this customer's industry map has not rated yet with the company judge's industry
+    step (one LLM call per 20), cached in the map. No context or a failed rating = left unrated."""
+    from company_match import unrated
+    missing = unrated(industries, data["items"])
+    if not missing or context is None:
+        return
+    try:
+        fill_map("industry", data, missing, context)
+    except ToolError as error:
+        print(f"  Industry rating failed ({error}); those people stay unrated.")
+
+
 def judge_people(people: list[dict], company_keys: set[str], context: dict,
-                 company_names: dict[str, str] | None = None, generic: frozenset[str] = frozenset()) -> list[dict]:
+                 company_names: dict[str, str] | None = None, generic: frozenset[str] = frozenset(),
+                 industry_context: dict | None = None) -> list[dict]:
     """
     Judge every person; each gets a 'validation' block: status, score, buying_role, reason, checked_by.
     company_keys: domains / company LinkedIn pages allowed (the run's T3 companies; required).
     context: people_context of the run (required).
     company_names: {domain or LinkedIn key: OUR company name}. Given = the company match (company_match.py)
         runs here, BEFORE any paid email / phone lookup: each person gets '_company_match'; a MISMATCH person
-        whose own industry clearly fails the industry map is dropped. generic: company_match.generic_words.
+        is kept only when their own industry is a positive fit in the industry map (unrated industries are rated
+        once first with industry_context = company_context; still unrated or empty = dropped). SAME_GROUP / MATCH
+        are never dropped for industry. generic: company_match.generic_words.
     """
     from company_match import MISMATCH, decide, is_company_not_person, mismatch_drop_reason
+    from orch.brain_log import write                     # file only; never prints, never raises
     data = load_map("title")
-    industries = load_map("industry")["items"] if company_names is not None else {}
-    validations, person_keys, labels, marks = {}, {}, {}, {}
+    industries = load_map("industry") if company_names is not None else {"items": {}}
+    validations, person_keys, labels, marks, mismatched = {}, {}, {}, {}, {}
 
     def code_fail(reason: str) -> dict:
         return {"status": "fail", "score": 0, "buying_role": "not_relevant", "reason": reason, "checked_by": "code"}
+
+    def add_title(index: int, person: dict) -> None:
+        title = (person.get("JOB POSITION") or "").strip()
+        key = title_key(title)
+        if not key:
+            validations[index] = review("No job title to judge", "code", buying_role=None)
+            return
+        person_keys[index] = key
+        labels.setdefault(key, title)
 
     for index, person in enumerate(people):
         domain = clean_domain(person.get("COMPANY URL"))
@@ -712,17 +738,22 @@ def judge_people(people: list[dict], company_keys: set[str], context: dict,
             continue
         if company_names is not None:
             marks[index], why = decide(ours, person.get("COMPANY NAME"), person.get("COMPANY URL"), generic)
-            drop = mismatch_drop_reason(person.get("INDUSTRY"), industries, PASS_SCORE) if marks[index] == MISMATCH else None
-            if drop:
-                validations[index] = code_fail(f"Company mismatch: {why}; {drop}")
+            if marks[index] == MISMATCH:
+                mismatched[index] = why             # judged after the unrated industries are rated
                 continue
-        title = (person.get("JOB POSITION") or "").strip()
-        key = title_key(title)
-        if not key:
-            validations[index] = review("No job title to judge", "code", buying_role=None)
-            continue
-        person_keys[index] = key
-        labels.setdefault(key, title)
+        add_title(index, person)
+
+    if mismatched:
+        rate_industries(industries, [people[i].get("INDUSTRY") for i in mismatched], industry_context)
+        for index, why in mismatched.items():
+            drop = mismatch_drop_reason(people[index].get("INDUSTRY"), industries["items"], PASS_SCORE)
+            if drop:
+                reason = f"Company mismatch: {why}; {drop}"
+                print(f"  Dropped {people[index].get('FULL NAME')}: {reason}")
+                write("INFO", f"people judge dropped {people[index].get('USER SOCIAL') or '-'}: {reason}")
+                validations[index] = code_fail(reason)
+            else:
+                add_title(index, people[index])
 
     if labels:
         fill_map("title", data, labels, context)
@@ -883,37 +914,97 @@ def judge_company_match_selftest() -> int:
     except SystemExit:
         failures = 1
     saved = load_map, fill_map
-    maps = {"title": {"items": {}}, "industry": {"items": {"tax software": {"score": 10}}}}
+    maps, rater, calls = {}, {}, []
+
+    def fake_fill(kind, data, labels, context):
+        """The industry rating step as the ICP's rater would answer it (None = the LLM is down)."""
+        if kind != "industry":
+            return
+        calls.append(sorted(labels))
+        if rater is None:
+            raise ToolError("The industry judge could not reach OpenAI")
+        data["items"].update({key: {"score": rater[key]} for key in labels if key in rater})
+
+    def run(icp_map: dict, icp_rater, people: list[dict], names: dict):
+        nonlocal rater
+        maps.update({"title": {"items": {}}, "industry": {"items": icp_map}})
+        rater = icp_rater
+        return judge_people(people, set(names), {}, company_names=names, generic=frozenset({"finance"}),
+                            industry_context={"customer": "fixture"})
+
+    def person(name, domain, own, industry, title="Sales Head"):
+        return {"FULL NAME": name, "COMPANY URL": domain, "COMPANY NAME": own, "INDUSTRY": industry,
+                "JOB POSITION": title}
+
+    def failed(judged_person) -> bool:
+        return judged_person["validation"]["status"] == "fail"
+
     globals()["load_map"] = lambda kind: maps[kind]
-    globals()["fill_map"] = lambda *args, **kwargs: None
+    globals()["fill_map"] = fake_fill
     try:
-        people = [
-            {"FULL NAME": "Asha Rao", "COMPANY URL": "webtel.in", "COMPANY NAME": "Webtel Electrosoft",
-             "INDUSTRY": "Tax Software", "JOB POSITION": "Sales Head"},
-            {"FULL NAME": "Ravi Iyer", "COMPANY URL": "webtel.in", "COMPANY NAME": "Webtel Electrosoft",
-             "INDUSTRY": "Executive Offices", "JOB POSITION": "Sales Head"},
-            {"FULL NAME": "Neha Jain", "COMPANY URL": "escortskubota.com", "COMPANY NAME": "Escorts Kubota Limited",
-             "INDUSTRY": "", "JOB POSITION": "Sales Head"},
-            {"FULL NAME": "Premier Seals", "COMPANY URL": "premierseals.in", "COMPANY NAME": "Premier Seals",
-             "JOB POSITION": "Owner"},
-            {"FULL NAME": "Karan Mehta", "COMPANY URL": "jpmgroup.co.in", "COMPANY NAME": "Jns Instruments Limited",
-             "INDUSTRY": "", "JOB POSITION": "Sales Head"},
-        ]
-        names = {"webtel.in": "M And M Machine Crafts", "escortskubota.com": "Kubota Agricultural Machinery India",
-                 "premierseals.in": "Premier Seals Pvt Ltd", "jpmgroup.co.in": "JP Minda Group"}
-        judged = judge_people(people, set(names), {}, company_names=names)
+        # quickicp-7d996e: industrial B2B ICP (fixture). The 6 live MISMATCH pairs, each with its own industry.
+        industrial_map = {"machinery manufacturing": {"score": 90}, "motor vehicle manufacturing": {"score": 85}}
+        industrial_rater = {"software development": 15, "public safety": 20, "banking": 5,
+                            "hospitals and health care": 10, "computer and network security": 25,
+                            "defense and space manufacturing": 55}
+        live = [person("Asha Rao", "webtel.in", "Webtel Electrosoft", "Software Development"),
+                person("Vikas Nair", "tuvsud.com", "TÜV SÜD", "Public Safety"),
+                person("Meera Shah", "westpac.com.au", "Westpac", "Banking"),
+                person("Rohit Das", "optum.com", "Optum", "Hospitals and Health Care"),
+                person("Sana Khan", "logix.in", "Logix Infosecurity", "Computer and Network Security"),
+                person("Arjun Pillai", "stengg.com", "ST Engineering", "Defense and Space Manufacturing")]
+        live_names = {"webtel.in": "M And M Machine Crafts", "tuvsud.com": "KLAUS Multiparking",
+                      "westpac.com.au": "Apra Auto", "optum.com": "UM Auto Comp", "logix.in": "Paranjape Autocast",
+                      "stengg.com": "Ss Engineers"}
+        judged = run(industrial_map, industrial_rater, live, live_names)
         checks = [
-            ("MISMATCH + own industry fails the map -> dropped before any paid lookup",
-             judged[0]["validation"]["status"] == "fail" and "Company mismatch" in judged[0]["validation"]["reason"]),
-            ("MISMATCH + 'Executive Offices' -> kept, marked MISMATCH",
-             judged[1]["validation"]["status"] != "fail" and judged[1].get("_company_match") == "MISMATCH"),
-            ("SAME_GROUP + empty industry -> kept, marked SAME_GROUP",
-             judged[2]["validation"]["status"] != "fail" and judged[2].get("_company_match") == "SAME_GROUP"),
-            ("a company name as FULL NAME -> dropped", judged[3]["validation"]["reason"].startswith("Not a person")),
+            ("quickicp: all 6 live MISMATCH people dropped (industry not a fit for the industrial ICP)",
+             all(failed(p) and p["validation"]["reason"].startswith("Company mismatch") for p in judged)),
+            ("quickicp: the 6 unknown industries rated in ONE rating step", calls == [sorted(industrial_rater)]),
+            ("quickicp: ratings cached in the map", set(industrial_rater) <= set(maps["industry"]["items"])),
+        ]
+        calls.clear()
+        judged = run(maps["industry"]["items"], {}, live[:1], live_names)
+        checks.append(("quickicp: a second run reuses the cache (no rating call)", calls == [] and failed(judged[0])))
+
+        mixed = [person("Kiran Rao", "webtel.in", "Webtel Electrosoft", "Machinery Manufacturing"),
+                 person("Ravi Iyer", "webtel.in", "Webtel Electrosoft", "Executive Offices"),
+                 person("Lata Bose", "webtel.in", "Webtel Electrosoft", ""),
+                 person("Neha Jain", "escortskubota.com", "Escorts Kubota Limited", "Banking"),
+                 person("Premier Seals", "premierseals.in", "Premier Seals", "", "Owner"),
+                 person("Karan Mehta", "jpmgroup.co.in", "Jns Instruments Limited", "")]
+        mixed_names = {"webtel.in": "M And M Machine Crafts", "escortskubota.com": "Kubota Agricultural Machinery India",
+                       "premierseals.in": "Premier Seals Pvt Ltd", "jpmgroup.co.in": "JP Minda Group"}
+        calls.clear()
+        judged = run(dict(industrial_map, banking={"score": 5}), industrial_rater, mixed, mixed_names)
+        checks += [
+            ("MISMATCH + own industry a fit -> kept, marked MISMATCH",
+             not failed(judged[0]) and judged[0].get("_company_match") == "MISMATCH"),
+            ("MISMATCH + 'Executive Offices' -> dropped, never rated",
+             failed(judged[1]) and "not a known fit" in judged[1]["validation"]["reason"] and calls == []),
+            ("MISMATCH + empty industry -> dropped", failed(judged[2])),
+            ("SAME_GROUP + a non-fit industry -> kept (never dropped for industry)",
+             not failed(judged[3]) and judged[3].get("_company_match") == "SAME_GROUP"),
+            ("a company name as FULL NAME -> dropped", judged[4]["validation"]["reason"].startswith("Not a person")),
             ("JP Minda Group / Jns Instruments, EMPTY industry -> kept, SAME_GROUP",
-             judged[4]["validation"]["status"] != "fail" and judged[4].get("_company_match") == "SAME_GROUP"),
+             not failed(judged[5]) and judged[5].get("_company_match") == "SAME_GROUP"),
+        ]
+        judged = run({}, None, live[2:3], live_names)
+        checks.append(("rating fails -> still unrated -> dropped, reason logged",
+                       failed(judged[0]) and "could not be rated" in judged[0]["validation"]["reason"]))
+
+        # quickhowl-3e11e3: a finance ICP, the SAME code: Financial Services is rated a fit -> kept.
+        finance = [person("Pooja Menon", "capitalindia.com", "Capital India Finance", "Financial Services"),
+                   person("Suresh Kumar", "sundaramfinance.in", "Sundaram Finance", "Financial Services")]
+        finance_names = {"capitalindia.com": "Aditya Leasing", "sundaramfinance.in": "Shriram Housing Finance"}
+        calls.clear()
+        judged = run({}, {"financial services": 85}, finance, finance_names)
+        checks += [
+            ("quickhowl: Capital India Finance + Sundaram Finance are MISMATCH and kept (Financial Services fits)",
+             all(p.get("_company_match") == "MISMATCH" and not failed(p) for p in judged)),
+            ("quickhowl: Financial Services rated once", calls == [["financial services"]]),
             ("no company_names -> no match marks (old callers unchanged)",
-             "_company_match" not in judge_people(people[1:2], set(names), {})[0]),
+             "_company_match" not in judge_people(live[:1], set(live_names), {})[0]),
         ]
     finally:
         globals()["load_map"], globals()["fill_map"] = saved

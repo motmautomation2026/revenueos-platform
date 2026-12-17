@@ -23,8 +23,8 @@ name ("M And M Machine Crafts") reaches a Webtel employee. The person's OWN comp
     (a brand starts names: 'Tata Steel'; a generic word comes later: 'Sundaram Finance').
 
 Both SAME_GROUP and MISMATCH use the person's OWN company name in every channel (effective_company).
-Only MISMATCH also drops our record's industry, and drops the person when their own industry clearly
-does not fit the customer (mismatch_drop_reason).
+Only MISMATCH also drops our record's industry, and keeps the person only when their own industry is a
+positive fit for this customer (mismatch_drop_reason; unrated industries are rated once first).
 
     python company_match.py selftest
 """
@@ -150,13 +150,29 @@ def is_company_not_person(full_name: str | None, *company_names: str | None) -> 
     return bool(person) and any(person == squash(name) for name in company_names if name)
 
 
+def unrated(industries, industry_items: dict) -> dict[str, str]:
+    """{map key: label} of the industries this customer's industry map has not rated yet (empty and
+    'Executive Offices' are never rated: they say nothing about the firm)."""
+    found = {}
+    for industry in industries:
+        key = re.sub(r"\s+", " ", (industry or "").lower()).strip()
+        if key not in NOT_AN_INDUSTRY and not isinstance(industry_items.get(key), dict):
+            found.setdefault(key, industry.strip())
+    return found
+
+
 def mismatch_drop_reason(industry: str | None, industry_items: dict, pass_score: int) -> str | None:
-    """A MISMATCH person is dropped only when their OWN industry is known to this customer's industry map
-    and fails it. Empty, 'Executive Offices' or an industry the map has not judged: kept (never dropped alone)."""
+    """A MISMATCH person is KEPT only when their OWN industry is a positive fit in this customer's industry map
+    (score >= pass_score). Empty, 'Executive Offices', unrated or a lower score: dropped, with the reason.
+    Unrated industries are rated first (validator.rate_industries), so this sees them."""
     key = re.sub(r"\s+", " ", (industry or "").lower()).strip()
-    entry = industry_items.get(key) if key not in NOT_AN_INDUSTRY else None
+    if key in NOT_AN_INDUSTRY:
+        return f"their own company's industry is {repr(industry.strip()) if key else 'empty'}: not a known fit"
+    entry = industry_items.get(key)
     score = entry.get("score") if isinstance(entry, dict) else None
-    if isinstance(score, bool) or not isinstance(score, (int, float)) or score >= pass_score:
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return f"their own company's industry '{industry}' could not be rated"
+    if score >= pass_score:
         return None
     return f"their own company's industry '{industry}' does not fit (score {int(score)})"
 
@@ -267,22 +283,21 @@ def selftest() -> None:
     for ours, own, domain in MISMATCH_CASES:
         decision, why = decide(ours, own, domain, generic)
         expect(f"MISMATCH {ours} / {own} ({why})", decision == MISMATCH)
-    expect("JNS (SAME_GROUP) with an EMPTY industry is never dropped",
-           decide("JP Minda Group", "Jns Instruments Limited", "jpmgroup.co.in", generic)[0] == SAME_GROUP
-           and mismatch_drop_reason("", {"": {"score": 0}}, 65) is None)
+    expect("JNS (SAME_GROUP) with an EMPTY industry is never dropped (only a MISMATCH is industry-checked)",
+           decide("JP Minda Group", "Jns Instruments Limited", "jpmgroup.co.in", generic)[0] == SAME_GROUP)
     expect("domain spelling needs the first word", not _spells("mgroup", ["jp", "minda", "group"]))
     expect("MATCH ignores legal words", decide("Cipla", "Cipla Ltd.", "cipla.com", generic)[0] == MATCH)
     expect("UNVERIFIED without own company", decide("Cipla", "", "cipla.com", generic)[0] == UNVERIFIED)
     expect("company name as a person's name", is_company_not_person("Premier Seals", "Premier Seals Pvt Ltd"))
     expect("a real person is a person", not is_company_not_person("Rahul Shah", "Premier Seals"))
 
-    items = {"tax software": {"score": 10}, "machinery manufacturing": {"score": 90}}
-    expect("MISMATCH, own industry fails the map -> drop",
-           mismatch_drop_reason("Tax Software", items, 65) is not None)
-    for industry in ("", None, "Executive Offices", "Something unjudged", "Machinery Manufacturing"):
-        expect(f"MISMATCH, industry {industry!r} -> kept", mismatch_drop_reason(industry, items, 65) is None)
-    expect("'Executive Offices' is never a drop, even with a low map score",
-           mismatch_drop_reason("Executive Offices", {"executive offices": {"score": 5}}, 65) is None)
+    items = {"tax software": {"score": 10}, "machinery manufacturing": {"score": 90}, "auto parts": {"score": 65}}
+    for industry in ("Tax Software", "", None, "Executive Offices", "Something unrated"):
+        expect(f"MISMATCH, industry {industry!r} -> drop", mismatch_drop_reason(industry, items, 65) is not None)
+    for industry in ("Machinery  Manufacturing", "Auto Parts"):
+        expect(f"MISMATCH, industry {industry!r} (a fit) -> kept", mismatch_drop_reason(industry, items, 65) is None)
+    expect("only real, unrated industries are rated, once each",
+           unrated(["Banking", "banking ", "", None, "Executive Offices", "Tax Software"], items) == {"banking": "Banking"})
 
     record = {"company_name": "M And M Machine Crafts", "industry": "Machinery Manufacturing", "website": "webtel.in"}
     webtel = effective_company({"own_company_name": "Webtel Electrosoft", "company_match": MISMATCH,

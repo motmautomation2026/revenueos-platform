@@ -499,12 +499,19 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   from our company table (`generic_words`, `supabase_store.company_names`), never a list: in >= max(4, 0.4%) of the
   names AND the first word of <= 50% of them (brands start names: Tata 9/9; generic words come later: finance 55).
 - **Runs in the people judge, before any paid email / phone lookup** (`validator.judge_people(company_names=...)`,
-  set by the contacts runner): MISMATCH whose OWN industry clearly fails the industry map = dropped; empty /
-  "Executive Offices" / unjudged industry never drops alone. A full name equal to a company name = not a person.
+  set by the contacts runner): MISMATCH is KEPT only when its OWN industry is a positive fit in this customer's
+  industry map (score >= PASS_SCORE). An industry the map has not rated is rated once first by the company judge's
+  industry step (`rate_industries` -> `fill_map`, context `company_context`, cached in the map); still unrated, empty
+  or "Executive Offices" (never rated) = dropped, reason on the person + brain_log (E1b, 2026-12-17: live quickicp
+  kept all 22 MISMATCH because their industries were simply absent from the industrial map). SAME_GROUP / MATCH are
+  never dropped for industry. A drop is a judge fail, so the people loop's extra rounds refill within the target
+  (= lead budget). A full name equal to a company name = not a person.
   Saved: `own_company_name`, `own_company_domain`, `company_match` (sql/006). A website that gave only people of one
   other firm -> `website_other_firm` on our company row; never searched again.
 - **Every channel uses `company_match.effective_company`**: the person's own name unless MATCH; MISMATCH never takes
   our record's industry. Email re-decides a missing decision in `fetch_people` (second guard).
 - Backfill: `python tools/backfill_own_company.py` (dry run, works before sql/006; prints the generic words, counts
-  per customer and every distinct SAME_GROUP / MISMATCH pair with keep / drop; `--apply` writes, needs 006 and
-  "run it"), from `brain_tool_calls.response.items` of the `people` steps. `python company_match.py selftest`.
+  per customer and every distinct SAME_GROUP / MISMATCH pair with keep / drop by the SAME rule; an unrated industry
+  shows "RATE FIRST" + the AI calls / tokens / estimated cost; `--rate` makes that rating (LLM, "run it") into the
+  same map file, after which keep / DROP equals the real run; `--apply` writes, needs 006 and "run it"), from
+  `brain_tool_calls.response.items` of the `people` steps. `python company_match.py selftest`.

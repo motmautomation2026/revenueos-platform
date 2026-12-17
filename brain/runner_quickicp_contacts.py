@@ -174,14 +174,15 @@ class RealContactsTools(PeopleLoopTools):
         """People judge, with THIS run's T3 companies as the allowed companies and the run's context."""
         from company_match import generic_words, other_firms
         from supabase_store import company_names, flag_website_other_firm
-        from validator import judge_people, people_context
+        from validator import company_context, judge_people, people_context
         # No company rows (the runner sets them) = no company match, exactly as before.
         names = ({key: row["company_name"] for key, row in self.match_rows.items() if row.get("company_name")}
                  if self.match_rows else None)
         if names is not None and self._generic is None:
             self._generic = generic_words(company_names())
         judged = judge_people(people, self.company_keys, context=people_context(self.understanding, self.work_order),
-                              company_names=names, generic=self._generic or frozenset())
+                              company_names=names, generic=self._generic or frozenset(),
+                              industry_context=company_context(self.understanding, self.work_order))
         flags = other_firms(judged, self.match_rows)
         if flags and self.customer:
             flag_website_other_firm(self.customer, flags)
