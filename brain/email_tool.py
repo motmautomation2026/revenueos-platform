@@ -722,6 +722,9 @@ def build_launch_request(rows: list[dict], *, understanding: dict, work_order: d
         # The emails are then reference emails; the tool rewrites each one for every recipient.
         body["campaign_type"] = HYPER
         body["objective"] = {**content.objective.model_dump(), "email_format": "TEXT"}
+        product = email_product()
+        if product:     # the project's product data (E2): the tool uses it only in a workspace switched to v2
+            body["objective"]["product"] = product
         # Saved once with the request (the runner's free_call 'request'): the picks never change after a crash.
         body["sample_recipients"] = pick_samples(recipients)
     else:
@@ -735,6 +738,27 @@ def build_launch_request(rows: list[dict], *, understanding: dict, work_order: d
     if mailbox_ids:                     # the project's connected mailboxes (Credentials tab): the campaign sends from all
         body["mailbox_ids"] = mailbox_ids
     return body, [person_id for person_id, _ in pairs]
+
+
+PRODUCT_KEYS = ("name", "facts", "approved_claims", "forbidden_claims", "offer", "deliverables", "signup_url",
+                "link_policy", "sample_list_offer", "tone")
+
+
+def email_product() -> dict:
+    """EMAIL_PRODUCT (run_for, from revenueos_projects.email_product, platform 0026): the project's approved product
+    data for the email tool's engine v2, with only the keys the tool accepts. The sign-up link falls back to the
+    project's SIGNUP_URL and the name to CUSTOMER_DISPLAY_NAME. {} = no product data (the tool stays on v1)."""
+    try:
+        raw = json.loads(os.getenv("EMAIL_PRODUCT") or "{}")
+    except ValueError:
+        return {}
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    product = {key: raw[key] for key in PRODUCT_KEYS if raw.get(key) not in (None, "", [])}
+    product.setdefault("signup_url", (os.getenv("SIGNUP_URL") or "").strip() or None)
+    product.setdefault("name", (os.getenv("CUSTOMER_DISPLAY_NAME") or "").strip() or None)
+    product = {key: value for key, value in product.items() if value is not None}
+    return product if product.get("name") else {}
 
 
 def mailbox_ids_setting() -> list[str]:

@@ -457,6 +457,17 @@ def read_sending_limits(client, project_id: str) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
+def read_email_product(client, project_id: str) -> dict | None:
+    """The project's approved product data for email engine v2 (revenueos_projects.email_product, 0026), or None
+    (not set, or no column yet: the email tool stays on v1). Select only."""
+    try:
+        rows = client.table(PROJECTS).select("email_product").eq("id", project_id).execute().data or []
+    except Exception:
+        return None
+    value = rows[0].get("email_product") if rows else None
+    return value if isinstance(value, dict) else None
+
+
 def read_setup(client, project_id: str) -> dict:
     """Everything the tools need about ONE customer's accounts, as keyword arguments for environment_for."""
     stored = read_credentials(client, project_id)
@@ -467,6 +478,7 @@ def read_setup(client, project_id: str) -> dict:
             "customer_email": read_customer_email(client, project_id), "staging": read_staging(client, project_id),
             "caller_line": read_caller_line(client, project_id, stored), "project": read_project_type(client, project_id),
             "mailbox_ids": stored_mailbox_ids(stored), "sending_limits": read_sending_limits(client, project_id),
+            "email_product": read_email_product(client, project_id),
             "email_workspace_name": stored_workspace_name(stored)}
 
 
@@ -587,7 +599,7 @@ def environment_for(selection: dict, dotenv_customer_key: str | None, accounts: 
                     staging: dict | None = None, test_mode: bool | None = None,
                     caller_line: dict | None = None, project: dict | None = None,
                     mailbox_ids: list[str] | None = None, sending_limits: dict | None = None,
-                    email_workspace_name: str | None = None) -> dict:
+                    email_workspace_name: str | None = None, email_product: dict | None = None) -> dict:
     """
     The values the scripts read, for the chosen project. The customer's naming settings in .env
     are kept only when .env was written for this same customer; for any other customer they are
@@ -660,6 +672,8 @@ def environment_for(selection: dict, dotenv_customer_key: str | None, accounts: 
     values["EMAIL_MAILBOX_IDS"] = ",".join(mailbox_ids or [])  # this customer's connected mailboxes (Credentials tab)
     # The owner's Sending limits (Credentials tab): always set, so none is ever inherited ({} = the config defaults).
     values["SENDING_LIMITS"] = json.dumps(sending_limits or {})
+    # The project's product data for email engine v2: always set, so none is ever inherited ({} = none).
+    values["EMAIL_PRODUCT"] = json.dumps(email_product or {})
     if sender and values.get("CLIENT_REFERENCE") == "":       # no existing email account for this customer
         values.update({
             "CLIENT_REFERENCE": selection["customer_key"],
@@ -1381,7 +1395,8 @@ def selftest() -> None:
                "CUSTOMER_DISPLAY_NAME": "New Co", "CUSTOMER_LONG_NAMES": "", "CUSTOMER_WEBSITE": ""})
     same = environment_for(selection_of(old), "old-co")
     expect("the .env customer keeps its own naming settings",
-           {name: value for name, value in same.items() if name not in (*SENDER_SETTINGS, "PROJECT_TYPE", "SIGNUP_URL", "SENDING_LIMITS")}
+           {name: value for name, value in same.items()
+            if name not in (*SENDER_SETTINGS, "PROJECT_TYPE", "SIGNUP_URL", "SENDING_LIMITS", "EMAIL_PRODUCT")}
            == {"REVENUEOS_PROJECT_ID": old["id"], "CUSTOMER_KEY": "old-co"})
     own = environment_for(selection, "old-co", project={"project_type": "own_product", "signup_url": "https://x.co/s"})
     expect("project type: always set (none = a client project, never inherited); own product + sign-up URL handed on "
@@ -1482,7 +1497,7 @@ def selftest() -> None:
     expect("one read gives a customer's whole setup",
            setup == {"accounts": None, "sender": sender, "customer_email": "owner@new.co", "staging": None,
                      "caller_line": None, "project": None, "mailbox_ids": [], "sending_limits": None,
-                     "email_workspace_name": None})
+                     "email_product": None, "email_workspace_name": None})
 
     # ---- the Credentials tab first (revenueos_project_credentials), the old fields as fallback ----
     from credentials_crypto import VECTOR_KEY, encrypt_secret, credentials_key
@@ -1530,6 +1545,14 @@ def selftest() -> None:
                and json.loads(environment_for(selection, "old-co", sending_limits={"skip_warmup": True})["SENDING_LIMITS"])
                == {"skip_warmup": True}
                and environment_for(selection, "old-co")["SENDING_LIMITS"] == "{}")
+        productful = FakeClient({**tables, PROJECTS: [{**new, "customer_email": "owner@new.co",
+                                                       "email_product": {"name": "QuickICP", "link_policy": "all"}}]})
+        expect("the project's product data reaches the email tool as EMAIL_PRODUCT (always set: {} = none, never "
+               "another customer's)",
+               read_setup(productful, new["id"])["email_product"] == {"name": "QuickICP", "link_policy": "all"}
+               and json.loads(environment_for(selection, "old-co", email_product={"name": "Q"})["EMAIL_PRODUCT"])
+               == {"name": "Q"}
+               and environment_for(selection, "old-co")["EMAIL_PRODUCT"] == "{}")
         expect("its call secrets win over the old plain-text columns, with selects only",
                stored["accounts"]["calls_user_password"] == "stored-pw"
                and stored["caller_line"]["calls_vobiz_auth_token"] == "stored-tok"
