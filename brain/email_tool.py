@@ -741,7 +741,7 @@ def build_launch_request(rows: list[dict], *, understanding: dict, work_order: d
 
 
 PRODUCT_KEYS = ("name", "facts", "approved_claims", "forbidden_claims", "offer", "deliverables", "signup_url",
-                "link_policy", "sample_list_offer", "tone")
+                "link_policy", "sample_list_offer", "tone", "style_examples")
 
 
 def email_product() -> dict:

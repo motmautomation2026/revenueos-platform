@@ -423,6 +423,7 @@ def selftest_email() -> bool:
             os.environ.pop("EMAIL_MAILBOX_IDS", None)
             os.environ.update({"EMAIL_PRODUCT": json.dumps({"name": "QuickICP", "facts": ["Plain-English search"],
                                                             "link_policy": "all", "sample_list_offer": False,
+                                                            "style_examples": ["Subject: x\nHi [name],\nBody."],
                                                             "unknown": "x", "offer": ""}),
                                "SIGNUP_URL": "https://app.example.test/signup"})
             email_tool.TEST_MODE = False                 # real recipients (only 3 '+' copies in test mode)
@@ -438,9 +439,11 @@ def selftest_email() -> bool:
             bare, _ = email_tool.build_launch_request(people_rows, understanding={"customer_name": "Selftest"},
                                                       work_order={}, write=lambda: three())
             expect("F0b build_launch_request: the project's product data goes in the objective (known keys only, "
+                   "style examples kept, "
                    "the project's sign-up link filled in, empty values dropped); none = no product key",
                    hyper["objective"]["product"] == {"name": "QuickICP", "facts": ["Plain-English search"],
                                                      "link_policy": "all", "sample_list_offer": False,
+                                                     "style_examples": ["Subject: x\nHi [name],\nBody."],
                                                      "signup_url": "https://app.example.test/signup"}
                    and "product" not in bare["objective"])
             os.environ.update({"EMAIL_CAMPAIGN_TYPE": "STANDARD", "EMAIL_MAILBOX_IDS": "mb-1, mb-2,,mb-3"})
