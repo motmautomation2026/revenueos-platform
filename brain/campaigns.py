@@ -736,7 +736,7 @@ def selftest() -> bool:
     expect("QuickICP facts: email only, own product, 4 weeks; 1 new mailbox warms up 10/20/35/50 a day",
            facts["channels"] == ["email"] and facts["project_type"] == "own_product" and facts["weeks"] == 4
            and facts["capacity"]["email"]["per_day"] == [10, 20, 35, 50]
-           and facts["capacity"]["email"]["per_week"] == [50, 100, 175, 250] and facts["lead_budget"] == 575)
+           and facts["capacity"]["email"]["per_week"] == [60, 120, 210, 300] and facts["lead_budget"] == 690)
     two = build_facts({**quickicp_raw, "sending": {**quickicp_raw["sending"], "mailboxes": [
         {"age_days": 2, "hold": False}, {"age_days": 90, "hold": False}, {"age_days": 400, "hold": True}]}})
     expect("several mailboxes: every one that may send is counted, each with its own warm-up (2 days old: 10/day "
@@ -769,11 +769,11 @@ def selftest() -> bool:
     small = shrink(replay, facts)
     weeks_sends = small["campaigns"][0]["channels"][0]["weekly_sends"]
     real = realism(small, facts)
-    expect("shrink: sends scaled down to 50/100/130/40 (never up); the check then passes",
-           weeks_sends == [50, 100, 130, 40] and check_campaigns(small, facts) == [])
-    expect("QuickICP replay realism: target 10 sign-ups vs 1.7 at full capacity -> wont_fit, with calculated options "
+    expect("shrink: sends scaled down to 60/120/130/40 (never up); the check then passes",
+           weeks_sends == [60, 120, 130, 40] and check_campaigns(small, facts) == [])
+    expect("QuickICP replay realism: target 10 sign-ups vs 2.1 at full capacity -> wont_fit, with calculated options "
            "(more mailboxes, a target that fits)",
-           real["verdict"] == "wont_fit" and real["full_capacity"] == 1.7
+           real["verdict"] == "wont_fit" and real["full_capacity"] == 2.1
            and any(o.startswith("connect ") and "mailboxes" in o for o in real["options"])
            and any(o.startswith("set the target to 1 ") for o in real["options"]))
     # Live 11 Dec: QuickICP had no mailbox row yet (sender only in the SENDER-* answers) -> capacity 0 -> plan failed.
@@ -783,9 +783,9 @@ def selftest() -> bool:
     made = master_agent.validate_plan({"facts": new_box, "month_plan": replay,
                                        "plan_attempts": master_agent.MAX_PLAN_ROUNDS - 1})["month_plan"]
     expect("QuickICP replay, 0 connected + 1 configured mailbox: counted as NEW (warms up from week 1), plan made, "
-           "~1.7 sign-ups at full capacity, wont_fit + options; the FACTS say which mailbox is which",
+           "~2.1 sign-ups at full capacity, wont_fit + options; the FACTS say which mailbox is which",
            new_box["capacity"]["email"]["per_week"][0] > 0 and new_box["senders"]["mailboxes_new"] == 1
-           and made.get("format") == "campaigns" and made["realism"]["full_capacity"] == 1.7
+           and made.get("format") == "campaigns" and made["realism"]["full_capacity"] == 2.1
            and made["realism"]["verdict"] in ("wont_fit", "stretch") and made["realism"]["options"]
            and "0 in the email tool" in facts_text(new_box) and "1 configured but not set up yet" in facts_text(new_box))
     zero = build_facts({**quickicp_raw, "sending": {**quickicp_raw["sending"], "mailboxes": []}})
@@ -799,8 +799,8 @@ def selftest() -> bool:
            and any(o.startswith("connect ") and "mailbox" in o and "signups this month" in o
                    for o in nothing["realism"]["options"]))
     fits = build_facts({**quickicp_raw, "rates": {"email": {"rate": 0.02, "sent": 500, "interested": 10}}})
-    expect("a stronger measured rate: 575 x 2% = 11.5 -> target 10 is a stretch (> 80%)",
-           realism(shrink(replay, fits), fits)["verdict"] == "stretch")
+    expect("a stronger measured rate: 690 x 2% = 13.8 -> target 12 is a stretch (> 80%)",
+           realism(shrink(plan_of(campaign(goal=12), target=12), fits), fits)["verdict"] == "stretch")
 
     expect("rules: an unticked channel, a mention of WhatsApp, an own product's cta, same A/B angle, sums, accounts",
            all(any(want in p for p in check_campaigns(bad, facts)) for bad, want in [
@@ -812,7 +812,7 @@ def selftest() -> bool:
                (plan_of(campaign(weekly=(100, 100, 100, 50))), "add up to 350, but contacts is 400"),
                (plan_of(campaign(accounts=700)), "accounts must be at most contacts x 1.5"),
                (plan_of(campaign(goal=4)), "below the target 10"),
-               (plan_of(campaign(contacts=800, weekly=(200, 200, 200, 200))), "above the lead budget of 575"),
+               (plan_of(campaign(contacts=800, weekly=(200, 200, 200, 200))), "above the lead budget of 690"),
                (plan_of(campaign(channels=[{"channel": "email", "weekly_sends": [0, 50, 100, 100], "max_per_day": 20}])),
                 "sends from week 1"),
                (plan_of(campaign(weekly=(200, 200)), ), "exactly 4 whole numbers"),
@@ -847,7 +847,7 @@ def selftest() -> bool:
            shared_calls <= client["capacity"]["call"]["per_week"][0]
            and check_campaigns(fill(two_plan, client), client) == [])
     # Live 15 Dec (QuickICP 2026-12-r2): limits email 50/day, WhatsApp 35/day, skip_warmup; the AI wrote daily
-    # numbers as weekly (35/15/0 a week for max 34/14/1 a day) -> ~50 emails a week of ~250; C3 bought 60, sent 0.
+    # numbers as weekly (35/15/0 a week for max 34/14/1 a day) -> ~50 emails a week of ~300; C3 bought 60, sent 0.
     live = build_facts({**quickicp_raw, "channels": ["email", "whatsapp"], "today": date(2026, 12, 15),
                         "sending": {**quickicp_raw["sending"], "phones": [{"age_days": 2, "paused": False}],
                                     "limits": {"email_per_mailbox_day": 50, "whatsapp_per_phone_day": 35,
@@ -867,22 +867,22 @@ def selftest() -> bool:
     short = plan_of(daily_as_weekly("C1", 120, 35, 15, 34, 15), daily_as_weekly("C2", 60, 15, 15, 14, 15),
                     daily_as_weekly("C3", 60, 0, 0, 1, 1), target=12)
     said = check_campaigns(short, live)
-    expect("live replay 15 Dec: 2 weeks (from Monday 21), email 50/day = 250/week, WhatsApp 35/day = 175/week (no warm-up); the check "
+    expect("live replay 15 Dec: 2 weeks (from Monday 21), email 50/day = 300/week, WhatsApp 35/day = 210/week (no warm-up); the check "
            "flags email + WhatsApp under-use (per WEEK, not per day) and C3 buying 60 contacts with 0 sends",
-           n == 2 and (mail_day, wa_day) == (50, 35) and live["capacity"]["email"]["per_week"] == [250] * n
+           n == 2 and (mail_day, wa_day) == (50, 35) and live["capacity"]["email"]["per_week"] == [300] * n
            and any(p.startswith("email sends 100 this month") and "per WEEK" in p for p in said)
            and any(p.startswith("whatsapp sends 60 this month") for p in said)
            and any(p.startswith("C3 buys 60 contacts but sends 0") for p in said))
-    expect("impossible numbers: 100 a week at 10 a day (x 5 days = 50) is flagged",
-           any("is above max_per_day 10 (per DAY) x 5 days = 50: impossible" in p for p in check_campaigns(
+    expect("impossible numbers: 100 a week at 10 a day (x 6 days = 60) is flagged",
+           any("is above max_per_day 10 (per DAY) x 6 days = 60: impossible" in p for p in check_campaigns(
                plan_of(campaign(channels=[{"channel": "email", "weekly_sends": [50, 100, 100, 100],
                                            "max_per_day": 10}])), facts)))
     full = fill(shrink(short, live), live)
     rows = lambda name: [ch for c in full["campaigns"] for ch in c["channels"] if ch["channel"] == name]
-    expect("fill: weekly sends of all campaigns = caps x 5 (250 email, 175 WhatsApp each week), shared by C1-C3, "
+    expect("fill: weekly sends of all campaigns = caps x 6 (300 email, 210 WhatsApp each week), shared by C1-C3, "
            "no 0-send campaign, within the lead budget and the people found by each week; the check passes",
-           [sum(ch["weekly_sends"][w] for ch in rows("email")) for w in range(n)] == [5 * mail_day] * n
-           and [sum(ch["weekly_sends"][w] for ch in rows("whatsapp")) for w in range(n)] == [5 * wa_day] * n
+           [sum(ch["weekly_sends"][w] for ch in rows("email")) for w in range(n)] == [6 * mail_day] * n
+           and [sum(ch["weekly_sends"][w] for ch in rows("whatsapp")) for w in range(n)] == [6 * wa_day] * n
            and all(min(ch["weekly_sends"]) > 0 for c in full["campaigns"] for ch in c["channels"])
            and sum(c["leads"]["contacts"] for c in full["campaigns"]) <= live["lead_budget"]
            and all(sum(ch["weekly_sends"][:w + 1]) <= sum(c["leads"]["weekly_contacts"][:w + 1])
@@ -939,7 +939,7 @@ def selftest() -> bool:
     expect("no secret in the plan inputs: not in the facts, the FACTS block or the prompt (secret in a mailbox row "
            "and in the environment)",
            secret not in json.dumps(facts) and secret not in facts_text(facts) and seen and secret not in seen[0]
-           and "FACTS -- measured by code" in seen[0] and "[50, 100, 175, 250]" in seen[0]
+           and "FACTS -- measured by code" in seen[0] and "[60, 120, 210, 300]" in seen[0]
            and "cta is 'signup_link'" in seen[0] and "Revenue analysis" not in seen[0])
 
     expect("the contacts task carries its campaign's weekly_contacts (the weekly planner sizes W{n}-C{k}-CON by it)",
@@ -998,7 +998,7 @@ def selftest() -> bool:
            "was connected), code only; the mark is cleared, the campaigns and tasks stay; an old plan only loses the mark",
            said == "credentials: 2 plan(s) recalculated" and ("plan->>realism_stale", "true") in stale_db.filters
            and fresh["channel_capacity"]["email"] > 0 and STALE not in fresh
-           and fresh["realism"]["full_capacity"] == 1.7 and fresh["tasks"] == alone["tasks"]
+           and fresh["realism"]["full_capacity"] == 2.1 and fresh["tasks"] == alone["tasks"]
            and stale_db.updates[1] == {"plan": {"tasks": []}}
            and platform_approval.compulsory_problems({**fresh, "channels_source": "checklist"}, []) == [])
 
@@ -1008,11 +1008,11 @@ def selftest() -> bool:
     after = recalc({**alone, "channels": ["email"]}, lowered)
     expect("Sending limits: the mailbox's tool cap 20 a day, warm-up skipped -> 20 every week day from week 1; recalc "
            "gives a new realism + lead budget suggestion from it (code only), and the FACTS block names the limits",
-           lowered["capacity"]["email"]["per_day"] == [20, 20, 20, 20] and lowered["lead_budget"] == 400
-           and after["lead_budget_suggestion"] == 400 and after["channel_capacity"]["email"] == 400
+           lowered["capacity"]["email"]["per_day"] == [20, 20, 20, 20] and lowered["lead_budget"] == 480
+           and after["lead_budget_suggestion"] == 480 and after["channel_capacity"]["email"] == 480
            and after["realism"] != fresh["realism"] and "own daily cap in the email tool" in facts_text(lowered)
-           and new_mailbox_month(4, {"email_per_mailbox_day": 20, "skip_warmup": True}) == 1000
-           and new_mailbox_month(4) == 575)
+           and new_mailbox_month(4, {"email_per_mailbox_day": 20, "skip_warmup": True}) == 1200
+           and new_mailbox_month(4) == 690)
 
     # Live 15 Dec (quickicp-7d996e-2026-12): campaigns titled Purchase Head / Sourcing Manager / Plant Head (who
     # QuickICP's customers sell to), while the checklist's buyer personas are sales / marketing / owner roles.

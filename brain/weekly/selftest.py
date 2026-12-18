@@ -67,7 +67,7 @@ def selftest() -> bool:
     expect("calls: measured facts are used, Mon-Sat = 6 days a week",
            caps.weekly_capacity({"calls": {"call_attempt_seconds": 156, "call_gap_seconds": 86}})["call"] == 148 * 6)
     week = caps.weekly_capacity({"mailboxes": [{"age_days": 30}], "phones": [{"age_days": 30}], "leads_per_week": 200})
-    expect("weekly = daily x 5 working days, capped by the lead budget",
+    expect("weekly = daily x working days, capped by the lead budget",
            week == {"email": 200, "whatsapp": 200, "call": 200})
     expect("no mailbox / phone = 0 for that channel",
            caps.weekly_capacity({}) == {"email": 0, "whatsapp": 0, "call": 900})
@@ -264,10 +264,10 @@ def selftest() -> bool:
            both[0]["shared_by"] == 2 and idle[0]["shared_by"] == 1 and gone[0]["shared_by"] == 1)
 
     # spread: even, catch-up at most +30%, never above the daily cap
-    expect("spread 52 over 5 days = 11,11,10,10,10", caps.spread(52, 50) == [11, 11, 10, 10, 10])
-    expect("catch-up adds at most 30% a day", caps.spread(100, 50, behind=100) == [26, 26, 26, 26, 26])
-    expect("catch-up never above the daily cap", caps.spread(200, 45, behind=50) == [45] * 5)
-    expect("a week above the daily cap is cut to the cap", caps.spread(300, 50) == [50] * 5)
+    expect("spread 52 over 5 days = 11,11,10,10,10", caps.spread(52, 50, days=5) == [11, 11, 10, 10, 10])
+    expect("catch-up adds at most 30% a day", caps.spread(100, 50, days=5, behind=100) == [26, 26, 26, 26, 26])
+    expect("catch-up never above the daily cap", caps.spread(200, 45, days=5, behind=50) == [45] * 5)
+    expect("a week above the daily cap is cut to the cap", caps.spread(300, 50, days=5) == [50] * 5)
 
     # realism: target -> sends a week within capacity; verdicts; options never stop a channel
     flat = {c: {"rate": 0.005} for c in rates.CHANNELS}
@@ -726,26 +726,26 @@ def campaign_weeks() -> None:
            list(by) == ["W1-C1-ACC", "W1-C1-CON", "W1-C1-EMAIL-A", "W1-C1-EMAIL-B", "W1-C2-ACC", "W1-C2-CON",
                         "W1-C2-EMAIL-A", "W1-C2-EMAIL-B", "W1-C2-CALL-A", "W1-C2-CALL-B"])
     emails = sum(count(by[t]["target"]) for t in by if "-EMAIL-" in t)
-    expect("shared caps: the week's plan wants 200 + 200 emails, ONE mailbox sends 250 -> 125 / 125 pro rata, "
-           "never over-booked", emails == 250 and w1["channels"]["C1-EMAIL"]["size"] == 125
-           and w1["channels"]["C2-EMAIL"]["size"] == 125 and by["W1-C1-EMAIL-A"]["target"] == "63 emails")
+    expect("shared caps: the week's plan wants 200 + 200 emails, ONE mailbox sends 300 (Mon-Sat) -> 150 / 150 pro rata, "
+           "never over-booked", emails == 300 and w1["channels"]["C1-EMAIL"]["size"] == 150
+           and w1["channels"]["C2-EMAIL"]["size"] == 150 and by["W1-C1-EMAIL-A"]["target"] == "75 emails")
     two = CampaignReads()
     two.mailboxes = [{"age_days": 60}, {"age_days": 60}]
     both = planner.plan_customer("acme", two, date(2026, 12, 14))
-    expect("every connected mailbox counts (caps.one_mailbox removed): 2 mailboxes = 500 a week; the 200 + 200 are "
+    expect("every connected mailbox counts (caps.one_mailbox removed): 2 mailboxes = 600 a week; the 200 + 200 are "
            "then held only by the week's lead budget (333 people): 166 / 166",
-           both["capacity"]["email"] == 500 and both["channels"]["C1-EMAIL"]["size"] == 166
+           both["capacity"]["email"] == 600 and both["channels"]["C1-EMAIL"]["size"] == 166
            and both["channels"]["C2-EMAIL"]["size"] == 166)
     expect("sizes from the campaign's own weekly numbers (week 2 of the plan): C2 calls 100, C2 people 150, C1 people "
-           "= its biggest send 125",
+           "= its biggest send 150",
            by["W1-C2-CALL-A"]["target"] == "50 calls" and by["W1-C2-CON"]["target"] == "150 contacts"
-           and by["W1-C1-CON"]["target"] == "125 contacts")
+           and by["W1-C1-CON"]["target"] == "150 contacts")
     sized = CampaignReads()                               # campaigns.fill sized C1's accounts at 0.7 a company
     sized.task_rows[0]["work_order"]["weekly_accounts"] = [143] * 4
     acc = {wo["task_id"]: wo for wo in planner.plan_customer("acme", sized, date(2026, 12, 14))["add"]}
-    expect("a plan's weekly_accounts keeps its people per company (C1: 400 of 572 -> 125 people = 179 accounts, not "
-           "the guess 2 = 63); C2 without it keeps the guess",
-           by["W1-C1-ACC"]["target"] == "63 accounts" and acc["W1-C1-ACC"]["target"] == "179 accounts"
+    expect("a plan's weekly_accounts keeps its people per company (C1: 400 of 572 -> 150 people = 215 accounts, not "
+           "the guess 2 = 75); C2 without it keeps the guess",
+           by["W1-C1-ACC"]["target"] == "75 accounts" and acc["W1-C1-ACC"]["target"] == "215 accounts"
            and acc["W1-C2-ACC"]["target"] == by["W1-C2-ACC"]["target"])
     expect("each campaign's outreach waits for its own contacts; its versions are its messages A / B",
            by["W1-C2-CALL-B"]["depends_on"] == ["W1-C2-CON"] and by["W1-C1-CON"]["depends_on"] == ["W1-C1-ACC"]
@@ -755,10 +755,10 @@ def campaign_weeks() -> None:
            sorted(t["task_id"] for t in w1["replace"]["tasks"]) == sorted(t["task_id"] for t in reads.task_rows))
 
     tight = CampaignReads()
-    tight.mailboxes = [{"age_days": 3}]                   # a new mailbox: 10 a day = 50 a week for every campaign
+    tight.mailboxes = [{"age_days": 3}]                   # a new mailbox: 10 a day = 60 a week (Mon-Sat) for every campaign
     small = planner.plan_customer("acme", tight, date(2026, 12, 14))
-    expect("shared caps: a warming mailbox (50 a week) is shared 25 / 25 by the two campaigns",
-           [small["channels"][k]["size"] for k in ("C1-EMAIL", "C2-EMAIL")] == [25, 25])
+    expect("shared caps: a warming mailbox (60 a week) is shared 30 / 30 by the two campaigns",
+           [small["channels"][k]["size"] for k in ("C1-EMAIL", "C2-EMAIL")] == [30, 30])
 
     # W2: the winner and the ladder per campaign + channel
     for i, wo in enumerate(w1["add"]):

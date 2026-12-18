@@ -740,7 +740,7 @@ def build_launch_request(rows: list[dict], *, understanding: dict, work_order: d
         "emails": [email.model_dump() for email in content.emails],
         "schedule": {
             "timezone": "Asia/Kolkata",
-            "weekdays": [1, 2, 3, 4, 5],
+            "weekdays": [1, 2, 3, 4, 5, 6],   # Mon-Sat (Saturday added 2026-12-18)
             "window_start_local": TIMING_WINDOWS.get(work_order.get("timing"), ("09:30:00",))[0],
             "window_end_local": "17:30:00",
             "daily_limit": daily_limit(mailbox_ids_setting()),

@@ -377,7 +377,7 @@ def build_request(customer: str, recipients: list[dict], messages: list[str], de
         "recipients": out,
         "schedule": {
             "timezone": "Asia/Kolkata",
-            "weekdays": [1, 2, 3, 4, 5],
+            "weekdays": [1, 2, 3, 4, 5, 6],   # Mon-Sat (Saturday added 2026-12-18)
             "window_start_local": "09:30:00",
             "window_end_local": "17:30:00",
             "daily_limit": campaign_daily_limit(),
