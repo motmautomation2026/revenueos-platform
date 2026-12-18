@@ -426,7 +426,8 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   ceiling: mailbox `cap` = `brain_email_mailboxes.daily_cap` (the tool's tenant_rate_policies), phone `cap_25h` =
   `whatsapp_devices.daily_limit`; unread = `tool_fallback` (`facts.ceilings` says which). Launches: email `daily_limit` =
   owner per mailbox x mailboxes handed over; WhatsApp per campaign = min(30, owner per phone) (`SENDING_LIMITS` env from
-  run_for).
+  run_for), plus `schedule.phone_daily_limit` = owner per phone for the whole number (the WhatsApp tool keeps every
+  campaign on that number under it, branch wa-spread-day; an older tool ignores the field).
 - **Warm-up by real history** (`brain_sender_history`, 0024): an address / phone that sent (any project) before its
   current record existed = `sent_before` -> no warm-up. Unreadable = warms up.
 - **Shared sender**: a mailbox address / phone used by other projects is split only with those having an ACTIVE run

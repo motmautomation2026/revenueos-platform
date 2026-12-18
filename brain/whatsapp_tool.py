@@ -84,6 +84,13 @@ def campaign_daily_limit() -> int:
     from sending_limits import CONFIG, env_limits
     return min(CONFIG["whatsapp"]["per_campaign_day"], env_limits()["whatsapp_per_phone_day"])
 
+
+def phone_daily_limit() -> int:
+    """The owner's per-phone Sending limit (Credentials tab), for the whole number: the tool keeps all campaigns on that
+    number under it. A tool that does not know the field ignores it."""
+    from sending_limits import env_limits
+    return env_limits()["whatsapp_per_phone_day"]
+
 def _base() -> str:
     url = (os.getenv("WHATSAPP_URL") or "").strip()
     if not url:
@@ -374,6 +381,7 @@ def build_request(customer: str, recipients: list[dict], messages: list[str], de
             "window_start_local": "09:30:00",
             "window_end_local": "17:30:00",
             "daily_limit": campaign_daily_limit(),
+            "phone_daily_limit": phone_daily_limit(),
         },
     }
     if device is not None and str(device) != "":

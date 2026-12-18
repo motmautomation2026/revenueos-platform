@@ -58,6 +58,8 @@ def selftest() -> bool:
                "the owner's per phone"] = (
             email_tool.daily_limit(["a", "b"]) is None and email_tool.daily_limit([]) is None
             and whatsapp_tool.campaign_daily_limit() == 12)
+        checks["launch: the owner's per-phone limit goes to the WhatsApp tool for the whole number"] = (
+            whatsapp_tool.build_request("selftest", [], [])["schedule"]["phone_daily_limit"] == 12)
         os.environ.pop("SENDING_LIMITS")
         checks["launch defaults: no email campaign limit, WhatsApp 30 per campaign"] = (
             email_tool.daily_limit(["a"]) is None and whatsapp_tool.campaign_daily_limit() == 30)
