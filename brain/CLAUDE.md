@@ -453,6 +453,11 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   `You can sign up here: <link>`); signed with the sender's name (`SMTP_DISPLAY_NAME`, else `Team <display>`).
   Samples without the link (`sample_problems(..., link)`) go back to the tool by code (one feedback per batch, key
   `<ref>:feedback:link:<batch>`, counts as a round) before anyone sees them; no rounds left = shown with failed checks.
+- **Engine v2 samples** (the samples reply says `engine: "v2"`; no field = v1, checks unchanged): `v2_sample_problems`
+  checks only subject/body not empty, `product.signup_url` present exactly as `link_policy` says, the body ends with
+  `product.sign_off` (else "Regards,\n<name>"), no never_say, and the FINAL email's state OK + no `failure_codes`.
+  No CTA / must_mention. An AI draft the tool replaced by an approved email is valid: its codes come as
+  `rejected_draft_codes` (info) and the card's "for" line says "(approved email: <why>...)" (E2e, 2026-12-18).
 
 ## Accounts reuse per campaign (2026-12-15)
 
@@ -509,7 +514,12 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   Saved: `own_company_name`, `own_company_domain`, `company_match` (sql/006). A website that gave only people of one
   other firm -> `website_other_firm` on our company row; never searched again.
 - **Every channel uses `company_match.effective_company`**: the person's own name unless MATCH; MISMATCH never takes
-  our record's industry. Email re-decides a missing decision in `fetch_people` (second guard).
+  our record's industry or website (their `own_company_domain`, or none). Email re-decides a missing decision in
+  `fetch_people` (second guard).
+- **Email recipients use the CURRENT `company_match`** (`email_tool.current_match_rows`, in `recipients_for`, so every
+  launch and rerun of an old contacts list): MISMATCH is left out unless `mismatch_drop_reason` keeps them (own
+  industry fits, map only, no LLM) and their own name is known (E2e, 2026-12-18: a rerun reuses a done T4's
+  `people_ids` and nothing at launch re-checked them; 4 of 20 were MISMATCH). WhatsApp / calls do not drop yet.
 - Backfill: `python tools/backfill_own_company.py` (dry run, works before sql/006; prints the generic words, counts
   per customer and every distinct SAME_GROUP / MISMATCH pair with keep / drop by the SAME rule; an unrated industry
   shows "RATE FIRST" + the AI calls / tokens / estimated cost; `--rate` makes that rating (LLM, "run it") into the

@@ -512,8 +512,36 @@ def test_inboxes() -> list[str]:
     return inboxes
 
 
+def current_match_rows(rows: list[dict], industry_items: dict | None = None) -> list[dict]:
+    """The rows a campaign may use, by each person's CURRENT company_match (read with the rows, so a rerun of
+    an old contacts list is judged again): a MISMATCH person (works at another firm than our record) is left
+    out unless their own industry fits this customer (company_match.mismatch_drop_reason, the people judge's
+    rule) AND their own company name is known; a kept one gets their own name and website (effective_company).
+    No LLM call: an industry the map has not rated is not a fit."""
+    from company_match import MISMATCH, mismatch_drop_reason
+    if not any(row.get("company_match") == MISMATCH for row in rows):
+        return rows
+    if industry_items is None:
+        from validator import load_map
+        industry_items = load_map("industry")["items"]
+    from validator import PASS_SCORE
+    kept = []
+    for row in rows:
+        if row.get("company_match") == MISMATCH:
+            why = (mismatch_drop_reason(row.get("industry"), industry_items, PASS_SCORE)
+                   or (None if (row.get("own_company_name") or "").strip() else "their own company name is unknown"))
+            if why:
+                print(f"  Left out {row.get('full_name')}: works at another firm than "
+                      f"'{(row.get('company') or {}).get('company_name')}'; {why}.")
+                continue
+        kept.append(row)
+    return kept
+
+
 def recipients_for(rows: list[dict], run_tag: str) -> list[tuple]:
-    """(person row id, recipient) pairs. TEST_MODE: first TEST_HP_COUNT people on '+' team addresses."""
+    """(person row id, recipient) pairs. TEST_MODE: first TEST_HP_COUNT people on '+' team addresses.
+    A wrong-company (MISMATCH) person is dropped or named correctly first (current_match_rows)."""
+    rows = current_match_rows(rows)
     if TEST_MODE:
         inboxes = test_inboxes()
         return [(row.get("id"), to_recipient(row, plus_address(inboxes[i % len(inboxes)], f"hp{run_tag}{i}")))
@@ -909,7 +937,10 @@ def sample_people(reply: dict) -> list[dict]:
         preheader, rest = split_preheader(e.get("body_html") or "")
         return {"number": number, "state": e.get("state"), "subject": e.get("subject"),
                 "preheader": e.get("preheader") or preheader, "body_html": rest,
-                "fallback_used": e.get("fallback_used"), "failure_codes": e.get("failure_codes") or []}
+                "fallback_used": e.get("fallback_used"), "failure_codes": e.get("failure_codes") or [],
+                # engine v2 only: an approved email was sent (and why), the AI draft it replaced
+                "score": e.get("score"), "approved_email_used": bool(e.get("approved_email_used")),
+                "approved_why": e.get("approved_why"), "rejected_draft_codes": e.get("rejected_draft_codes") or []}
     if samples_shape(reply) == "new":
         return [{"name": r.get("first_name") or "", "company": r.get("company") or "", "title": r.get("title") or "",
                  "emails": [email(e, e.get("email_number")) for e in r.get("emails") or []]}
@@ -924,10 +955,28 @@ def who(person: dict) -> str:
     return f"{person['name']}{', ' + person['title'] if person['title'] else ''} at {person['company']}"
 
 
+APPROVED_WHY = {"thin": "no usable website fact", "follow_up": "follow-ups are approved emails",
+                "draft_rejected": "the AI draft failed the checks"}
+
+
+def approved_note(e: dict) -> str:
+    """' (approved email: <why>[; rejected draft: codes])' when the tool sent one of the project's approved
+    emails, else ''. Shown after the person's name on the card (the card shows 'for' as it is)."""
+    if not e.get("approved_email_used"):
+        return ""
+    why = APPROVED_WHY.get(e.get("approved_why"), e.get("approved_why") or "")
+    rejected = e.get("rejected_draft_codes") or []
+    return (f" (approved email{': ' + why if why else ''}"
+            + (f"; rejected AI draft: {', '.join(rejected)}" if rejected else "") + ")")
+
+
 def flat_samples(reply: dict) -> list[dict]:
-    """What the person is shown, for both shapes: [{'for', 'email', 'subject', 'preheader', 'text'}], per person."""
-    return [{"for": who(person), "email": e["number"], "subject": e["subject"], "preheader": e["preheader"],
-             "text": plain_text(e["body_html"])}
+    """What the person is shown, for both shapes: [{'for', 'email', 'subject', 'preheader', 'text'}], per person.
+    v2: 'for' says when an approved email was used, and the same facts come as fields."""
+    return [{"for": who(person) + approved_note(e), "email": e["number"], "subject": e["subject"],
+             "preheader": e["preheader"], "text": plain_text(e["body_html"]),
+             **({"approved_email_used": True, "approved_why": e["approved_why"],
+                 "rejected_draft_codes": e["rejected_draft_codes"]} if e["approved_email_used"] else {})}
             for person in sample_people(reply) for e in person["emails"]]
 
 
@@ -935,8 +984,66 @@ def compact(text: str) -> str:
     return " ".join((text or "").split()).lower()
 
 
+def sign_off_of(product: dict) -> str:
+    """The sign-off the tool's engine v2 ends every email with: the product data's sign_off, else 'Regards,' +
+    the product name (the tool's engine_v2.sign_off_text, from config only)."""
+    own = (product.get("sign_off") or "").strip()
+    name = (product.get("name") or "").strip()
+    return own or (f"Regards,\n{name}" if name else "Regards,")
+
+
+def v2_sample_problems(reply: dict, body: dict) -> list[str]:
+    """
+    Our checks on engine v2 samples (no CTA or must_mention: v2 writes neither). All from the request's
+    config (objective + product), one readable line per problem:
+        empty        subject and body are not empty
+        link         the product's signup_url is in the email exactly when link_policy says so
+                     (all: every email; follow_ups: email 2+; none: never)
+        sign-off     the body ends with the configured sign_off
+        never_say    NEVER_SAY_DEFAULTS + the request's never_say: subject, preheader and body
+        tool state   the FINAL email's state is 'OK' with no failure_codes (a rejected AI draft replaced by an
+                     approved email is information, never a failure)
+    """
+    objective = body.get("objective") or {}
+    product = objective.get("product") or {}
+    url = (product.get("signup_url") or "").strip()
+    policy = product.get("link_policy") or "none"
+    sign_off = compact(sign_off_of(product))
+    never_say = list(dict.fromkeys(p.strip().lower() for p in NEVER_SAY_DEFAULTS + (objective.get("never_say") or [])
+                                   if p.strip()))
+    problems = []
+    for person in sample_people(reply):
+        for e in person["emails"]:
+            where = f"{person['name'] or person['company'] or 'a recipient'} (email {e['number']})"
+            if e["state"] != "OK" or e["failure_codes"]:
+                problems.append(f"{where}: the tool reports state '{e['state']}', issues {e['failure_codes']}")
+                continue
+            text = plain_text(e["body_html"])
+            if not (e["subject"] or "").strip():
+                problems.append(f"{where}: the subject is empty")
+            if not text.strip():
+                problems.append(f"{where}: the body is empty")
+                continue
+            if url:
+                wanted = policy == "all" or (policy == "follow_ups" and (e["number"] or 1) > 1)
+                there = url in text or url in (e["body_html"] or "")
+                if wanted and not there:
+                    problems.append(f"{where}: {LINK_MISSING} ({url}, link_policy {policy})")
+                elif there and not wanted:
+                    problems.append(f"{where}: the sign-up link should not be in this email (link_policy {policy})")
+            if not compact(text).endswith(sign_off):
+                problems.append(f"{where}: does not end with the sign-off '{sign_off_of(product)}'")
+            fields = {"subject": e["subject"] or "", "preheader": e["preheader"] or "", "body": text}
+            for field, value in fields.items():
+                for phrase in never_say:
+                    if phrase_pattern(phrase).search(value):
+                        problems.append(f"{where}: never_say '{phrase}' in {field}")
+    return problems
+
+
 def sample_problems(reply: dict, body: dict, link: str = "") -> list[str]:
     """
+    v2 samples (the reply says engine 'v2') -> v2_sample_problems. No engine field = v1, these checks:
     Our checks on every sample of a NEW-shape batch (code, no LLM). One readable line per problem, e.g.
     "Rahul (email 2): never_say 'guaranteed' in body". Empty = nothing found.
         never_say    NEVER_SAY_DEFAULTS + the request's never_say, whole phrases: subject, preheader AND body
@@ -947,6 +1054,8 @@ def sample_problems(reply: dict, body: dict, link: str = "") -> list[str]:
         tool state   state exactly 'OK' (not PENDING / FAILED) and no failure_codes
         link         an own product's sign-up link (link) is in the body, written out or as a link
     """
+    if reply.get("engine") == "v2":
+        return v2_sample_problems(reply, body)
     objective = body.get("objective") or {}
     never_say = list(dict.fromkeys(p.strip().lower() for p in NEVER_SAY_DEFAULTS + (objective.get("never_say") or [])
                                    if p.strip()))

@@ -179,7 +179,8 @@ def mismatch_drop_reason(industry: str | None, industry_items: dict, pass_score:
 
 def effective_company(person: dict, company: dict) -> dict:
     """The company fields every channel uses for a person: our record, with the person's OWN name when it
-    differs (SAME_GROUP / MISMATCH), and for a MISMATCH never our record's industry (it is another firm's)."""
+    differs (SAME_GROUP / MISMATCH), and for a MISMATCH never our record's industry or website (they are
+    another firm's): the person's own domain, or no website."""
     own = (person.get("own_company_name") or "").strip()
     decision = person.get("company_match")
     if not own or decision == MATCH or squash(own) == squash(company.get("company_name")):
@@ -187,7 +188,8 @@ def effective_company(person: dict, company: dict) -> dict:
     if decision == SAME_GROUP:
         industry = company.get("industry")
     elif decision == MISMATCH:
-        industry = person.get("industry")
+        domain = clean_domain(person.get("own_company_domain"))
+        return {**company, "company_name": own, "industry": person.get("industry"), "website": domain or None}
     else:                                   # not decided yet: the person's own industry first
         industry = person.get("industry") or company.get("industry")
     return {**company, "company_name": own, "industry": industry}
@@ -304,6 +306,13 @@ def selftest() -> None:
                                 "industry": "Software Development"}, record)
     expect("MISMATCH: own name and own industry", webtel["company_name"] == "Webtel Electrosoft"
            and webtel["industry"] == "Software Development")
+    own_site = effective_company({"own_company_name": "TUV SUD", "company_match": MISMATCH,
+                                  "own_company_domain": "https://www.tuvsud.com/in"}, record)
+    expect("MISMATCH: never our record's website (their own domain, or none)",
+           own_site["website"] == "tuvsud.com" and webtel["website"] is None)
+    expect("SAME_GROUP / MATCH keep our record's website",
+           effective_company({"own_company_name": "Escorts Kubota Limited", "company_match": SAME_GROUP}, record)
+           ["website"] == "webtel.in")
     kubota = effective_company({"own_company_name": "Escorts Kubota Limited", "company_match": SAME_GROUP,
                                 "industry": "Executive Offices"}, record)
     expect("SAME_GROUP: own name, our industry", kubota["company_name"] == "Escorts Kubota Limited"

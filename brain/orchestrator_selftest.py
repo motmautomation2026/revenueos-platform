@@ -98,7 +98,7 @@ def selftest() -> bool:
         with network_guard() as blocked:
             print("\nList clean selftest (list_clean.py)")
             results = [list_clean.selftest(), selftest_load(), selftest_replace_older(), selftest_weekly_live(), selftest_weekly_gates(), selftest_weekly_anvixa_dec(), selftest_run(), selftest_tools(), selftest_contacts(),
-                       selftest_email(), selftest_calls(), selftest_5a(), selftest_5b(), selftest_close(),
+                       selftest_email(), selftest_email_e2e(), selftest_calls(), selftest_5a(), selftest_5b(), selftest_close(),
                        selftest_rerun(), selftest_run_data(), selftest_percent(), selftest_network(),
                        selftest_manual_tools(), selftest_imports()]
         print(f"\nNetwork guard: {len(blocked)} call(s) outside Supabase attempted (blocked): {blocked}")

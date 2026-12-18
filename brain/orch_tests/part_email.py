@@ -963,3 +963,141 @@ def selftest_email() -> bool:
         ok = ok and not left
     print("ORCHESTRATOR SELFTEST (email) OK" if ok else "ORCHESTRATOR SELFTEST (email) FAILED")
     return ok
+
+
+def selftest_email_e2e() -> bool:
+    """E2e (pure, no runs, no network): engine v2 sample checks (A), and wrong-company people when a campaign's
+    recipients are built, reruns included (E)."""
+    import email_tool
+    import validator
+    from email_tool import CampaignContent, Objective, ReferenceEmail
+    print("\nOrchestrator EMAIL E2e selftest (v2 sample checks, MISMATCH recipients)")
+    url = "https://app.example.test/signup"
+    product = {"name": "QuickICP", "signup_url": url, "link_policy": "follow_ups", "sign_off": "Regards,\nNaitik"}
+    # The live e2-4 request: the v1 CTA and must_mention are still in the objective; v2 must not check them.
+    request = {"objective": {"cta": f"Want to try it? Sign up here: {url}",
+                             "must_mention": ["AI prospecting", "industrial sales"], "never_say": ["guaranteed"],
+                             "product": product}}
+
+    def mail(number, *, link=None, sign_off="Regards,<br>Naitik", subject="Which tractor makers buy next?",
+             text="Your team supplies 14 OEMs. Which state is next?", **extra):
+        link = (number > 1) if link is None else link
+        body = (f"<p>Hi Amit,</p><p>{text}</p>" + (f"<p>Try it free: {url}</p>" if link else "")
+                + (f"<p>{sign_off}</p>" if sign_off else ""))
+        return {"email_number": number, "state": "OK", "subject": subject, "body_html": body,
+                "fallback_used": False, "failure_codes": [], **extra}
+
+    def reply(*emails, engine="v2"):
+        out = {"batch_id": "b1", "recipients": [{"first_name": "Amit", "company": "Ideas", "title": "Director",
+                                                  "emails": list(emails)}]}
+        return {**out, "engine": engine} if engine else out
+
+    ok = False
+    try:
+        good = reply(mail(1), mail(2), mail(3))
+        expect("A1 v2: the real e2-4 samples (no old CTA, no must_mention phrases) pass; the v1 CTA and must_mention "
+               "are not checked", email_tool.sample_problems(good, request, url) == [])
+        v1_problems = email_tool.sample_problems(reply(mail(1), engine=None), request, url)
+        expect("A2 no engine field = v1, exactly as before: the CTA and must_mention are checked",
+               any("call to action" in p for p in v1_problems)
+               and any("must mention 'AI prospecting'" in p for p in v1_problems)
+               and email_tool.sample_problems(reply(mail(1), engine="v1"), request, url) == v1_problems)
+        link_problems = email_tool.sample_problems(reply(mail(1, link=True), mail(2, link=False)), request)
+        expect("A3 v2 link_policy follow_ups: a link in email 1 and none in email 2 are both problems",
+               link_problems == ["Amit (email 1): the sign-up link should not be in this email (link_policy follow_ups)",
+                                 f"Amit (email 2): {email_tool.LINK_MISSING} ({url}, link_policy follow_ups)"])
+        every = {"objective": {**request["objective"], "product": {**product, "link_policy": "all"}}}
+        never = {"objective": {**request["objective"], "product": {**product, "link_policy": "none"}}}
+        expect("A4 v2 link_policy all needs the link in every email; none in no email",
+               email_tool.sample_problems(reply(mail(1, link=True)), every) == []
+               and email_tool.sample_problems(reply(mail(1)), every)[0].endswith("link_policy all)")
+               and email_tool.sample_problems(reply(mail(2, link=False)), never) == [])
+        default = {"objective": {**request["objective"], "product": {**product, "sign_off": ""}}}
+        expect("A5 v2 sign-off: the configured one, else 'Regards,' + the product name; another ending is a problem",
+               email_tool.sample_problems(reply(mail(1, sign_off="Best,<br>John")), request)
+               == ["Amit (email 1): does not end with the sign-off 'Regards,\nNaitik'"]
+               and email_tool.sample_problems(reply(mail(1, sign_off="Regards,<br>QuickICP")), default) == [])
+        expect("A6 v2 never_say, empty subject and empty body are problems",
+               email_tool.sample_problems(reply(mail(1, text="Results guaranteed. Which state?")), request)
+               == ["Amit (email 1): never_say 'guaranteed' in body"]
+               and email_tool.sample_problems(reply(mail(1, subject="")), request)
+               == ["Amit (email 1): the subject is empty"])
+        failed = mail(2, state="FAILED", failure_codes=["no_unused_approved_email"], body_html="")
+        expect("A7 v2: a FINAL email that failed blocks, with the tool's code (no approved email left)",
+               email_tool.sample_problems(reply(mail(1), failed), request)
+               == ["Amit (email 2): the tool reports state 'FAILED', issues ['no_unused_approved_email']"])
+        replaced = mail(1, approved_email_used=True, approved_why="draft_rejected",
+                        rejected_draft_codes=["banned_word", "too_short"], score=90)
+        shown = email_tool.flat_samples(reply(replaced, mail(2, approved_email_used=True, approved_why="follow_up")))
+        expect("A8 v2: an AI draft that failed twice and was replaced by an approved email is a VALID sample (its codes "
+               "are information only), and the card says an approved email was used and why",
+               email_tool.sample_problems(reply(replaced), request) == []
+               and shown[0]["for"] == "Amit, Director at Ideas (approved email: the AI draft failed the checks; "
+                                      "rejected AI draft: banned_word, too_short)"
+               and shown[0]["approved_email_used"] and shown[0]["rejected_draft_codes"] == ["banned_word", "too_short"]
+               and shown[1]["for"].endswith("(approved email: follow-ups are approved emails)")
+               and "approved_email_used" not in email_tool.flat_samples(good)[0]
+               and email_tool.flat_samples(good)[0]["for"] == "Amit, Director at Ideas")
+
+        # E. wrong-company people: the CURRENT company_match decides when the recipients are built (reruns too)
+        items = {"automobiles": {"score": 80}, "testing services": {"score": 20}}
+        klaus = {"company_name": "KLAUS Multiparking", "website": "klausmultiparking.in", "industry": "parking"}
+
+        def person(pid, match, industry="", own="", domain="", email=None):
+            return {"id": pid, "full_name": f"Person {pid}", "email": email or f"p{pid}@x{pid}.test",
+                    "job_position": "Sales Head", "location": "Pune, Maharashtra, India", "industry": industry,
+                    "own_company_name": own, "own_company_domain": domain, "company_match": match,
+                    "company": dict(klaus)}
+        rows = [person(1, "MATCH"),
+                person(2, "MISMATCH", "testing services", "TUV SUD", "tuvsud.com", "a@tuvsud.com"),
+                person(3, "MISMATCH", "automobiles", "Logix Auto", "logix.in", "b@logix.in"),
+                person(4, "MISMATCH", "automobiles", "", "", "c@other.in"),
+                person(5, "MISMATCH", "unrated industry", "Other", "other.in"),
+                person(6, "MISMATCH", "automobiles", "No Site Ltd", "")]
+        kept = email_tool.current_match_rows(rows, items)
+        expect("E1 MISMATCH: dropped unless their own industry fits AND their own name is known (unfit, unrated or "
+               "nameless -> left out); MATCH kept", [r["id"] for r in kept] == [1, 3, 6])
+        logix, nosite = email_tool.to_recipient(kept[1], "b@logix.in"), email_tool.to_recipient(kept[2], "x@y.in")
+        expect("E2 a kept MISMATCH person is sent with their OWN name and website, never our record's (no own "
+               "domain -> no website); MATCH keeps our record",
+               logix["company"] == "Logix Auto" and logix["company_website"] == "https://logix.in"
+               and logix["company_industry"] == "automobiles"
+               and nosite["company"] == "No Site Ltd" and "company_website" not in nosite
+               and email_tool.to_recipient(kept[0], "p1@x1.test")["company"] == "KLAUS Multiparking"
+               and email_tool.current_match_rows(rows[:1], None) == rows[:1])   # no MISMATCH: no map read
+
+        saved_env = {name: os.environ.get(name) for name in ("EMAIL_TOOL_USER_EMAIL", "CLIENT_REFERENCE",
+                                                             "EMAIL_CAMPAIGN_TYPE", "EMAIL_PRODUCT")}
+        saved_test_mode, real_load_map = email_tool.TEST_MODE, validator.load_map
+        try:
+            os.environ.update({"EMAIL_TOOL_USER_EMAIL": "selftest@test.example", "CLIENT_REFERENCE": "selftest",
+                               "EMAIL_CAMPAIGN_TYPE": "STANDARD", "EMAIL_PRODUCT": "{}"})
+            email_tool.TEST_MODE = False
+            validator.load_map = lambda kind: {"items": items}
+            content = CampaignContent(
+                campaign_name="x", campaign_description="x",
+                objective=Objective(objective="o", offer="o", cta="c?", target="t", problem_solved="p", tone="t",
+                                    must_mention=[], never_say=[]),
+                emails=[ReferenceEmail(subject="Hi {{company}}", preheader="p", wait_days_before=0,
+                                       body_html="<p>Hi {{first_name}},</p><p>c?</p>")])
+            # A rerun: the old contacts list (ids 1-6), read again with today's company_match.
+            body, ids = email_tool.build_launch_request(rows, understanding={"customer_name": "Selftest"},
+                                                        work_order={}, write=lambda: content)
+            sites = {r["email"]: r.get("company_website") for r in body["recipients"]}
+            expect("E3 build_launch_request (every launch and rerun): the wrong-company people are left out, the kept "
+                   "one is named and linked as their own firm; person ids follow",
+                   ids == [1, 3, 6] and sites == {"p1@x1.test": "https://klausmultiparking.in",
+                                                  "b@logix.in": "https://logix.in", "p6@x6.test": None}
+                   and not any("tuvsud" in r["email"] for r in body["recipients"]))
+        finally:
+            email_tool.TEST_MODE, validator.load_map = saved_test_mode, real_load_map
+            for name, value in saved_env.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+        ok = True
+    except AssertionError as error:
+        print(f"  FAIL  {error}")
+    print("ORCHESTRATOR SELFTEST (email E2e) OK" if ok else "ORCHESTRATOR SELFTEST (email E2e) FAILED")
+    return ok
