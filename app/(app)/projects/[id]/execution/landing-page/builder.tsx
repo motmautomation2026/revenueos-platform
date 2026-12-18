@@ -22,6 +22,8 @@ const primaryButton =
 const inputClass =
   "rounded-lg border bg-background px-3 py-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
 
+type Prefill = { companyName: string; websiteUrl: string; prompt: string };
+
 export function LandingBuilder({
   projectId,
   linked,
@@ -29,6 +31,7 @@ export function LandingBuilder({
   projects,
   stages,
   toolUrl,
+  prefill,
 }: {
   projectId: string;
   linked: boolean;
@@ -36,9 +39,11 @@ export function LandingBuilder({
   projects: ProjectOption[];
   stages: readonly string[];
   toolUrl: string;
+  /** Defaults pulled from the project (lib/brain/builder-prefill): the owner can still edit them. */
+  prefill?: Prefill;
 }) {
   if (!linked) return <SetupAccount projectId={projectId} toolUrl={toolUrl} />;
-  return <BuildForm projectId={projectId} accountEmail={accountEmail} projects={projects} stages={stages} />;
+  return <BuildForm projectId={projectId} accountEmail={accountEmail} projects={projects} stages={stages} prefill={prefill} />;
 }
 
 function SetupAccount({ projectId, toolUrl }: { projectId: string; toolUrl: string }) {
@@ -88,18 +93,20 @@ function BuildForm({
   accountEmail,
   projects,
   stages,
+  prefill,
 }: {
   projectId: string;
   accountEmail: string | null;
   projects: ProjectOption[];
   stages: readonly string[];
+  prefill?: Prefill;
 }) {
   const router = useRouter();
   const [mode, setMode] = useState<"new" | "update">(projects.length ? "update" : "new");
   const [targetProjectId, setTargetProjectId] = useState(projects[0]?.id ?? "");
-  const [prompt, setPrompt] = useState("");
-  const [companyName, setCompanyName] = useState("");
-  const [websiteUrl, setWebsiteUrl] = useState("");
+  const [prompt, setPrompt] = useState(prefill?.prompt ?? "");
+  const [companyName, setCompanyName] = useState(prefill?.companyName ?? "");
+  const [websiteUrl, setWebsiteUrl] = useState(prefill?.websiteUrl ?? "");
   const [theme, setTheme] = useState("");
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);

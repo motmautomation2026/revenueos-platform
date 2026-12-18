@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { ExternalLink } from "lucide-react";
 import { requireProject } from "@/lib/auth";
 import { loadLandingPage, LP_STAGES } from "@/lib/brain/landingpage";
+import { loadBuilderPrefill } from "@/lib/brain/builder-prefill";
 import { lpPreview } from "@/lib/brain/landingpage-tool";
 import { EmptyTool, SectionTitle, StatTile, dateTime, number } from "@/components/brain/parts";
 import { cn } from "@/lib/utils";
@@ -24,7 +25,7 @@ function reachedStage(stage: string | null, target: string): boolean {
 export default async function LandingPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const { project } = await requireProject(id);
-  const lp = await loadLandingPage(project.id);
+  const [lp, prefill] = await Promise.all([loadLandingPage(project.id), loadBuilderPrefill(project.id)]);
 
   // The most recent page that has been built (reached preview_ready, not failed) — its preview is
   // shown inline by default below, so the user sees the page without clicking anything.
@@ -61,6 +62,7 @@ export default async function LandingPage({ params }: { params: Promise<{ id: st
         projects={lp.projects.map((p) => ({ id: p.id, companyName: p.companyName }))}
         stages={LP_STAGES}
         toolUrl={TOOL_URL}
+        prefill={prefill}
       />
 
       {lp.projects.length === 0 ? (

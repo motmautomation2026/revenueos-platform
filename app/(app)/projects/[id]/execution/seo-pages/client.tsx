@@ -75,17 +75,20 @@ export function CreatePseoProject({
   projectId,
   accountEmail,
   landings,
+  prefill,
 }: {
   projectId: string;
   accountEmail: string | null;
   landings: PseoLandingOption[];
+  /** Defaults pulled from the project (lib/brain/builder-prefill): the owner can still edit them. */
+  prefill?: { companyName: string; websiteUrl: string };
 }) {
   const router = useRouter();
   const hasLandings = landings.length > 0;
   const [mode, setMode] = useState<"landing" | "url">(hasLandings ? "landing" : "url");
   const [landingId, setLandingId] = useState(landings[0]?.id ?? "");
-  const [websiteUrl, setWebsiteUrl] = useState("");
-  const [companyName, setCompanyName] = useState("");
+  const [websiteUrl, setWebsiteUrl] = useState(prefill?.websiteUrl ?? "");
+  const [companyName, setCompanyName] = useState(prefill?.companyName ?? "");
   const [aiProvider, setAiProvider] = useState("openai");
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);

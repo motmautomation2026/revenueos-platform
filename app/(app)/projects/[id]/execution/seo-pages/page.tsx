@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Check, ExternalLink, FileSearch, Globe, TriangleAlert } from "lucide-react";
 import { requireProject } from "@/lib/auth";
 import { loadPseo, loadPseoLandingOptions } from "@/lib/brain/pseo";
+import { loadBuilderPrefill } from "@/lib/brain/builder-prefill";
 import { EmptyTool, SectionTitle, StatTile, dateTime, number, percentOf } from "@/components/brain/parts";
 import { cn } from "@/lib/utils";
 import { ConnectPublishTarget, CreatePseoProject, GeneratePlanButton, SetupPseoAccount, SitePublishing } from "./client";
@@ -13,7 +14,11 @@ const TOOL_URL = process.env.PSEO_TOOL_URL ?? "https://revenueospseo.forgegrowth
 export default async function SeoPagesPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const { project } = await requireProject(id);
-  const [ps, landings] = await Promise.all([loadPseo(project.id), loadPseoLandingOptions(project.id)]);
+  const [ps, landings, prefill] = await Promise.all([
+    loadPseo(project.id),
+    loadPseoLandingOptions(project.id),
+    loadBuilderPrefill(project.id),
+  ]);
 
   const hasSite = ps.projects.length > 0;
   const hasPlan = ps.projects.some((p) => p.entries.length > 0);
@@ -36,7 +41,7 @@ export default async function SeoPagesPage({ params }: { params: Promise<{ id: s
         <>
           <StepGuide hasSite={hasSite} hasPlan={hasPlan} hasLive={hasLive} />
 
-          <CreatePseoProject projectId={project.id} accountEmail={ps.accountEmail} landings={landings} />
+          <CreatePseoProject projectId={project.id} accountEmail={ps.accountEmail} landings={landings} prefill={prefill} />
 
           {!hasSite ? (
             <EmptyTool>
