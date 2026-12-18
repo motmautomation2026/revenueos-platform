@@ -428,7 +428,11 @@ def selftest_email() -> bool:
                                                             "thin_emails": [{"personas": ["marketing"],
                                                                              "subject": "s", "body": "b"}],
                                                             "sign_off": "Regards,\nNaitik",
-                                                            "unknown": "x", "offer": ""}),
+                                                            "first_emails": [{"key": "1A", "types": ["CUSTOMERS"],
+                                                                              "subject": "s", "body": "b"}],
+                                                            "buyer_roles": ["Sales Head"],
+                                                            "not_business_buyers": ["farmers"], "unknown": "x",
+                                                            "offer": ""}),
                                "SIGNUP_URL": "https://app.example.test/signup"})
             email_tool.TEST_MODE = False                 # real recipients (only 3 '+' copies in test mode)
             people_rows = [{"id": 970 + i, "full_name": f"Name{i} X", "email": f"n{i}@prospect.test", "job_position": title,
@@ -452,6 +456,10 @@ def selftest_email() -> bool:
                                                      "thin_emails": [{"personas": ["marketing"],
                                                                       "subject": "s", "body": "b"}],
                                                      "sign_off": "Regards,\nNaitik",
+                                                     "first_emails": [{"key": "1A", "types": ["CUSTOMERS"],
+                                                                       "subject": "s", "body": "b"}],
+                                                     "buyer_roles": ["Sales Head"],
+                                                     "not_business_buyers": ["farmers"],
                                                      "signup_url": "https://app.example.test/signup"}
                    and "product" not in bare["objective"])
             os.environ.update({"EMAIL_CAMPAIGN_TYPE": "STANDARD", "EMAIL_MAILBOX_IDS": "mb-1, mb-2,,mb-3"})
@@ -1038,6 +1046,13 @@ def selftest_email_e2e() -> bool:
                and shown[1]["for"].endswith("(approved email: follow-ups are approved emails)")
                and "approved_email_used" not in email_tool.flat_samples(good)[0]
                and email_tool.flat_samples(good)[0]["for"] == "Amit, Director at Ideas")
+        templated = email_tool.flat_samples(reply(mail(1, template_key="1B"), mail(
+            2, approved_email_used=True, approved_why="blanks_rejected", rejected_draft_codes=["fact_number"])))
+        expect("A8b v2 e2-6: the card names the filled first-email template, and rejected blanks by their codes",
+               templated[0]["for"] == "Amit, Director at Ideas (template 1B)" and templated[0]["template_key"] == "1B"
+               and templated[1]["for"] == "Amit, Director at Ideas (approved email: the AI blanks failed the checks; "
+                                          "rejected blanks: fact_number)"
+               and "template_key" not in templated[1])
 
         # E. wrong-company people: the CURRENT company_match decides when the recipients are built (reruns too)
         items = {"automobiles": {"score": 80}, "testing services": {"score": 20}}

@@ -458,6 +458,9 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   `product.sign_off` (else "Regards,\n<name>"), no never_say, and the FINAL email's state OK + no `failure_codes`.
   No CTA / must_mention. An AI draft the tool replaced by an approved email is valid: its codes come as
   `rejected_draft_codes` (info) and the card's "for" line says "(approved email: <why>...)" (E2e, 2026-12-18).
+  e2-6: email 1 is an approved template from `product.first_emails` (AI fills only blanks); the card says
+  "(template 1B)", or "(approved email: ...; rejected blanks: codes)". `PRODUCT_KEYS` passes `first_emails`,
+  `buyer_roles`, `not_business_buyers` (platform 0027: `email_product` max 24000 bytes).
 
 ## Accounts reuse per campaign (2026-12-15)
 

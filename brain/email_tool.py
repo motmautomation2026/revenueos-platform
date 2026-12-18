@@ -770,7 +770,7 @@ def build_launch_request(rows: list[dict], *, understanding: dict, work_order: d
 
 PRODUCT_KEYS = ("name", "facts", "approved_claims", "forbidden_claims", "offer", "deliverables", "signup_url",
                 "link_policy", "sample_list_offer", "tone", "style_examples", "link_text", "thin_emails",
-                "sign_off")
+                "sign_off", "first_emails", "buyer_roles", "not_business_buyers")
 
 
 def email_product() -> dict:
@@ -940,7 +940,9 @@ def sample_people(reply: dict) -> list[dict]:
                 "fallback_used": e.get("fallback_used"), "failure_codes": e.get("failure_codes") or [],
                 # engine v2 only: an approved email was sent (and why), the AI draft it replaced
                 "score": e.get("score"), "approved_email_used": bool(e.get("approved_email_used")),
-                "approved_why": e.get("approved_why"), "rejected_draft_codes": e.get("rejected_draft_codes") or []}
+                "approved_why": e.get("approved_why"), "rejected_draft_codes": e.get("rejected_draft_codes") or [],
+                # engine v2 e2-6: the approved first-email template the blanks filled
+                "template_key": e.get("template_key")}
     if samples_shape(reply) == "new":
         return [{"name": r.get("first_name") or "", "company": r.get("company") or "", "title": r.get("title") or "",
                  "emails": [email(e, e.get("email_number")) for e in r.get("emails") or []]}
@@ -956,18 +958,22 @@ def who(person: dict) -> str:
 
 
 APPROVED_WHY = {"thin": "no usable website fact", "follow_up": "follow-ups are approved emails",
-                "draft_rejected": "the AI draft failed the checks"}
+                "draft_rejected": "the AI draft failed the checks",
+                "blanks_rejected": "the AI blanks failed the checks", "no_first_emails": "no first-email templates",
+                "company_name_mismatch": "the website names another company"}
 
 
 def approved_note(e: dict) -> str:
-    """' (approved email: <why>[; rejected draft: codes])' when the tool sent one of the project's approved
+    """' (template 1B)' when an approved first-email template was filled; ' (approved email: <why>[; rejected
+    draft/blanks: codes])' when the tool sent one of the project's approved
     emails, else ''. Shown after the person's name on the card (the card shows 'for' as it is)."""
     if not e.get("approved_email_used"):
-        return ""
+        return f" (template {e['template_key']})" if e.get("template_key") else ""
     why = APPROVED_WHY.get(e.get("approved_why"), e.get("approved_why") or "")
     rejected = e.get("rejected_draft_codes") or []
+    label = "rejected blanks" if e.get("approved_why") == "blanks_rejected" else "rejected AI draft"
     return (f" (approved email{': ' + why if why else ''}"
-            + (f"; rejected AI draft: {', '.join(rejected)}" if rejected else "") + ")")
+            + (f"; {label}: {', '.join(rejected)}" if rejected else "") + ")")
 
 
 def flat_samples(reply: dict) -> list[dict]:
@@ -976,7 +982,8 @@ def flat_samples(reply: dict) -> list[dict]:
     return [{"for": who(person) + approved_note(e), "email": e["number"], "subject": e["subject"],
              "preheader": e["preheader"], "text": plain_text(e["body_html"]),
              **({"approved_email_used": True, "approved_why": e["approved_why"],
-                 "rejected_draft_codes": e["rejected_draft_codes"]} if e["approved_email_used"] else {})}
+                 "rejected_draft_codes": e["rejected_draft_codes"]} if e["approved_email_used"] else {}),
+             **({"template_key": e["template_key"]} if e["template_key"] else {})}
             for person in sample_people(reply) for e in person["emails"]]
 
 
