@@ -285,6 +285,40 @@ export async function testAndConnectMailbox(projectId: string, userId: string, i
 }
 
 /**
+ * Re-provision the email-tool account's LOGIN password (the workspace password; no mailbox change), for the
+ * Credentials "Change password" action. Best-effort and non-fatal: returns "updated" | "skipped" (reused
+ * account or not set up here) | "unreachable" | "error". Never throws. The per-mailbox SMTP passwords are
+ * separate and untouched.
+ */
+export async function syncEmailAccountPassword(
+  projectId: string,
+  newPassword: string
+): Promise<"updated" | "skipped" | "unreachable" | "error"> {
+  if (!emailTool()) return "unreachable";
+  const admin = createAdminClient();
+  const mailboxes = (await rows(projectId, "email")) ?? [];
+  const [{ data: project }, { data: account }] = await Promise.all([
+    admin.from(TABLES.projects).select("customer_name, customer_email, brain_customer_key").eq("id", projectId).maybeSingle<{
+      customer_name: string;
+      customer_email: string | null;
+      brain_customer_key: string | null;
+    }>(),
+    admin.from("revenueos_brain_accounts").select("email_client_reference, email_user_email").eq("project_id", projectId).maybeSingle<{
+      email_client_reference: string | null;
+      email_user_email: string | null;
+    }>(),
+  ]);
+  if (!project) return "skipped";
+  const brainKey = (project.brain_customer_key ?? "").trim();
+  const identity = emailAccountIdentity(project, account, mailboxes);
+  // No login to open under, or this project reuses another project's account: leave it alone.
+  if (!identity.email || !brainKey || identity.reference !== brainKey) return "skipped";
+  const { status } = await callEmailTool("POST", "/integrations/revenueos/users", { ...identity, password: newPassword });
+  if (status === 0) return "unreachable";
+  return status >= 200 && status < 300 ? "updated" : "error";
+}
+
+/**
  * Remove a mailbox: disconnect it in the email tool, then mark it removed here (the secret is emptied). The row stays
  * so the Brain keeps reading this store, not the old checklist answers.
  */

@@ -3,10 +3,26 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireProject } from "@/lib/auth";
-import { mailboxSchema } from "@/lib/credentials";
+import { credentialsHref, mailboxSchema } from "@/lib/credentials";
 import { SENDER_STYLE } from "@/lib/checklist-sender";
-import { removeMailbox, saveEmailStyle, saveSendingLimits, testAndConnectMailbox } from "@/lib/brain/credentials-store";
+import {
+  markRealismStale,
+  removeMailbox,
+  saveEmailStyle,
+  saveSendingLimits,
+  syncEmailAccountPassword,
+  testAndConnectMailbox,
+} from "@/lib/brain/credentials-store";
 import { sendingLimitsSchema } from "@/lib/sending-limits";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { brainCustomerFor } from "@/lib/brain/read";
+import { resetLoginPassword } from "@/lib/brain/auth-admin";
+import { loadLandingCredentials } from "@/lib/brain/landingpage";
+import { lpEnsureAccount } from "@/lib/brain/landingpage-tool";
+import { loadPseoCredentials } from "@/lib/brain/pseo";
+import { psEnsureAccount } from "@/lib/brain/pseo-tool";
+import { loadWhatsApp, loadWaCredentials } from "@/lib/brain/whatsapp";
+import { waEnsureAccount } from "@/lib/brain/whatsapp-tool";
 
 // The Credentials tab: owner only. Passwords come in here and go only to the encrypted store and the email tool.
 
@@ -64,4 +80,130 @@ export async function saveLimits(input: unknown): Promise<Result> {
   const result = await saveSendingLimits(owned.project.id, parsed.data.limits);
   if (result.ok) revalidatePath(`/projects/${owned.project.id}`, "layout");
   return result;
+}
+
+const changeSchema = z.object({
+  projectId: z.uuid(),
+  // Same rule as a project's client password (lib/validation.ts).
+  newPassword: z.string().min(8, "Use at least 8 characters").max(72, "Use at most 72 characters"),
+});
+
+/**
+ * Change the project's master/login password — the customer_email + workspace_password pair every tool provisions its
+ * account from. Owner only. Steps, each independent and reported; only the DB write is fatal:
+ *  1. workspace_password column (what the Brain and new provisions use).
+ *  2. the shared Supabase auth.users login (fixes platform login + Landing + pSEO sign-in in one reset).
+ *  3. best-effort re-sync to the external tools (Email, WhatsApp) with the new password.
+ * No secret is ever returned to the browser.
+ */
+export async function changeProjectPassword(input: unknown): Promise<Result> {
+  const parsed = changeSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the password and try again." };
+  const owned = await ownedProject(parsed.data.projectId);
+  if (!owned) return { ok: false, error: "Only the project owner can change the password." };
+  const { user, project } = owned;
+  const { newPassword } = parsed.data;
+
+  const admin = createAdminClient();
+
+  // 1. workspace_password — the one write that must succeed.
+  const { error } = await admin
+    .from("revenueos_brain_accounts")
+    .upsert({ project_id: project.id, updated_by: user.id, workspace_password: newPassword }, { onConflict: "project_id" });
+  if (error) {
+    return {
+      ok: false,
+      error: error.message.includes("workspace_password")
+        ? "The database update that adds the client password has not been applied (0013_workspace_password.sql)."
+        : "Could not save the new password. Nothing was changed. Try again.",
+    };
+  }
+
+  const login = (project.customer_email ?? "").trim();
+  const ref = await brainCustomerFor(project.id);
+  const steps: string[] = ["Password saved"];
+
+  // 2. Shared login reset (platform + Landing + pSEO all sign in against this one auth user).
+  if (login) {
+    const outcome = await resetLoginPassword(login, newPassword);
+    steps.push(
+      outcome === "updated"
+        ? "Login updated (platform, Landing, pSEO)"
+        : outcome === "not_found"
+          ? "Login: created on first use"
+          : "Login: couldn't update — retry"
+    );
+  }
+
+  // 3. Best-effort external re-sync. Each is independent; a failure never blocks the change.
+  try {
+    const email = await syncEmailAccountPassword(project.id, newPassword);
+    if (email !== "skipped") steps.push(`Email tool: ${email === "updated" ? "ok" : email}`);
+  } catch {
+    steps.push("Email tool: couldn't update");
+  }
+
+  if (ref && login) {
+    try {
+      const lp = await lpEnsureAccount(ref, login, newPassword);
+      steps.push(`Landing: ${lp.exists ? "ok" : lp.known ? "not set up" : "unreachable"}`);
+    } catch {
+      steps.push("Landing: couldn't update");
+    }
+    try {
+      const ps = await psEnsureAccount(ref, login, newPassword);
+      steps.push(`pSEO: ${ps.exists ? "ok" : ps.known ? "not set up" : "unreachable"}`);
+    } catch {
+      steps.push("pSEO: couldn't update");
+    }
+  }
+
+  try {
+    const wa = await loadWhatsApp(project.id);
+    if (wa?.clientReference) {
+      const creds = await loadWaCredentials(project.id);
+      const account = await waEnsureAccount(wa.clientReference, creds.email ?? login, newPassword);
+      steps.push(`WhatsApp: ${account.known ? "ok" : "unreachable"}`);
+    }
+  } catch {
+    steps.push("WhatsApp: couldn't update");
+  }
+
+  await markRealismStale(project.id);
+  revalidatePath(credentialsHref(project.id));
+  return { ok: true, message: steps.join(" · ") };
+}
+
+/** Create / connect the project's Landing Page account from its own email + password. Owner only. */
+export async function ensureLandingAccount(input: unknown): Promise<Result> {
+  const parsed = z.object({ projectId: z.uuid() }).safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Invalid request." };
+  const owned = await ownedProject(parsed.data.projectId);
+  if (!owned) return NOT_OWNER;
+  const ref = await brainCustomerFor(owned.project.id);
+  if (!ref) return { ok: false, error: "This project has no Brain key yet. Ask the administrator." };
+  const { email, password } = await loadLandingCredentials(owned.project.id);
+  if (!email) return { ok: false, error: "Add the customer's email on the project's Edit page first." };
+  const account = await lpEnsureAccount(ref, email, password);
+  revalidatePath(credentialsHref(owned.project.id));
+  if (account.exists) return { ok: true, message: `Landing Page account ready (${account.email ?? email}).` };
+  if (!account.known) return { ok: false, error: "The Landing Page tool didn't answer. Try again." };
+  return { ok: false, error: "The account couldn't be created — check the project's email/password (Change password), then retry." };
+}
+
+/** Create / connect the project's pSEO account from its own email + password. Owner only. */
+export async function ensurePseoAccount(input: unknown): Promise<Result> {
+  const parsed = z.object({ projectId: z.uuid() }).safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Invalid request." };
+  const owned = await ownedProject(parsed.data.projectId);
+  if (!owned) return NOT_OWNER;
+  const ref = await brainCustomerFor(owned.project.id);
+  if (!ref) return { ok: false, error: "This project has no Brain key yet. Ask the administrator." };
+  const { email, password } = await loadPseoCredentials(owned.project.id);
+  if (!email) return { ok: false, error: "Add the customer's email on the project's Edit page first." };
+  const account = await psEnsureAccount(ref, email, password);
+  revalidatePath(credentialsHref(owned.project.id));
+  if (account.exists) return { ok: true, message: `pSEO account ready (${account.email ?? email}).` };
+  if (!account.known) return { ok: false, error: "The pSEO tool didn't answer. Try again." };
+  return { ok: false, error: "The account couldn't be created — check the project's email/password (Change password), then retry." };
 }
