@@ -196,6 +196,12 @@ export async function loadLandingPage(projectId: string): Promise<LandingPageVie
 export type LpGenerationStatus = {
   found: boolean;
   stage: string | null;
+  /**
+   * Live within-stage label the server/gen pipeline writes (e.g. "Writing page
+   * content") while the coarse `stage` column sits frozen at site_building for
+   * the whole multi-minute run. Null for the old Replit pipeline / no detail.
+   */
+  subStage: string | null;
   stageStatus: string | null;
   error: string | null;
   liveUrl: string | null;
@@ -203,7 +209,7 @@ export type LpGenerationStatus = {
 
 /** One build's live stage snapshot (for the progress poll), scoped to the project's account. */
 export async function loadLandingGeneration(projectId: string, generationId: string): Promise<LpGenerationStatus> {
-  const none: LpGenerationStatus = { found: false, stage: null, stageStatus: null, error: null, liveUrl: null };
+  const none: LpGenerationStatus = { found: false, stage: null, subStage: null, stageStatus: null, error: null, liveUrl: null };
   const ref = await brainCustomerFor(projectId);
   if (!ref) return none;
   const db = createAdminClient();
@@ -216,9 +222,9 @@ export async function loadLandingGeneration(projectId: string, generationId: str
     if (!acct) return none;
     const { data: g } = await db
       .from("landingpage_generations")
-      .select("stage, stage_status, error_message, project_id, user_id")
+      .select("stage, sub_stage, stage_status, error_message, project_id, user_id")
       .eq("id", generationId)
-      .maybeSingle<{ stage: string | null; stage_status: string | null; error_message: string | null; project_id: string | null; user_id: string }>();
+      .maybeSingle<{ stage: string | null; sub_stage: string | null; stage_status: string | null; error_message: string | null; project_id: string | null; user_id: string }>();
     if (!g || g.user_id !== acct.user_id) return none;
     let liveUrl: string | null = null;
     if (g.project_id) {
@@ -229,7 +235,7 @@ export async function loadLandingGeneration(projectId: string, generationId: str
         .maybeSingle<{ live_url: string | null }>();
       liveUrl = p?.live_url ?? null;
     }
-    return { found: true, stage: g.stage, stageStatus: g.stage_status, error: g.error_message, liveUrl };
+    return { found: true, stage: g.stage, subStage: g.sub_stage, stageStatus: g.stage_status, error: g.error_message, liveUrl };
   } catch {
     return none;
   }

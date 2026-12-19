@@ -86,7 +86,7 @@ function SetupAccount({ projectId, toolUrl }: { projectId: string; toolUrl: stri
   );
 }
 
-type Progress = { stage: string | null; stageStatus: string | null; error: string | null; liveUrl: string | null };
+type Progress = { stage: string | null; subStage: string | null; stageStatus: string | null; error: string | null; liveUrl: string | null };
 
 function BuildForm({
   projectId,
@@ -128,8 +128,11 @@ function BuildForm({
       const r = await pollLandingGeneration({ projectId, generationId: id });
       if (!r.ok || !r.status.found) return;
       const s = r.status;
-      setProgress({ stage: s.stage, stageStatus: s.stageStatus, error: s.error, liveUrl: s.liveUrl });
-      const done = s.stage === "live" && s.stageStatus === "done";
+      setProgress({ stage: s.stage, subStage: s.subStage, stageStatus: s.stageStatus, error: s.error, liveUrl: s.liveUrl });
+      // The server/gen pipeline ends at preview_ready/done (publish is a later,
+      // separate step); the old Replit path ends at live/done. Treat either as
+      // terminal so polling stops instead of running forever.
+      const done = s.stageStatus === "done" && (s.stage === "live" || s.stage === "preview_ready");
       const failed = s.stageStatus === "failed";
       if (done || failed || s.liveUrl) {
         stopPolling();
@@ -151,7 +154,7 @@ function BuildForm({
       }
       setGenerationId(r.generationId);
       if (r.generationId) {
-        setProgress({ stage: stages[0], stageStatus: "running", error: null, liveUrl: null });
+        setProgress({ stage: stages[0], subStage: null, stageStatus: "running", error: null, liveUrl: null });
         stopPolling();
         await poll(r.generationId);
         pollRef.current = setInterval(() => poll(r.generationId!), 4000);
@@ -282,7 +285,9 @@ function BuildProgress({
   currentIndex: number;
 }) {
   const failed = progress.stageStatus === "failed";
-  const done = progress.stage === "live" && progress.stageStatus === "done";
+  const published = (progress.stage === "live" && progress.stageStatus === "done") || !!progress.liveUrl;
+  const previewReady = progress.stage === "preview_ready" && progress.stageStatus === "done";
+  const done = published || previewReady;
   return (
     <div className="grid gap-2 rounded-lg border bg-muted/30 p-3">
       <div className="flex items-center gap-2 text-sm font-medium">
@@ -293,8 +298,14 @@ function BuildProgress({
         ) : (
           <Loader2 className="size-4 animate-spin text-primary" aria-hidden />
         )}
-        {done ? "Published" : failed ? "Build failed" : "Building…"}
+        {published ? "Published" : previewReady ? "Preview ready" : failed ? "Build failed" : "Building…"}
       </div>
+
+      {/* Live within-stage detail: the server/gen pipeline keeps `stage` frozen at
+          site_building for the whole run and reports real movement via sub_stage. */}
+      {!done && !failed && progress.subStage && (
+        <p className="text-xs text-muted-foreground">{progress.subStage}</p>
+      )}
 
       {progress.liveUrl && (
         <a
