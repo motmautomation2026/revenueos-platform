@@ -258,7 +258,9 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
       )}
 
       {/* Progress and what needs you. Each tool's result is in the pipeline below (not repeated here). */}
-      <section aria-label="At a glance" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:max-w-3xl">
+      <section aria-label="At a glance" className="grid gap-3">
+        <SectionTitle>At a glance</SectionTitle>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:max-w-3xl">
         <StatTile
           label="Tasks done"
           value={number.format(view.counts.done)}
@@ -303,6 +305,7 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
             note={totals.interested ? `Unique people · ${interestedLine(totals)}` : "Nobody marked interested yet"}
           />
         )}
+        </div>
       </section>
 
       <div className="grid gap-3">
@@ -706,7 +709,7 @@ function MonthPlan({ plan }: { plan: ExecutionView["plan"] }) {
   return (
     <details className="group rounded-xl border">
       <summary className="cursor-pointer list-none px-4 py-3 font-semibold [&::-webkit-details-marker]:hidden">
-        The month plan behind these tasks
+        The full plan behind this month&apos;s work
         <span className="ml-2 text-sm font-normal text-muted-foreground group-open:hidden">
           Show
         </span>
