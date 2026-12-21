@@ -30,6 +30,10 @@ export function ResultsCard({
   return (
     <section aria-label="Results" className="grid gap-3">
       <SectionTitle aside={`Week from Mon ${data.monday} · India time`}>Results · this week and month to date</SectionTitle>
+      <p className="text-sm text-muted-foreground">
+        The three numbers below are the ones that matter: how many people are interested, your sign-ups, and how much was
+        sent. Early in the month most of these are small.
+      </p>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:max-w-3xl">
         <StatTile
           label="Interested this month"
@@ -60,16 +64,28 @@ export function ResultsCard({
           No sends recorded this month yet. Numbers appear here once the CRM has the campaigns&apos; results.
         </p>
       ) : (
-        <>
-          <ResultsTable title={batch ? `This week · ${batch}` : "This week"} lines={results.lines} pick={(l) => l.week} />
-          <ResultsTable title="Month to date" lines={results.lines} pick={(l) => l.month} />
-        </>
+        // The per-campaign tables are detailed marketing numbers (campaigns C1/C2…, message versions A/B, delivery
+        // and reply rates). Most owners only need the three tiles above, so the full breakdown is tucked away.
+        <details className="group grid gap-3">
+          <summary className="w-fit cursor-pointer list-none text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
+            <span className="group-open:hidden">Show the full breakdown per campaign</span>
+            <span className="hidden group-open:inline">Hide the full breakdown per campaign</span>
+          </summary>
+          <div className="mt-1 grid gap-3">
+            <p className="text-sm text-muted-foreground">
+              Each row is one campaign (C1, C2…), channel and message version. &quot;A&quot; and &quot;B&quot; are two
+              versions of a message tested against each other to see which works better.
+            </p>
+            <ResultsTable title={batch ? `This week · ${batch}` : "This week"} lines={results.lines} pick={(l) => l.week} />
+            <ResultsTable title="Month to date" lines={results.lines} pick={(l) => l.month} />
+            <p className="text-xs text-muted-foreground">
+              How the percentages work: bounced is a share of what was sent; open rate (email), read rate (WhatsApp) and
+              reply rate are shares of what was delivered. &quot;—&quot; means there is nothing to count yet.
+              &quot;All campaigns&quot; covers weeks that were sent as one batch.
+            </p>
+          </div>
+        </details>
       )}
-      <p className="text-xs text-muted-foreground">
-        How the percentages work: bounced is a share of what was sent; open rate (email), read rate (WhatsApp) and reply
-        rate are shares of what was delivered. &quot;—&quot; means there is nothing to count yet. &quot;All campaigns&quot;
-        covers weeks that were sent as one batch.
-      </p>
     </section>
   );
 }
