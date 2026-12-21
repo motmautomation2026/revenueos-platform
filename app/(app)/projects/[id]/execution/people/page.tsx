@@ -67,7 +67,9 @@ export default async function PeoplePage(props: ExecutionPageProps) {
       {waiting.length > 0 && (
         <section className="grid gap-3">
           <SectionTitle>Waiting for a person</SectionTitle>
-          <DecisionList projectId={project.id} decisions={waiting} />
+          <div className="overflow-hidden rounded-xl border border-amber-500/50">
+            <DecisionList projectId={project.id} decisions={waiting} />
+          </div>
         </section>
       )}
 

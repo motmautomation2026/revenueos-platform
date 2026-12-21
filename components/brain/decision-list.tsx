@@ -2,17 +2,21 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2 } from "lucide-react";
-import { toast } from "sonner";
 import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+  ArrowLeft,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  CircleHelp,
+  Loader2,
+  Mail,
+  MessageCircle,
+  Phone,
+  Search,
+  UserRound,
+  type LucideIcon,
+} from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -20,171 +24,147 @@ import {
   MAX_NOTE_LENGTH,
   answerHelp,
   answerOptions,
-  decisionIntro,
-  noteRequired,
+  answerProblem,
+  noteNeeded,
   numberProblem,
   numberRequired,
   type AnswerOption,
 } from "@/lib/brain/answers";
-import type { DecisionCard } from "@/lib/brain/view";
+import { describeDecision } from "@/lib/brain/decision-words";
+import type { DecisionCard, Step } from "@/lib/brain/view";
+import { cn } from "@/lib/utils";
 import { answerDecision } from "@/app/(app)/projects/[id]/execution/actions";
 
-/** Sample batches the email tool returned without emails (the Brain's NOT_APPROVABLE states). */
-const SAMPLE_PROBLEMS: Record<string, { title: string; next: string }> = {
-  failed: {
-    title: "The email tool could not write every sample email",
-    next:
-      "Nothing was sent, and these samples cannot be approved until all of them are written. Use Ask for changes with a short note " +
-      "(e.g. \"try again\") to have them written again. If none were written at all, the email tool's own AI key may have been " +
-      "rejected or be out of credits; that is fixed on the email tool's server first.",
-  },
-  stale: {
-    title: "These samples are out of date",
-    next: "The campaign was edited in the email tool after they were written. Use Ask for changes to have them written again.",
-  },
+const STEP_ICON: Record<Step, LucideIcon> = {
+  companies: Search,
+  people: Search,
+  email: Mail,
+  whatsapp: MessageCircle,
+  calls: Phone,
 };
 
-/** Open questions the Brain is waiting on, each with the answers the Brain allows. */
+/**
+ * The questions the Brain is waiting on, as one list: each says in plain words what happened and what every button
+ * does. One is open at a time, so the page stays short however many are waiting; after an answer the next one opens.
+ */
 export function DecisionList({ projectId, decisions }: { projectId: string; decisions: DecisionCard[] }) {
+  // null = nobody has chosen yet: the first one is open. "none" = closed by hand.
+  const [chosen, setChosen] = useState<number | "none" | null>(null);
+  const stillThere = chosen === "none" || decisions.some((d) => d.id === chosen);
+  const openId = stillThere ? chosen : decisions[0]?.id;
+
   return (
-    <ul className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
+    <ul className="divide-y">
       {decisions.map((decision) => (
-        <DecisionItem key={decision.id} projectId={projectId} decision={decision} />
+        <DecisionItem
+          key={decision.id}
+          projectId={projectId}
+          decision={decision}
+          open={decision.id === openId}
+          onToggle={() => setChosen(decision.id === openId ? "none" : decision.id)}
+        />
       ))}
     </ul>
   );
 }
 
-function DecisionItem({ projectId, decision }: { projectId: string; decision: DecisionCard }) {
-  const router = useRouter();
-  const [note, setNote] = useState("");
-  const [sending, setSending] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState<AnswerOption | null>(null);
-  const [noteError, setNoteError] = useState(false);
-  const [number, setNumber] = useState("");
-  const [numberError, setNumberError] = useState<string | null>(null);
-
-  const options = answerOptions(decision.kind, decision.allowed);
-  const needsNote = noteRequired(decision.kind);
-  const noteId = `note-${decision.id}`;
-  const numberId = `number-${decision.id}`;
-  const asksNumber = options.some((option) => numberRequired(decision.kind, option.answer));
+function DecisionItem({
+  projectId,
+  decision,
+  open,
+  onToggle,
+}: {
+  projectId: string;
+  decision: DecisionCard;
+  open: boolean;
+  onToggle: () => void;
+}) {
   const human = decision.kind === "human_task" || decision.kind === "human_gate_task";
-  const emails = decision.kind === "email_approve";
-  const waMessages = decision.kind === "whatsapp_send";
-  const review = decision.review;
-  const canChange = options.some((option) => option.answer === "feedback");
-  const task = decision.task;
-  // Samples the tool could not write (or that are out of date) are empty: say why instead of "read below".
-  const sampleProblem = emails && review ? SAMPLE_PROBLEMS[review.status] : undefined;
-  const intro = sampleProblem ? "" : decisionIntro(decision.kind);
-  // The Brain's own sentence for a person's task, or for an email review, repeats what is laid out below it.
-  const question = (human && task) || emails ? "" : decision.text || "The Brain is waiting for an answer.";
-
-  const send = async (option: AnswerOption) => {
-    setConfirming(null);
-    setSending(option.answer);
-    try {
-      const value = numberRequired(decision.kind, option.answer) ? Number(number) : null;
-      const result = await answerDecision({ projectId, decisionId: decision.id, answer: option.answer, note, number: value });
-      if (!result.ok) {
-        toast.error(result.error);
-        return;
-      }
-      toast.success(result.message);
-      router.refresh();
-    } catch {
-      toast.error("The answer could not be sent. Check your connection and try again.");
-    } finally {
-      setSending(null);
-    }
-  };
-
-  const choose = (option: AnswerOption) => {
-    const badNumber = numberProblem(decision.kind, option.answer, number.trim() ? Number(number) : null, decision.leadBudget);
-    if (badNumber) {
-      setNumberError(badNumber);
-      document.getElementById(numberId)?.focus();
-      return;
-    }
-    if ((needsNote || option.answer === "feedback") && !note.trim()) {
-      setNoteError(true);
-      document.getElementById(noteId)?.focus();
-      return;
-    }
-    if (option.confirm) setConfirming(option);
-    else void send(option);
-  };
+  const words = describeDecision(decision);
+  const { place } = decision;
+  const where = [place.campaign, place.version && `Version ${place.version}`, place.batch].filter(Boolean).join(" · ");
+  const Icon = human ? UserRound : place.step ? STEP_ICON[place.step] : CircleHelp;
+  const panelId = `decision-${decision.id}`;
 
   return (
-    <li className="grid content-start gap-3 rounded-xl border border-amber-500/40 bg-background p-4">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-xs font-semibold text-amber-900">
-          {decision.title}
-        </span>
-        {decision.taskId && (
-          <span className="text-xs text-muted-foreground">
-            {decision.taskId}
-            {task?.agent ? ` · ${task.agent}` : ""}
+    <li className="@container min-w-0">
+      <h4>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={panelId}
+          onClick={onToggle}
+          className="flex w-full items-start gap-3 px-4 py-3.5 text-left outline-none hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset sm:px-5"
+        >
+          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-800">
+            <Icon className="size-4" aria-hidden />
           </span>
-        )}
-        <span className="ml-auto text-xs text-muted-foreground tabular-nums" title="The Brain's number for this question">
-          #{decision.id}
-        </span>
-      </div>
+          <span className="grid min-w-0 flex-1 gap-0.5">
+            <span className="leading-snug font-semibold">{words.title}</span>
+            {(where || (human && decision.task?.agent)) && (
+              <span className="text-sm font-normal text-muted-foreground">{where || `For ${decision.task!.agent}`}</span>
+            )}
+          </span>
+          <ChevronDown
+            className={cn("mt-1.5 size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")}
+            aria-hidden
+          />
+        </button>
+      </h4>
 
-      {task && <p className="leading-snug font-semibold">{task.title}</p>}
-      {intro && !human && <p className="text-sm leading-relaxed text-muted-foreground">{intro}</p>}
-      {question && <p className="text-sm leading-relaxed font-medium">{question}</p>}
-      {decision.why && <p className="text-sm leading-relaxed text-muted-foreground">Why: {decision.why}</p>}
-
-      {human && task && task.doneWhen && (
-        <p className="text-sm leading-relaxed text-muted-foreground">
-          <span className="font-medium text-foreground">Done when:</span> {task.doneWhen}
-        </p>
-      )}
-      {human && task && task.steps.length > 0 && (
-        <details className="text-sm">
-          <summary className="cursor-pointer text-primary">
-            How to do it ({task.steps.length} step{task.steps.length === 1 ? "" : "s"})
-          </summary>
-          <ol className="mt-1 grid list-decimal gap-1 pl-5 leading-relaxed text-muted-foreground">
-            {task.steps.map((step, i) => (
-              <li key={i}>{step}</li>
-            ))}
-          </ol>
-        </details>
-      )}
-
-      {review && (
-        <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-          <span className="rounded-full bg-primary/10 px-2 py-0.5 font-semibold text-primary">Version {review.version}</span>
-          {review.roundsLeft > 0
-            ? `${review.roundsLeft} round${review.roundsLeft === 1 ? "" : "s"} of changes left`
-            : "No rounds of changes left"}
-        </p>
-      )}
-
-      {sampleProblem && (
-        <div className="grid gap-1 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">
-          <p className="font-semibold text-destructive">{sampleProblem.title}</p>
-          {review && review.missing.length > 0 && decision.samples.length > 0 && (
-            <ul className="grid list-disc gap-0.5 pl-5 text-muted-foreground">
-              {review.missing.map((item, i) => (
-                <li key={i}>Not written: {item}</li>
-              ))}
-            </ul>
-          )}
-          <p className="leading-relaxed text-muted-foreground">{sampleProblem.next}</p>
+      {open && (
+        <div id={panelId} className="grid grid-cols-[minmax(0,1fr)] gap-4 px-4 pb-5 sm:pr-5 sm:pl-16">
+          {words.reason && <p className="max-w-[70ch] text-sm leading-relaxed">{words.reason}</p>}
+          <DecisionDetails decision={decision} human={human} />
+          <Answer key={decision.id} projectId={projectId} decision={decision} human={human} />
+          <Technical decision={decision} />
         </div>
+      )}
+    </li>
+  );
+}
+
+/** Everything a person should look at before answering. */
+function DecisionDetails({ decision, human }: { decision: DecisionCard; human: boolean }) {
+  const { task, review } = decision;
+  const canChange = decision.allowed.includes("feedback");
+  const samplesMissing = review != null && review.status === "failed";
+  const outOfDate = review != null && review.status === "stale";
+  const writeAgain = canChange
+    ? "Nothing was sent. Choose “Ask for changes” and write “try again” to have them written again."
+    : "Nothing was sent, and there are no tries left for this version, so it can only be left out.";
+
+  return (
+    <>
+      {samplesMissing && (
+        <div className="grid max-w-[70ch] gap-1 text-sm leading-relaxed">
+          <p>{writeAgain}</p>
+          {decision.samples.length === 0 && (
+            <p className="text-muted-foreground">
+              None were written at all, so the email tool&apos;s own AI account may be out of credits. Check that first.
+            </p>
+          )}
+          {decision.samples.length > 0 &&
+            review.missing.map((item, i) => (
+              <p key={i} className="text-muted-foreground">
+                Not written: {item}
+              </p>
+            ))}
+        </div>
+      )}
+      {outOfDate && (
+        <p className="max-w-[70ch] text-sm leading-relaxed">
+          The campaign was edited in the email tool after these were written. {canChange && "Choose “Ask for changes” to have them written again."}
+        </p>
       )}
 
       {review && review.checks.length > 0 && (
-        <div className="grid gap-1 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">
-          <p className="font-semibold text-destructive">
-            {review.checks.length} problem{review.checks.length === 1 ? "" : "s"} found, so this version cannot be approved
+        <div className="grid max-w-[70ch] gap-1 rounded-lg bg-destructive/5 p-3 text-sm">
+          <p className="font-medium text-destructive">
+            {review.checks.length === 1 ? "One problem was" : `${review.checks.length} problems were`} found, so this version
+            cannot be approved
           </p>
-          <ul className="grid list-disc gap-0.5 pl-5 text-muted-foreground">
+          <ul className="grid list-disc gap-0.5 pl-5">
             {review.checks.map((check, i) => (
               <li key={i}>{check}</li>
             ))}
@@ -192,31 +172,14 @@ function DecisionItem({ projectId, decision }: { projectId: string; decision: De
         </div>
       )}
 
-      {decision.samples.length > 0 && (
-        <details className="rounded-lg border text-sm" open={emails || waMessages}>
-          <summary className="cursor-pointer px-3 py-2 font-medium">
-            {decision.samples.length} sample {waMessages ? "message" : "email"}
-            {decision.samples.length === 1 ? "" : "s"}
-          </summary>
-          <ul className="max-h-[32rem] divide-y overflow-y-auto border-t">
-            {decision.samples.map((sample, i) => (
-              <li key={i} className="grid gap-1 px-3 py-2">
-                {sample.to && <p className="text-xs text-muted-foreground">For {sample.to}</p>}
-                {sample.subject && <p className="font-medium">{sample.subject}</p>}
-                {sample.preheader && <p className="text-xs text-muted-foreground italic">{sample.preheader}</p>}
-                <p className="leading-relaxed whitespace-pre-line text-muted-foreground">{sample.text}</p>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
+      {decision.samples.length > 0 && <Samples decision={decision} />}
 
       {review && review.previousFeedback.length > 0 && (
         <details className="text-sm">
-          <summary className="cursor-pointer text-primary">
-            Changes asked for so far ({review.previousFeedback.length})
+          <summary className="w-fit font-medium text-primary">
+            {review.previousFeedback.length === 1 ? "The change" : `The ${review.previousFeedback.length} changes`} you asked for
           </summary>
-          <ol className="mt-1 grid list-decimal gap-1 pl-5 leading-relaxed text-muted-foreground">
+          <ol className="mt-1.5 grid list-decimal gap-1 pl-5 leading-relaxed text-muted-foreground">
             {review.previousFeedback.map((feedback, i) => (
               <li key={i}>{feedback}</li>
             ))}
@@ -225,11 +188,9 @@ function DecisionItem({ projectId, decision }: { projectId: string; decision: De
       )}
 
       {decision.contacts.length > 0 && (
-        <details className="rounded-lg border text-sm">
-          <summary className="cursor-pointer px-3 py-2 font-medium">
-            {decision.contacts.length} contact{decision.contacts.length === 1 ? "" : "s"} to call
-          </summary>
-          <ul className="divide-y border-t">
+        <details className="text-sm">
+          <summary className="w-fit font-medium text-primary">See who will be called ({decision.contacts.length})</summary>
+          <ul className="mt-1.5 max-w-xl divide-y rounded-lg border">
             {decision.contacts.map((contact, i) => (
               <li key={i} className="flex flex-wrap justify-between gap-2 px-3 py-2">
                 <span>
@@ -243,99 +204,241 @@ function DecisionItem({ projectId, decision }: { projectId: string; decision: De
         </details>
       )}
 
-      {options.length === 0 ? (
-        <p className="text-sm text-muted-foreground">This kind of decision cannot be answered from the app yet.</p>
-      ) : (
-        <div className="grid gap-2">
-          {asksNumber && (
-            <>
-              <label htmlFor={numberId} className="text-xs font-medium text-muted-foreground">
-                New number (needed for{" "}
-                {options.filter((o) => numberRequired(decision.kind, o.answer)).map((o) => o.label).join(" / ")})
-                {decision.leadBudget ? ` · current lead budget ${decision.leadBudget}` : ""}
-              </label>
-              <Input
-                id={numberId}
-                type="number"
-                inputMode="numeric"
-                min={1}
-                step={1}
-                value={number}
-                disabled={sending !== null}
-                aria-invalid={numberError !== null}
-                onChange={(e) => {
-                  setNumber(e.target.value);
-                  setNumberError(null);
-                }}
-              />
-              {numberError && (
-                <p role="alert" className="text-xs text-destructive">
-                  {numberError}
-                </p>
-              )}
-            </>
+      {human && task && task.doneWhen && (
+        <p className="max-w-[70ch] text-sm leading-relaxed">
+          <span className="font-medium">Done when:</span> {task.doneWhen}
+        </p>
+      )}
+      {human && task && task.steps.length > 0 && (
+        <details className="text-sm">
+          <summary className="w-fit font-medium text-primary">
+            How to do it ({task.steps.length} step{task.steps.length === 1 ? "" : "s"})
+          </summary>
+          <ol className="mt-1.5 grid max-w-[70ch] list-decimal gap-1 pl-5 leading-relaxed text-muted-foreground">
+            {task.steps.map((step, i) => (
+              <li key={i}>{step}</li>
+            ))}
+          </ol>
+        </details>
+      )}
+    </>
+  );
+}
+
+/** The sample messages, one at a time and in full, the way the person receiving them would read them. */
+function Samples({ decision }: { decision: DecisionCard }) {
+  const [at, setAt] = useState(0);
+  const { samples, review } = decision;
+  const index = Math.min(at, samples.length - 1);
+  const sample = samples[index];
+  const word = decision.kind === "whatsapp_send" ? "message" : "email";
+  return (
+    <div className="grid max-w-2xl gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <p>
+          <span className="font-medium">
+            Sample {word} {samples.length > 1 && `${index + 1} of ${samples.length}`}
+          </span>
+          {review && review.version > 1 && <span className="text-muted-foreground"> · version {review.version}</span>}
+          {review && review.roundsLeft > 0 && (
+            <span className="text-muted-foreground">
+              {" "}
+              · {review.roundsLeft} round{review.roundsLeft === 1 ? "" : "s"} of changes left
+            </span>
           )}
-          <label htmlFor={noteId} className="text-xs font-medium text-muted-foreground">
-            {needsNote
-              ? "Note (required)"
-              : canChange
-                ? "What should change (needed for Ask for changes)"
-                : "Note (optional)"}
-          </label>
-          <Textarea
-            id={noteId}
-            rows={2}
-            maxLength={MAX_NOTE_LENGTH}
-            value={note}
-            disabled={sending !== null}
-            aria-invalid={noteError}
-            placeholder={human ? "What was done" : canChange ? "e.g. Shorter, and mention the 2-year warranty" : undefined}
-            onChange={(e) => {
-              setNote(e.target.value);
-              if (e.target.value.trim()) setNoteError(false);
-            }}
-          />
-          {noteError && (
-            <p role="alert" className="text-xs text-destructive">
-              Add a short note first.
-            </p>
-          )}
-          <div className="flex flex-wrap gap-2">
-            {options.map((option) => (
+        </p>
+        {samples.length > 1 && (
+          <div className="flex gap-1.5">
+            <Button type="button" variant="outline" size="sm" disabled={index === 0} onClick={() => setAt(index - 1)}>
+              <ChevronLeft aria-hidden /> Previous
+            </Button>
+            <Button type="button" variant="outline" size="sm" disabled={index === samples.length - 1} onClick={() => setAt(index + 1)}>
+              Next <ChevronRight aria-hidden />
+            </Button>
+          </div>
+        )}
+      </div>
+      <article aria-live="polite" className="rounded-xl border bg-muted/30 text-sm">
+        {(sample.to || sample.subject) && (
+          <header className="grid gap-1 border-b px-4 py-3">
+            {sample.to && <p className="text-xs text-muted-foreground">To: {sample.to}</p>}
+            {sample.subject && <p className="font-semibold">{sample.subject}</p>}
+            {sample.preheader && <p className="text-xs text-muted-foreground">{sample.preheader}</p>}
+          </header>
+        )}
+        <p className="px-4 py-3 leading-relaxed whitespace-pre-line">{sample.text}</p>
+      </article>
+    </div>
+  );
+}
+
+/**
+ * Two steps: pick what should happen (every choice says what it does), then confirm it with only the fields that
+ * choice needs. Nothing is sent on the first click.
+ */
+function Answer({ projectId, decision, human }: { projectId: string; decision: DecisionCard; human: boolean }) {
+  const router = useRouter();
+  const [picked, setPicked] = useState<AnswerOption | null>(null);
+  const [note, setNote] = useState("");
+  const [number, setNumber] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+
+  const options = answerOptions(decision.kind, decision.allowed);
+  if (!options.length) {
+    return <p className="text-sm text-muted-foreground">This kind of question cannot be answered from the app yet.</p>;
+  }
+
+  const back = () => {
+    setPicked(null);
+    setError(null);
+  };
+
+  const send = async (option: AnswerOption) => {
+    const value = numberRequired(decision.kind, option.answer) ? (number.trim() ? Number(number) : null) : null;
+    const problem =
+      numberProblem(decision.kind, option.answer, value, decision.leadBudget) ??
+      answerProblem(decision.kind, option.answer, note, value, decision.leadBudget);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setSending(true);
+    try {
+      const result = await answerDecision({ projectId, decisionId: decision.id, answer: option.answer, note, number: value });
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      toast.success(result.message);
+      router.refresh();
+    } catch {
+      setError("The answer could not be sent. Check your connection and try again.");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  if (!picked) {
+    return (
+      <div className="grid gap-2.5 border-t pt-4">
+        <p className="text-sm font-medium">What should happen?</p>
+        <ul className="grid gap-x-4 gap-y-2.5 @lg:grid-cols-[max-content_minmax(0,1fr)]">
+          {options.map((option) => (
+            <li key={option.answer} className="grid items-center gap-1 @lg:col-span-2 @lg:grid-cols-subgrid @lg:gap-x-4">
               <Button
-                key={option.answer}
+                type="button"
                 variant={option.tone === "primary" ? "default" : option.tone === "danger" ? "destructive" : "outline"}
-                disabled={sending !== null}
-                title={answerHelp(decision.kind, option.answer) || undefined}
-                onClick={() => choose(option)}
+                className="w-full @lg:min-w-32"
+                onClick={() => setPicked(option)}
               >
-                {sending === option.answer && <Loader2 className="animate-spin" aria-hidden />}
                 {option.label}
               </Button>
-            ))}
-          </div>
+              <span className="text-sm text-muted-foreground">{answerHelp(decision.kind, option.answer)}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+
+  const asksNumber = numberRequired(decision.kind, picked.answer);
+  const asksNote = noteNeeded(decision.kind, picked.answer);
+  const noteId = `note-${decision.id}`;
+  const numberId = `number-${decision.id}`;
+  const noteLabel = picked.answer === "feedback" ? "What should change?" : human ? "What was done, or why not?" : asksNote ? "What exactly?" : "Note (optional)";
+
+  return (
+    <form
+      className="grid gap-3 border-t pt-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send(picked);
+      }}
+    >
+      <div className="grid max-w-[70ch] gap-0.5 text-sm">
+        <p className="font-medium">{picked.label}</p>
+        <p className="leading-relaxed text-muted-foreground">{picked.confirm ?? answerHelp(decision.kind, picked.answer)}</p>
+      </div>
+
+      {asksNumber && (
+        <div className="grid gap-1.5">
+          <label htmlFor={numberId} className="text-sm font-medium">
+            {picked.answer === "budget" ? "New lead budget" : "New target"}
+            {picked.answer === "budget" && decision.leadBudget ? (
+              <span className="font-normal text-muted-foreground"> (now {decision.leadBudget.toLocaleString("en-IN")})</span>
+            ) : null}
+          </label>
+          <Input
+            id={numberId}
+            type="number"
+            inputMode="numeric"
+            min={1}
+            step={1}
+            autoFocus
+            className="w-40"
+            value={number}
+            disabled={sending}
+            onChange={(e) => {
+              setNumber(e.target.value);
+              setError(null);
+            }}
+          />
         </div>
       )}
 
-      <AlertDialog open={confirming !== null} onOpenChange={(open) => !open && setConfirming(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {confirming?.label}: {decision.title.toLowerCase()}?
-            </AlertDialogTitle>
-            <AlertDialogDescription>{confirming?.confirm}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <Button
-              variant={confirming?.tone === "danger" ? "destructive" : "default"}
-              onClick={() => confirming && void send(confirming)}
-            >
-              {confirming?.label}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </li>
+      <div className="grid max-w-xl gap-1.5">
+        <label htmlFor={noteId} className="text-sm font-medium">
+          {noteLabel}
+        </label>
+        <Textarea
+          id={noteId}
+          rows={2}
+          maxLength={MAX_NOTE_LENGTH}
+          autoFocus={asksNote && !asksNumber}
+          value={note}
+          disabled={sending}
+          placeholder={picked.answer === "feedback" ? "e.g. Shorter, and mention the 2-year warranty" : undefined}
+          onChange={(e) => {
+            setNote(e.target.value);
+            setError(null);
+          }}
+        />
+      </div>
+
+      {error && (
+        <p role="alert" className="max-w-[70ch] text-sm text-destructive">
+          {error}
+        </p>
+      )}
+
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" variant={picked.tone === "danger" ? "destructive" : "default"} disabled={sending}>
+          {sending && <Loader2 className="animate-spin" aria-hidden />}
+          {picked.label}
+        </Button>
+        <Button type="button" variant="ghost" disabled={sending} onClick={back}>
+          <ArrowLeft aria-hidden /> Back
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** The Brain's own words and codes, for whoever has to look into it. */
+function Technical({ decision }: { decision: DecisionCard }) {
+  return (
+    <details className="text-xs text-muted-foreground">
+      <summary className="w-fit">Technical details</summary>
+      <div className="mt-1.5 grid max-w-[80ch] gap-1 leading-relaxed break-words">
+        <p>
+          Question #{decision.id}
+          {decision.taskId && ` · task ${decision.taskId}`}
+          {decision.task?.agent && ` · ${decision.task.agent}`} · {decision.title}
+        </p>
+        {decision.text && <p>{decision.text}</p>}
+        {decision.why && <p>Why: {decision.why}</p>}
+      </div>
+    </details>
   );
 }

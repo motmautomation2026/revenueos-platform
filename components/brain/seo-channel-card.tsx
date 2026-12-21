@@ -1,4 +1,4 @@
-import { ArrowRight, Check, FileSearch, Globe, Loader2, Rocket, TriangleAlert } from "lucide-react";
+import { Check, ChevronRight, FileSearch, Globe, Loader2, Rocket, TriangleAlert } from "lucide-react";
 import { Pill, number } from "@/components/brain/parts";
 import type { SeoChannelView, SeoStage } from "@/lib/brain/seo-channel";
 import { cn } from "@/lib/utils";
@@ -81,68 +81,65 @@ export function SeoChannelCard({ view }: { view: SeoChannelView }) {
   const ctaHref = spec.target ? hrefs[spec.target] : null;
 
   return (
-    <section aria-label="Landing page + SEO pages channel" className="grid gap-4 rounded-xl border p-4">
-      <div className="flex flex-wrap items-center gap-2">
+    <section
+      aria-label="Landing page + SEO pages channel"
+      className="grid items-center gap-x-4 gap-y-3 px-4 py-4 sm:px-5 @2xl:grid-cols-[minmax(8.5rem,1fr)_minmax(0,3fr)_auto]"
+    >
+      <p className="flex items-center gap-3 font-medium">
         <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
           <Globe className="size-4" aria-hidden />
         </span>
-        <h2 className="font-semibold">Landing page + SEO pages</h2>
-        <Pill className={spec.pill.tone}>{spec.pill.label}</Pill>
-      </div>
-
-      <ol className="flex flex-wrap items-center gap-2">
-        {steps.map((s, i) => {
-          const Icon = s.tone === "done" ? Check : s.tone === "current" && stage === "landing_building" ? Loader2 : s.icon;
-          return (
-            <li
-              key={s.label}
-              className={cn(
-                "flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm",
-                s.tone === "done" && "border-emerald-500/40 bg-emerald-500/5",
-                s.tone === "current" && "border-primary/50 bg-primary/5"
-              )}
-            >
-              <span
-                className={cn(
-                  "flex size-5 shrink-0 items-center justify-center rounded-full",
-                  s.tone === "done"
-                    ? "bg-emerald-600 text-white"
-                    : s.tone === "current"
-                      ? "bg-primary text-primary-foreground"
-                      : "bg-muted text-muted-foreground"
-                )}
-              >
-                <Icon className={cn("size-3", s.tone === "current" && stage === "landing_building" && "animate-spin")} aria-hidden />
-              </span>
-              <span className={cn("font-medium whitespace-nowrap", s.tone === "todo" && "text-muted-foreground")}>{s.label}</span>
-              {i < steps.length - 1 && <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
-            </li>
-          );
-        })}
-      </ol>
-
-      <p className="flex items-start gap-1.5 text-sm text-muted-foreground">
-        {stage === "landing_failed" && <TriangleAlert className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden />}
-        {spec.note}
+        Landing page + SEO
       </p>
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        {ctaHref && (
-          <a
-            href={ctaHref}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-              stage === "pages_live" || stage === "landing_building"
-                ? "border bg-background hover:bg-muted"
-                : "bg-primary text-primary-foreground hover:bg-primary/90"
-            )}
-          >
-            {spec.cta}
-            <ArrowRight className="size-3.5" aria-hidden />
-          </a>
+      <div className="grid min-w-0 gap-2 text-sm">
+        <p className="flex flex-wrap items-center gap-2">
+          <Pill className={spec.pill.tone}>{spec.pill.label}</Pill>
+          {counts.length > 0 && <span>{counts.join(" · ")}</span>}
+        </p>
+        {/* Once pages are live there is nothing left to do, so the steps and the hint would only be noise. */}
+        {stage !== "pages_live" && (
+          <>
+            <ol className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              {steps.map((s) => {
+                const Icon = s.tone === "done" ? Check : s.tone === "current" && stage === "landing_building" ? Loader2 : s.icon;
+                return (
+                  <li
+                    key={s.label}
+                    className={cn("flex items-center gap-1.5", s.tone === "current" ? "font-medium" : "text-muted-foreground")}
+                  >
+                    <Icon
+                      className={cn(
+                        "size-4",
+                        s.tone === "done" && "text-emerald-700",
+                        s.tone === "current" && "text-primary",
+                        s.tone === "current" && stage === "landing_building" && "animate-spin"
+                      )}
+                      aria-hidden
+                    />
+                    {s.label}
+                    {s.tone === "done" && <span className="sr-only"> (done)</span>}
+                  </li>
+                );
+              })}
+            </ol>
+            <p className="flex items-start gap-1.5 text-muted-foreground">
+              {stage === "landing_failed" && <TriangleAlert className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden />}
+              {spec.note}
+            </p>
+          </>
         )}
-        {counts.length > 0 && <p className="text-xs text-muted-foreground">{counts.join(" · ")}</p>}
       </div>
+
+      {ctaHref && (
+        <a
+          href={ctaHref}
+          className="inline-flex w-fit items-center gap-0.5 rounded-md text-sm font-medium text-primary outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          {stage === "pages_live" ? "Open" : spec.cta}
+          <ChevronRight className="size-4" aria-hidden />
+        </a>
+      )}
     </section>
   );
 }

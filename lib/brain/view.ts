@@ -70,6 +70,9 @@ export type ColumnKey = "next" | "running" | "person" | "done" | "stopped";
 
 export type Stat = { label: string; value: string };
 
+/** The five things the tools do for a campaign, in the order they happen. */
+export type Step = "companies" | "people" | "email" | "whatsapp" | "calls";
+
 export type ToolCallView = {
   id: number;
   tool: string;
@@ -88,6 +91,16 @@ export type TaskCard = {
   /** Who does the work: one of the connected tools, or a person. */
   actor: "tool" | "person";
   outputType: string;
+  /** Which tool step it is; null for a person's task or anything else. */
+  step: Step | null;
+  /** The weekly batch it belongs to (W{n}-…), or null. */
+  batch: number | null;
+  /** The campaign it works for, by name; null when the task covers every campaign. */
+  campaign: { id: string; name: string } | null;
+  /** The message version it sends ("A" / "B"), or null. */
+  version: string | null;
+  /** A month-plan task whose work moved into the weekly batches: closed on purpose, not a failure. */
+  replaced: boolean;
   week: number | null;
   /** What to print for its week: "Batch 1 — week of 14 Dec", "Month plan · <note>", or (old runs) "Week 2" / null. */
   weekLabel: string | null;
@@ -138,6 +151,8 @@ export type DecisionCard = {
   title: string;
   taskId: string | null;
   task: DecisionTask | null;
+  /** Where the question comes from, for people: the campaign's name, the batch label and the step. */
+  place: { campaign: string | null; batch: string | null; step: Step | null; version: string | null };
   text: string;
   why: string;
   followsRule: string;
@@ -180,6 +195,7 @@ export type ExecutionView = {
   stopReason: string | null;
   approval: string | null;
   startedAt: string;
+  /** Month-plan tasks that moved into the weekly batches are not counted: their work is counted there. */
   counts: { total: number; done: number };
   kpis: Kpi[];
   columns: { key: ColumnKey; title: string; hint: string; cards: TaskCard[] }[];
@@ -194,6 +210,8 @@ export type ExecutionView = {
   /** The manager's note from the latest Monday review (null before the first one). */
   managerNote: ManagerNote | null;
   plan: {
+    /** The month's campaigns in the plan's order (empty for old task-list runs). */
+    campaigns: { id: string; name: string }[];
     objectives: string[];
     blocked: string[];
     kpisToTrack: string[];
@@ -220,6 +238,8 @@ export type ManagerNote = {
   behind: string | null;
   cause: string;
   nextStep: string;
+  /** What the checked week got at each stage against its target, in order (empty in older reviews). */
+  stages: { key: "accounts" | "contacts" | "sent" | "interested"; got: number; target: number | null }[];
   channels: { channel: string; winner: string | null; why: string; nextChange: string }[];
   ladder: string[];
   listClean: { reason: string; count: number }[];
@@ -245,6 +265,12 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 export function batchOf(taskId: string): number | null {
   const m = /^W(\d+)-/.exec(taskId);
   return m ? Number(m[1]) : null;
+}
+
+/** "W2-C1-EMAIL-A" -> batch 2, campaign C1, version A; "C1-ACC" -> campaign C1; "T4" -> nothing. */
+export function taskParts(taskId: string): { batch: number | null; campaign: string | null; version: string | null } {
+  const m = /^(?:W(\d+)-)?(?:(C\d+)-)?[A-Z]+(?:-([A-Z]))?$/.exec(taskId);
+  return { batch: m?.[1] ? Number(m[1]) : null, campaign: m?.[2] ?? null, version: m?.[3] ?? null };
 }
 
 /** "2026-12-14" -> "14 Dec" ("" when not a date). A date-only Monday the Brain already chose in India time. */
@@ -298,6 +324,11 @@ export function managerNoteOf(
     behind: str(numbers.first_behind) || null,
     cause: str(q.cause),
     nextStep: str(q.next_step),
+    stages: (["accounts", "contacts", "sent", "interested"] as const).flatMap((key) => {
+      const stage = obj(obj(numbers.stages)[key]);
+      const got = num(stage.got);
+      return got == null ? [] : [{ key, got, target: num(stage.target) }];
+    }),
     // "C1 email" (campaign plans, R3) or "email"
     channels: Object.entries(channels).map(([channel, v]) => ({
       channel: channel.split(" ").map((part) => CHANNEL_NAMES[part] ?? (/^C\d+$/.test(part) ? part : words(part))).join(" "),
@@ -338,8 +369,15 @@ const words = (key: string) => {
   return text[0].toUpperCase() + text.slice(1);
 };
 
-const TOOL_AGENTS = ["quickicp", "quickhowl", "email agent", "linkedin agent", "pseo", "email tool"];
+const TOOL_AGENTS = ["quickicp", "quickhowl", "email agent", "whatsapp agent", "linkedin agent", "pseo", "email tool"];
 export const isToolAgent = (agent: string) => TOOL_AGENTS.includes(agent.trim().toLowerCase());
+
+/** Which tool step a task is. "calls" by a person (tele-calling) and LinkedIn messages are not one of ours. */
+export function stepOf(task: Pick<BrainTaskRow, "agent" | "output_type">): Step | null {
+  if (!isToolAgent(task.agent)) return null;
+  if (task.output_type === "messages") return /whatsapp/i.test(task.agent) ? "whatsapp" : null;
+  return ({ accounts: "companies", contacts: "people", emails: "email", calls: "calls" } as Record<string, Step>)[task.output_type] ?? null;
+}
 
 /** Keeps the last four digits: the board is for tracking work, not for reading numbers off. */
 export function maskPhone(phone: string): string {
@@ -369,6 +407,7 @@ const OUTPUT_LABELS: Record<string, string> = {
   contacts: "Contacts found",
   emails: "Emails sent",
   calls: "Calls made",
+  messages: "WhatsApp messages sent",
   outreach: "People reached",
   qualified_leads: "Qualified leads",
   opportunities: "Opportunities",
@@ -459,7 +498,8 @@ function statsOf(result: Json): Stat[] {
 function decisionCard(
   row: BrainDecisionRow,
   taskIdOf: Map<number, string>,
-  taskOf: Map<string, DecisionTask> = new Map()
+  taskOf: Map<string, DecisionTask> = new Map(),
+  placeOf: Map<string, DecisionCard["place"]> = new Map()
 ): DecisionCard {
   const q = obj(row.question);
   const taskId = (row.task_row_id != null && taskIdOf.get(row.task_row_id)) || str(q.task_id) || null;
@@ -469,6 +509,7 @@ function decisionCard(
     title: decisionTitle(row.kind),
     taskId,
     task: (taskId && taskOf.get(taskId)) || null,
+    place: (taskId && placeOf.get(taskId)) || { campaign: null, batch: null, step: null, version: null },
     text: str(q.action) || str(q.text),
     why: str(q.why),
     followsRule: str(q.follows_rule),
@@ -527,7 +568,7 @@ export function buildExecutionView(input: {
       return [
         task.task_id,
         {
-          title: str(planTasks.get(task.task_id)?.task) || `${task.agent}: ${words(task.output_type).toLowerCase()}`,
+          title: str(planTasks.get(task.task_id)?.task) || str(order.task) || `${task.agent}: ${words(task.output_type).toLowerCase()}`,
           agent: task.agent,
           steps: strings(order.instructions),
           doneWhen: str(order.done_when),
@@ -552,6 +593,18 @@ export function buildExecutionView(input: {
     callsOf.set(call.task_row_id, [...(callsOf.get(call.task_row_id) ?? []), view]);
   }
 
+  // Campaign names come from the plan; a task's own work order has them too (kept as the fallback).
+  const campaigns = list(plan.campaigns)
+    .map(obj)
+    .map((c) => ({ id: str(c.id), name: str(c.name) || str(c.id) }))
+    .filter((c) => c.id);
+  const campaignName = new Map(campaigns.map((c) => [c.id, c.name]));
+  const campaignOf = (task: BrainTaskRow): TaskCard["campaign"] => {
+    const own = obj(obj(task.work_order).campaign);
+    const id = taskParts(task.task_id).campaign ?? str(own.id);
+    return id ? { id, name: campaignName.get(id) ?? (str(own.name) || id) } : null;
+  };
+
   const starts = batchStarts(tasks);
   // A run with weekly batches: W{n} tasks show their batch, every other task is the month plan (never a week number).
   const weekLabelOf = (task: BrainTaskRow): { lane: string; label: string | null; sort: number } => {
@@ -574,10 +627,15 @@ export function buildExecutionView(input: {
     return {
       rowId: task.id,
       taskId: task.task_id,
-      title: str(planTasks.get(task.task_id)?.task) || `${task.agent}: ${words(task.output_type).toLowerCase()}`,
+      title: str(planTasks.get(task.task_id)?.task) || str(order.task) || `${task.agent}: ${words(task.output_type).toLowerCase()}`,
       agent: task.agent,
       actor: isToolAgent(task.agent) ? "tool" : "person",
       outputType: task.output_type,
+      step: stepOf(task),
+      batch: batchOf(task.task_id),
+      campaign: campaignOf(task),
+      version: taskParts(task.task_id).version,
+      replaced: starts.size > 0 && batchOf(task.task_id) == null && task.status === "stopped" && /weekly batch/i.test(str(task.last_error)),
       week: task.week,
       weekLabel: weekLabelOf(task).label,
       status: task.status,
@@ -609,6 +667,15 @@ export function buildExecutionView(input: {
     const { lane, sort } = weekLabelOf(task);
     byWeek.set(lane, { sort, cards: [...(byWeek.get(lane)?.cards ?? []), cards[i]] });
   });
+
+  const placeOf = new Map<string, DecisionCard["place"]>(
+    cards.map((c) => [
+      c.taskId,
+      { campaign: c.campaign?.name ?? null, batch: c.batch != null ? c.weekLabel : null, step: c.step, version: c.version },
+    ])
+  );
+  // A month-plan task that moved into the weekly batches is counted there, not twice.
+  const counted = cards.filter((c) => !c.replaced);
 
   const kpis: Kpi[] = cards
     .filter((c) => c.actor === "tool" && c.achieved != null)
@@ -652,13 +719,13 @@ export function buildExecutionView(input: {
     stopReason: run.stop_reason,
     approval,
     startedAt: run.created_at,
-    counts: { total: cards.length, done: cards.filter((c) => c.status === "done").length },
+    counts: { total: counted.length, done: counted.filter((c) => c.status === "done").length },
     kpis,
     columns: COLUMNS.map((column) => ({ ...column, cards: cards.filter((c) => c.column === column.key) })),
     weeks: [...byWeek.entries()]
       .sort(([, a], [, b]) => a.sort - b.sort)
       .map(([label, lane]) => ({ label, cards: lane.cards })),
-    openDecisions: decisions.filter((d) => d.status === "open").map((d) => decisionCard(d, taskIdOf, taskOf)),
+    openDecisions: decisions.filter((d) => d.status === "open").map((d) => decisionCard(d, taskIdOf, taskOf, placeOf)),
     review,
     weeklyReviews: decisions
       .filter((d) => d.kind === "weekly_review")
@@ -678,6 +745,7 @@ export function buildExecutionView(input: {
       .map(([n, weekStart]) => ({ n, weekStart, label: batchLabel(n, weekStart) })),
     managerNote: managerNoteOf(decisions, starts),
     plan: {
+      campaigns,
       objectives: strings(plan.objectives),
       blocked: strings(plan.blocked_items),
       kpisToTrack: strings(plan.kpis_to_track),

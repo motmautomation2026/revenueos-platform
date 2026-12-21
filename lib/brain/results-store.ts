@@ -22,7 +22,7 @@ export async function loadResults(projectId: string, customer: string, now: Date
     for (let from = 0; ; from += 1000) {
       const { data, error } = await admin
         .from("brain_results_lead")
-        .select("task_id, channel, delivered, opened, replied, bounced, opted_out, interested, first_at")
+        .select("contact_id, task_id, channel, delivered, opened, replied, bounced, opted_out, interested, first_at")
         .eq("customer", customer)
         .gte("first_at", since)
         // unique order so pages never overlap

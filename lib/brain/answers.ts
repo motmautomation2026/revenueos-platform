@@ -61,6 +61,9 @@ export function numberProblem(kind: string, answer: string, value: number | null
 
 const NOTE_REQUIRED = new Set(["human_task", "human_gate_task", "review_action_1", "review_action_2", "review_action_3"]);
 export const noteRequired = (kind: string) => NOTE_REQUIRED.has(kind);
+/** This very answer needs a note: the kind always does, or the change itself has to be written down. */
+export const noteNeeded = (kind: string, answer: string) =>
+  noteRequired(kind) || answer === "feedback" || (NOTE_ANSWERS[kind]?.includes(answer) ?? false);
 
 export const MAX_NOTE_LENGTH = 1000;
 
@@ -190,11 +193,13 @@ export function answerHelp(kind: string, answer: string): string {
     case "skip":
       return human
         ? "Not doing this one this month. Tasks waiting on it still go ahead."
-        : "Leave this task without a result and move on.";
+        : kind === "paid_call_unknown"
+          ? "Go on without this part of the list. Nothing more is bought for it."
+          : "Leave this step without a result and move on.";
     case "stop":
       return kind === "campaign_health"
         ? "Stop the campaign. Results already in keep counting."
-        : "Stop this task. Tasks that depend on it will not start.";
+        : "Stop this step. The steps that depend on it will not start.";
     case "keep":
       return kind === "manager_change"
         ? "Change nothing. The channels keep running as planned."
@@ -216,9 +221,9 @@ export function answerHelp(kind: string, answer: string): string {
     case "allow":
       return "Buy the full number, over the lead budget.";
     case "retry":
-      return "Run the task again.";
+      return "Run this step again.";
     case "rerun":
-      return "Run that call again. It may then happen twice.";
+      return "Do it again. It may then be charged twice.";
     case "continue":
       return "Go on with what was found.";
     case "more":
@@ -234,7 +239,7 @@ export function answerHelp(kind: string, answer: string): string {
     case "feedback":
       return "The Brain rewrites the samples using your note; you then review the new version.";
     case "accept":
-      return "Record that you agree.";
+      return "Record that you agree. Nothing runs by itself.";
     case "reject":
       return "Record that you disagree.";
     default:

@@ -120,7 +120,7 @@ repo, no patch sync): edit it directly.
 
 ## Results screen (R3, 2026-12-14)
 
-- **Execution page Results card** (`components/brain/results-card.tsx`, `lib/brain/results.ts` pure + tested,
+- **Execution page Results card** (behind "Compare campaigns and message versions") (`components/brain/results-card.tsx`, `lib/brain/results.ts` pure + tested,
   `lib/brain/results-store.ts`): per campaign, version A / B and channel, this week (from Monday, India time) and month
   to date, from CRM 027 `brain_results_lead` (`first_at`): sent, delivered, bounced %, open rate (email) / read rate
   (WhatsApp), replies, reply rate, interested, opt-outs. Bounced % of sent; open / read / reply rate of delivered;
@@ -153,3 +153,16 @@ repo, no patch sync): edit it directly.
   Used by the task board (+ "By week" lanes), People, Manager's note, Monday reviews and Results ("This week · Batch …").
   The approval screen's campaign schedule says "Week of 14 Dec" (no batch number: it is only known once planned).
   Task ids and `week` are never renamed.
+
+## Dashboard layout (Execution page, 2026-12-21)
+
+- **For non-technical owners.** Order: questions that need an answer (paid step + `DecisionList`, one open at a time) ->
+  This month (goal, companies -> people -> contacted -> replied) -> one line per channel (+ landing page / SEO) ->
+  Weekly work -> Last weekly check -> Settings -> the full plan. No task codes on the page itself: they are under
+  "Technical details", with the Brain's own text.
+- **Pure logic, tested** (`tests/brain-dashboard.test.ts`): `lib/brain/decision-words.ts` (question -> plain words; an
+  unknown text is shown as written), `work.ts` (batch -> campaign rows x steps, Kanban cards), `overview.ts`.
+- **Targets are the sum over all `C{k}-…` tasks** (`buildFunnel`), never the first campaign's. Month-plan tasks
+  "replaced by weekly batches" are not in `view.counts`.
+- A launched campaign is `done` to the Brain but shows "Sending" / "Calling" until everything queued is sent.
+- Layout uses container queries (`@container`), because the side menu changes the width. The board never scrolls sideways.

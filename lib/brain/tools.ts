@@ -5,6 +5,7 @@
 import {
   decisionTitle,
   isToolAgent,
+  stepOf,
   type BrainDecisionRow,
   type BrainTaskRow,
   type BrainToolCallRow,
@@ -1055,17 +1056,26 @@ const FUNNEL: [string, string][] = [
   ["accounts", "Companies found"],
   ["contacts", "Contacts found"],
   ["emails", "Emails sent"],
+  ["messages", "WhatsApp messages sent"],
   ["calls", "Calls made"],
   ["qualified_leads", "Qualified leads"],
   ["opportunities", "Opportunities"],
 ];
 
-/** The month's pipeline from top to bottom, using only the stages this plan contains. */
+/**
+ * The month's pipeline from top to bottom, using only the stages this plan contains. A campaign plan has one
+ * C{k}-… task per campaign and stage: the month's target is their sum, never the first campaign's alone.
+ */
 export function buildFunnel(tasks: BrainTaskRow[]): FunnelStage[] {
   return FUNNEL.flatMap(([key, label]) => {
     const task = tasks.find((t) => t.output_type === key);
     if (!task) return [];
     const result = obj(task.result);
+    const ofCampaigns = tasks.filter((t) => t.output_type === key && /^C\d+-/.test(t.task_id));
+    if (ofCampaigns.length) {
+      const target = ofCampaigns.reduce((sum, t) => sum + (t.target_number ?? 0), 0) || null;
+      return [{ key, label, taskId: task.task_id, agent: task.agent, status: task.status, achieved: null, target, planTarget: target }];
+    }
     return [
       {
         key,
@@ -1089,7 +1099,7 @@ export function toolsInRun(tasks: BrainTaskRow[]) {
     email: outputs.has("emails"),
     calls: outputs.has("calls"),
     /** Tool agents the plan names that have no screen here because the Brain stores no data for them yet. */
-    unconnected: [...new Set(tasks.filter((t) => isToolAgent(t.agent) && !["accounts", "contacts", "emails", "calls"].includes(t.output_type)).map((t) => t.agent))],
+    unconnected: [...new Set(tasks.filter((t) => isToolAgent(t.agent) && !stepOf(t)).map((t) => t.agent))],
   };
 }
 

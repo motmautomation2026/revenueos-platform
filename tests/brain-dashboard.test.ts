@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { describeDecision, withoutAnswers } from "../lib/brain/decision-words";
+import { channelRows, monthSteps, onTrackNow, plannedBy } from "../lib/brain/overview";
+import { summariseResults } from "../lib/brain/results";
+import { buildFunnel, toolsInRun } from "../lib/brain/tools";
+import { buildExecutionView, taskParts, type BrainRunRow, type BrainTaskRow } from "../lib/brain/view";
+import { boardCards, lineOf, workBatches } from "../lib/brain/work";
+
+const run: BrainRunRow = {
+  id: 1, run_key: "x-2026-12", customer: "x", status: "running", test_mode: false, stop_reason: null,
+  created_at: "2026-12-19T00:00:00Z", updated_at: "2026-12-19T00:00:00Z",
+  plan: { campaigns: [{ id: "C1", name: "Pune" }, { id: "C2", name: "Mumbai" }] },
+};
+let id = 0;
+const task = (task_id: string, agent: string, output_type: string, over: Partial<BrainTaskRow> = {}): BrainTaskRow => ({
+  id: ++id, run_id: 1, task_id, agent, output_type, depends_on: [], week: 1,
+  work_order: /^W/.test(task_id) ? { week_start: "2026-12-21" } : {},
+  target_number: null, achieved_number: null, status: "pending", waiting_for: null, result: null, last_error: null,
+  started_at: null, finished_at: null, ...over,
+});
+const replaced = { status: "stopped", last_error: "replaced by weekly batches" } as const;
+const tasks = [
+  task("C1-ACC", "QuickICP", "accounts", { ...replaced, target_number: 450 }),
+  task("C2-ACC", "QuickICP", "accounts", { ...replaced, target_number: 300 }),
+  task("C1-WA", "WhatsApp Agent", "messages", { ...replaced, target_number: 96 }),
+  task("W1-C1-ACC", "QuickICP", "accounts", { status: "done", target_number: 150, achieved_number: 95 }),
+  task("W1-C1-EMAIL-A", "Email Agent", "emails", { status: "done", target_number: 75, achieved_number: 19, result: { tracking: true, target: 19 } }),
+  task("W1-C1-EMAIL-B", "Email Agent", "emails", { status: "waiting_human", target_number: 75 }),
+  task("W1-C2-CALL-A", "Quickhowl", "calls", { status: "failed", target_number: 10 }),
+];
+const view = buildExecutionView({ run, tasks, decisions: [], toolCalls: [] });
+
+test("task ids give the batch, campaign and version", () => {
+  assert.deepEqual(taskParts("W2-C1-EMAIL-A"), { batch: 2, campaign: "C1", version: "A" });
+  assert.deepEqual(taskParts("W1-CALL-B"), { batch: 1, campaign: null, version: "B" });
+  assert.deepEqual(taskParts("C3-ACC"), { batch: null, campaign: "C3", version: null });
+  assert.deepEqual(taskParts("T4"), { batch: null, campaign: null, version: null });
+});
+
+test("the month's target is every campaign's, and tasks moved into weekly batches are not counted twice", () => {
+  assert.equal(plannedBy(buildFunnel(tasks)).get("accounts"), 750);
+  assert.equal(plannedBy(buildFunnel(tasks)).get("messages"), 96);
+  assert.deepEqual(view.counts, { total: 4, done: 2 });
+  assert.deepEqual(toolsInRun(tasks).unconnected, []);
+  assert.ok(view.columns.flatMap((c) => c.cards).every((c) => c.actor === "tool"));
+});
+
+test("weekly work: campaigns by steps; a launched campaign is still sending until everything is out", () => {
+  const [week, plan] = workBatches(view, { "W1-C1-EMAIL-A": { sent: 10 } });
+  assert.equal(week.label, "Batch 1 — week of 21 Dec");
+  assert.deepEqual(week.rows.map((r) => r.campaign?.name), ["Pune", "Mumbai"]);
+  assert.deepEqual(week.steps, ["companies", "email", "calls"]);
+  assert.deepEqual(week.rows[0].cells.map((c) => c && [c.label, c.line]), [["Done", "95 of 150 found"], ["Needs you", "10 of 19 sent"], null]);
+  assert.equal(week.rows[1].cells[2]!.label, "Failed");
+  assert.equal(plan.plan, true);
+  const emails = boardCards(week, { "W1-C1-EMAIL-A": { sent: 10 } }).filter((c) => c.title === "Send emails");
+  assert.deepEqual(emails.map((c) => [c.state, c.versions]), [["running", "A"], ["person", "B"]]);
+});
+
+test("runs without batches or campaigns have no weekly grid", () => {
+  const old = buildExecutionView({ run: { ...run, plan: {} }, tasks: [task("T1", "QuickICP", "accounts")], decisions: [], toolCalls: [] });
+  assert.deepEqual(workBatches(old), []);
+});
+
+const place = { campaign: null, batch: null, step: "calls" as const, version: "A" };
+const ask = (kind: string, text: string, step: "calls" | "people" | "companies" = "calls") =>
+  describeDecision({ kind, title: "Title", text, why: "", task: null, review: null, place: { ...place, step } });
+
+test("questions in plain words; an unknown error is quoted, never swallowed", () => {
+  const failed = ask("task_failed", "W2-C1-CALL-A failed: STOPPED: no phone number among T4's 4 people.. retry = run it again, skip = x, stop = y.");
+  assert.equal(failed.title, "The calls could not start: no phone numbers");
+  assert.match(failed.reason, /None of the 4 people/);
+  assert.match(ask("task_failed", "W2-C1-CALL-A failed: odd thing. retry = again").reason, /“odd thing\.?”/);
+  assert.equal(ask("goal_check", "W2-C3-ACC companies: 134 of 225 (short by 91). continue = go on", "companies").title, "Found 134 of 225 companies");
+  assert.equal(ask("call_start", "W1-CALL-B: START calling 4 contact(s)? Calls run 09:00-19:00 Mon-Sat. yes = go").title, "Start calling 4 people?");
+  assert.match(ask("call_start", "START calling 1 contact(s) (TEST MODE: only ours)? Calls run 09:00-19:00").reason, /9 am to 7 pm.*test mode/);
+  assert.equal(withoutAnswers("Something new happened. keep = go on, stop = end"), "Something new happened.");
+  assert.equal(ask("something_new", "Brand new text").reason, "Brand new text");
+});
+
+test("month steps and channel lines", () => {
+  const row = (contact_id: string, channel: string, over = {}) => ({
+    contact_id, task_id: `W1-C1-${channel === "email" ? "EMAIL" : "WA"}-A`, channel, delivered: true, opened: false, replied: false,
+    bounced: false, opted_out: false, interested: false, first_at: "2026-12-15T06:00:00Z", ...over,
+  });
+  const results = summariseResults(
+    [row("a", "email", { replied: true }), row("a", "whatsapp", { replied: true }), ...Array.from({ length: 9 }, (_, i) => row(`b${i}`, "email", i ? {} : { bounced: true, delivered: false }))],
+    new Date("2026-12-16T06:30:00Z")
+  );
+  assert.deepEqual(results.people, { contacted: 10, replied: 1, interested: 0 });
+  assert.equal(results.tasks["W1-C1-EMAIL-A"].sent, 10);
+
+  const totals = { leads: { companies: 320, people: 257 } };
+  const planned = new Map([["accounts", 900]]);
+  const steps = monthSteps({ totals, people: results.people, planned, onlyMonth: true });
+  assert.deepEqual(steps.map((s) => s.note), ["of 900 planned", "", "of 257 found", "of 10 contacted"]);
+  assert.equal(monthSteps({ totals, people: null, planned, onlyMonth: false })[0].note, "in total so far");
+
+  const calls = { total: 35, byStatus: [{ status: "failed", count: 19 }] };
+  const rows = channelRows({ lines: results.lines, planned: new Map(), ticked: ["call"], calls });
+  assert.deepEqual(rows.map((r) => [r.key, r.people]), [["email", 10], ["call", 0], ["whatsapp", 1]]);
+  assert.match(rows[0].warning!, /1 of 10 could not be delivered/);
+  assert.match(rows[1].warning!, /19 of 35 calls failed/);
+});
+
+test("on track: the last check decides unless the live number caught up", () => {
+  assert.equal(onTrackNow({ onTrack: false, expectedByNow: 2.5 }, 0), false);
+  assert.equal(onTrackNow({ onTrack: false, expectedByNow: 2.5 }, 3), true);
+  assert.equal(onTrackNow(null, 3), null);
+});
+
+test("an old campaign nobody counted never claims 0 sent", () => {
+  const old = task("T3", "Email Agent", "emails", { status: "done", target_number: 250, achieved_number: 240 });
+  const card = buildExecutionView({ run, tasks: [old], decisions: [], toolCalls: [] }).columns.flatMap((c) => c.cards);
+  assert.equal(lineOf("email", card), "240 people in it");
+});

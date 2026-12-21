@@ -11,6 +11,8 @@
  */
 
 export type ResultLeadRow = {
+  /** Who it was, so a person reached on two channels is counted once in `people`. */
+  contact_id?: string | null;
   task_id: string | null;
   channel: string;
   delivered: boolean | null;
@@ -42,6 +44,10 @@ export type Results = {
   lines: ResultLine[];
   /** Month to date, every campaign and channel. */
   month: Counts;
+  /** Month to date, each person counted once however many channels reached them. */
+  people: { contacted: number; replied: number; interested: number };
+  /** What each brain task really sent, by its id ("W1-C1-EMAIL-A"), over the rows given. */
+  tasks: Record<string, Counts>;
 };
 
 export const MAX_SIGNUPS = 100_000;
@@ -108,11 +114,16 @@ export function summariseResults(rows: ResultLeadRow[], now: Date = new Date()):
   const { weekStart, monthStart } = periods(now);
   const lines = new Map<string, ResultLine>();
   const month = zero();
+  const contacted = new Set<string>();
+  const replied = new Set<string>();
+  const interested = new Set<string>();
+  const tasks: Record<string, Counts> = {};
   for (const r of rows) {
     const at = r.first_at ? new Date(r.first_at).getTime() : NaN;
     const inMonth = at >= new Date(monthStart).getTime();
     const inWeek = at >= new Date(weekStart).getTime();     // a week may start in the month before
     if (!inMonth && !inWeek) continue;
+    if (r.task_id) add((tasks[r.task_id] ??= zero()), r);
     const { campaign, version } = parseTaskId(r.task_id);
     const key = `${campaign}|${r.channel}|${version}`;
     const line = lines.get(key) ?? { campaign, version, channel: r.channel, week: zero(), month: zero() };
@@ -121,12 +132,15 @@ export function summariseResults(rows: ResultLeadRow[], now: Date = new Date()):
     if (inMonth) {
       add(line.month, r);
       add(month, r);
+      if (r.contact_id) contacted.add(r.contact_id);
+      if (r.contact_id && r.replied) replied.add(r.contact_id);
+      if (r.contact_id && r.interested) interested.add(r.contact_id);
     }
   }
   const sorted = [...lines.values()].sort(
     (a, b) => order(a.campaign, b.campaign) || a.channel.localeCompare(b.channel) || a.version.localeCompare(b.version),
   );
-  return { weekStart, monthStart, lines: sorted, month };
+  return { weekStart, monthStart, lines: sorted, month, people: { contacted: contacted.size, replied: replied.size, interested: interested.size }, tasks };
 }
 
 /** Sign-ups typed in by the owner, week by week: this week's number and the month's sum. */

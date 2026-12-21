@@ -1,429 +1,333 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
-import { Bot, CalendarDays, Columns3, Link2, Loader2, RotateCcw, UserRound } from "lucide-react";
-import { toast } from "sonner";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
+import { CalendarDays, Columns3, Rows3, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { ColumnKey, ExecutionView, TaskCard, TaskStatus } from "@/lib/brain/view";
-import { stepLabel, toolLabel } from "@/lib/brain/tools";
-import type { RerunResult } from "@/lib/brain/rerun";
+import type { ExecutionView, TaskCard } from "@/lib/brain/view";
+import {
+  STEPS,
+  boardCards,
+  plainCard,
+  type BoardCard,
+  type SentByTask,
+  type WorkBatch,
+  type WorkCell,
+  type WorkState,
+} from "@/lib/brain/work";
+import { StateIcon } from "./work-state";
+import { TaskDialog, type Rerun } from "./task-dialog";
 
-type Rerun = (input: { projectId: string; taskId: string }) => Promise<RerunResult>;
+/** How many cards a Kanban column shows before "Show all N". */
+const COLLAPSED = 6;
 
-const number = new Intl.NumberFormat("en-IN");
-// A fixed time zone keeps server and browser rendering identical.
-const dateTime = new Intl.DateTimeFormat("en-IN", {
-  dateStyle: "medium",
-  timeStyle: "short",
-  timeZone: "Asia/Kolkata",
-});
+const LANES: { key: string; title: string; states: WorkState[]; tone: string }[] = [
+  { key: "next", title: "Up next", states: ["next"], tone: "bg-muted/60" },
+  { key: "running", title: "In progress", states: ["running"], tone: "bg-primary/5" },
+  { key: "person", title: "Needs you", states: ["person"], tone: "bg-amber-500/10" },
+  { key: "done", title: "Done", states: ["done"], tone: "bg-muted/60" },
+  { key: "stopped", title: "Stopped", states: ["stopped", "failed"], tone: "bg-muted/60" },
+];
 
-// How many cards a column shows before a "Show all N" expander; keeps the board compact by default.
-const COLLAPSED_COUNT = 6;
+type Mode = "campaigns" | "board" | "weeks";
 
-const STATUS_LABEL: Record<TaskStatus, string> = {
-  pending: "Up next",
-  running: "Running",
-  waiting_human: "Needs a person",
-  done: "Done",
-  failed: "Failed",
-  stopped: "Stopped",
-};
+/**
+ * The work, one weekly batch at a time: a row per campaign and a column per step, or the same steps as a Kanban board.
+ * Old runs without weekly batches have no campaigns: a board, or the tasks week by week. Everything fits the page's
+ * width; nothing here scrolls sideways.
+ */
+export function ExecutionBoard({
+  batches,
+  columns,
+  weeks,
+  sent,
+  counts,
+  currentKey,
+  projectId,
+  canRerun,
+  rerun,
+}: {
+  batches: WorkBatch[];
+  columns: ExecutionView["columns"];
+  weeks: ExecutionView["weeks"];
+  /** What every task really sent, from the CRM. */
+  sent: SentByTask;
+  counts: ExecutionView["counts"];
+  /** The batch to open first. */
+  currentKey: string | null;
+  projectId: string;
+  canRerun: boolean;
+  rerun: Rerun;
+}) {
+  const byCampaign = batches.length > 0;
+  const [mode, setMode] = useState<Mode>(byCampaign ? "campaigns" : "board");
+  const [key, setKey] = useState(currentKey);
+  const [open, setOpen] = useState<TaskCard[] | null>(null);
+  const batch = batches.find((b) => b.key === key) ?? batches.at(-1);
 
-const STATUS_TONE: Record<TaskStatus, string> = {
-  pending: "bg-muted text-muted-foreground",
-  running: "bg-primary/10 text-primary",
-  waiting_human: "bg-amber-500/20 text-amber-900",
-  done: "bg-emerald-500/15 text-emerald-800",
-  failed: "bg-destructive/10 text-destructive",
-  stopped: "bg-muted text-muted-foreground",
-};
+  const views: { key: Mode; label: string; icon: LucideIcon }[] = byCampaign
+    ? [
+        { key: "campaigns", label: "By campaign", icon: Rows3 },
+        { key: "board", label: "Kanban board", icon: Columns3 },
+      ]
+    : [
+        { key: "board", label: "By status", icon: Columns3 },
+        { key: "weeks", label: "By week", icon: CalendarDays },
+      ];
 
-const COLUMN_TONE: Record<ColumnKey, string> = {
-  next: "bg-muted/60",
-  running: "bg-primary/5 ring-1 ring-primary/30",
-  person: "bg-amber-500/10 ring-1 ring-amber-500/40",
-  done: "bg-muted/60",
-  stopped: "bg-muted/60",
-};
+  const cards = batch ? boardCards(batch, sent) : columns.flatMap((c) => c.cards).map(plainCard);
 
-function Progress({ card, className }: { card: TaskCard; className?: string }) {
-  if (card.achieved == null) return null;
-  const testCapped = card.target != null && card.planTarget != null && card.target !== card.planTarget;
   return (
-    <div className={cn("grid gap-1", className)}>
-      {card.percent != null && (
-        <div className="h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
-          <div
-            className={cn("h-full rounded-full", card.percent >= 100 ? "bg-emerald-600" : "bg-primary")}
-            style={{ width: `${card.percent}%` }}
-          />
+    // @container: the layout follows the room this section really has, which changes when the side menu opens.
+    <section aria-labelledby="work" className="@container grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <h3 id="work" className="text-base font-semibold">
+          {byCampaign ? "Weekly work" : "The work"}
+          <span className="ml-2 text-sm font-normal text-muted-foreground tabular-nums">
+            {counts.done} of {counts.total} tasks done
+          </span>
+        </h3>
+        <Choice label="Show the work" options={views} value={mode} onChange={setMode} />
+      </div>
+
+      {byCampaign && batches.length > 1 && (
+        <div role="group" aria-label="Which week" className="flex flex-wrap gap-1.5">
+          {batches.map((b) => (
+            <button
+              key={b.key}
+              type="button"
+              aria-pressed={b === batch}
+              onClick={() => setKey(b.key)}
+              className={cn(
+                "rounded-full border px-3 py-1 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+                b === batch ? "border-primary bg-primary/10 font-medium text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground"
+              )}
+            >
+              {b.label}
+            </button>
+          ))}
         </div>
       )}
-      <p className="text-xs text-muted-foreground">
-        <span className="font-medium text-foreground">{number.format(card.achieved)}</span>
-        {card.target != null && <> of {number.format(card.target)}</>}
-        {testCapped && <> · plan target {number.format(card.planTarget!)}</>}
-      </p>
+
+      {batch?.plan && (
+        <p className="text-sm text-muted-foreground">
+          What the whole month should reach. The work itself is done in the weekly batches.
+        </p>
+      )}
+
+      {mode === "campaigns" && batch && (
+        <>
+          <Campaigns batch={batch} onOpen={setOpen} />
+          {batch.others.length > 0 && (
+            <div className="grid gap-2">
+              <h4 className="text-sm font-semibold">Other tasks</h4>
+              <ul className="grid gap-2 @3xl:grid-cols-2">
+                {batch.others.map((task) => (
+                  <li key={task.rowId} className="min-w-0">
+                    <Card card={plainCard(task)} showState onOpen={() => setOpen([task])} />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* The month plan has no states of its own, so as a board it would only be one long column. */}
+      {mode === "board" && (batch?.plan ? <Campaigns batch={batch} onOpen={setOpen} /> : <Board cards={cards} onOpen={setOpen} />)}
+
+      {mode === "weeks" && (
+        <div className="grid gap-4">
+          {weeks.map((week) => (
+            <div key={week.label} className="grid grid-cols-[minmax(0,1fr)] gap-2">
+              <h4 className="text-sm font-semibold">{week.label}</h4>
+              <ul className="grid gap-2 @xl:grid-cols-2 @4xl:grid-cols-3">
+                {week.cards.map((task) => (
+                  <li key={task.rowId} className="min-w-0">
+                    <Card card={plainCard(task)} showState onOpen={() => setOpen([task])} />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <TaskDialog tasks={open} sent={sent} onClose={() => setOpen(null)} projectId={projectId} canRerun={canRerun} rerun={rerun} />
+    </section>
+  );
+}
+
+function Choice<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: { key: T; label: string; icon: LucideIcon }[];
+  value: T;
+  onChange: (key: T) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="flex rounded-lg border p-0.5 text-sm">
+      {options.map((option) => (
+        <button
+          key={option.key}
+          type="button"
+          aria-pressed={value === option.key}
+          onClick={() => onChange(option.key)}
+          className={cn(
+            "flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+            value === option.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
+          )}
+        >
+          <option.icon className="size-3.5" aria-hidden />
+          {option.label}
+        </button>
+      ))}
     </div>
   );
 }
 
-const CARD_RESULTS = new Set(["Replied", "Calls answered", "Interested", "Meetings", "Deals"]);
-
-/** One short line of real results on the card; the dialog lists them all. */
-function ResultsLine({ card }: { card: TaskCard }) {
-  const shown = card.results.filter((r) => CARD_RESULTS.has(r.label));
-  if (!shown.length) return card.tracking ? <p className="text-xs text-muted-foreground">Counting results…</p> : null;
+/** One row per campaign, one column per step. Without the room for columns, each campaign lists its steps instead. */
+function Campaigns({ batch, onOpen }: { batch: WorkBatch; onOpen: (tasks: TaskCard[]) => void }) {
+  const steps = STEPS.filter((s) => batch.steps.includes(s.key));
+  if (!batch.rows.length) return batch.others.length ? null : <p className="text-sm text-muted-foreground">Nothing is planned here yet.</p>;
+  const columns = { "--cols": `minmax(10rem,1.5fr) repeat(${steps.length}, minmax(0,1fr))` } as React.CSSProperties;
   return (
-    <p className="text-xs text-muted-foreground">
-      {shown.map((r) => `${r.value} ${r.label.toLowerCase()}`).join(" · ")}
-      {card.tracking && " · still counting"}
-    </p>
+    <div className="divide-y overflow-hidden rounded-xl border" style={columns}>
+      <div className="hidden bg-muted/50 text-xs font-medium text-muted-foreground @3xl:grid @3xl:grid-cols-(--cols)" aria-hidden>
+        <span className="px-4 py-2">Campaign</span>
+        {steps.map((s) => (
+          <span key={s.key} className="px-3 py-2">
+            {s.title}
+          </span>
+        ))}
+      </div>
+      {batch.rows.map((row) => (
+        <div key={row.key} className="grid @3xl:grid-cols-(--cols)">
+          <h4 className="px-4 pt-4 pb-1 text-sm leading-snug font-medium @3xl:py-4">
+            {row.campaign?.name ?? "All campaigns"}
+            {row.campaign && row.campaign.name !== row.campaign.id && (
+              <span className="ml-1.5 text-xs font-normal text-muted-foreground">{row.campaign.id}</span>
+            )}
+          </h4>
+          {row.cells.map((cell, i) => (
+            <Cell key={steps[i].key} title={steps[i].title} campaign={row.campaign?.name ?? "all campaigns"} cell={cell} plan={batch.plan} onOpen={onOpen} />
+          ))}
+        </div>
+      ))}
+    </div>
   );
 }
 
-function ActorTag({ card }: { card: TaskCard }) {
-  const Icon = card.actor === "tool" ? Bot : UserRound;
-  return (
-    <span
-      className={cn(
-        "inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium",
-        card.actor === "tool" ? "bg-primary/10 text-primary" : "bg-muted text-foreground"
-      )}
-    >
-      <Icon className="size-3.5 shrink-0" aria-hidden />
-      <span className="truncate">{card.agent}</span>
-    </span>
-  );
-}
-
-function Card({ card, showStatus, onOpen }: { card: TaskCard; showStatus: boolean; onOpen: () => void }) {
+function Cell({
+  title,
+  campaign,
+  cell,
+  plan,
+  onOpen,
+}: {
+  title: string;
+  campaign: string;
+  cell: WorkCell | null;
+  plan: boolean;
+  onOpen: (tasks: TaskCard[]) => void;
+}) {
+  // On a narrow screen every cell is a line of its own and names its step; in columns the header does.
+  const step = <span className="text-sm text-muted-foreground @3xl:hidden">{title}</span>;
+  if (!cell) {
+    return (
+      <div className="flex items-center justify-between gap-3 px-4 py-2.5 @3xl:px-3 @3xl:py-4">
+        {step}
+        <span className="text-sm text-muted-foreground">Not planned</span>
+      </div>
+    );
+  }
   return (
     <button
       type="button"
-      onClick={onOpen}
-      className="grid w-full gap-2 rounded-lg bg-background p-3 text-left shadow-sm ring-1 ring-foreground/10 transition-shadow outline-none hover:shadow-md focus-visible:ring-3 focus-visible:ring-ring/50"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <ActorTag card={card} />
-        {/* The technical task code (e.g. W1-C3-EMAIL-A) stays in the detail dialog; the card face shows the
-            friendly batch label instead, and in "By week" mode nothing (the lane already is the week). */}
-        {!showStatus && card.weekLabel && (
-          <span className="min-w-0 shrink truncate text-right text-xs text-muted-foreground">{card.weekLabel}</span>
-        )}
-      </div>
-      <p className="line-clamp-3 text-sm leading-snug font-medium">{card.title}</p>
-      <Progress card={card} />
-      <ResultsLine card={card} />
-      {card.column === "next" && card.blockedBy.length > 0 && (
-        <p className="flex items-center gap-1 text-xs text-muted-foreground">
-          <Link2 className="size-3" aria-hidden />
-          After {card.blockedBy.join(", ")}
-        </p>
+      onClick={() => onOpen(cell.tasks)}
+      aria-label={`${title} for ${campaign}: ${plan ? "" : `${cell.label}. `}${cell.line}`}
+      className={cn(
+        "flex min-w-0 items-center justify-between gap-3 px-4 py-2.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset @3xl:items-start @3xl:justify-start @3xl:px-3 @3xl:py-4",
+        cell.state === "person" && "bg-amber-500/10 hover:bg-amber-500/15"
       )}
-      {showStatus && (
-        <span className={cn("w-fit rounded-full px-2 py-0.5 text-xs font-medium", STATUS_TONE[card.status])}>
-          {STATUS_LABEL[card.status]}
+    >
+      {step}
+      {plan ? (
+        <span className="text-sm tabular-nums">{cell.line.replace(/ planned$/, "")}</span>
+      ) : (
+        <span className="grid min-w-0 justify-items-end gap-0.5 @3xl:justify-items-start">
+          <span className="flex items-center gap-1.5 text-sm font-medium">
+            <StateIcon state={cell.state} />
+            {cell.label}
+          </span>
+          {cell.line && <span className="text-xs text-muted-foreground tabular-nums">{cell.line}</span>}
         </span>
       )}
     </button>
   );
 }
 
-export function ExecutionBoard({
-  columns,
-  weeks,
-  projectId,
-  canRerun,
-  rerun,
-}: {
-  columns: ExecutionView["columns"];
-  weeks: ExecutionView["weeks"];
-  projectId: string;
-  canRerun: boolean;
-  rerun: Rerun;
-}) {
-  // With nothing in motion every card sits in "Done" or "Stopped", so the month laid out by week reads better.
-  const active = columns.some((c) => ["next", "running", "person"].includes(c.key) && c.cards.length > 0);
-  const [mode, setMode] = useState<"status" | "week">(active ? "status" : "week");
-  const [open, setOpen] = useState<TaskCard | null>(null);
-  // A long "Done"/"Stopped" column would run down the whole page. Rather than cap-and-scroll each column
-  // (which left every column with its own scrollbars), show the first few cards and let the person expand.
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const toggleLane = (key: string) =>
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-
-  // An empty "Stopped" column is noise; the other four always show so the flow stays readable.
-  const shownColumns = columns.filter((column) => column.key !== "stopped" || column.cards.length > 0);
-  const lanes =
-    mode === "status"
-      ? shownColumns.map((column) => ({
-          key: column.key as string,
-          title: column.title,
-          hint: column.hint,
-          tone: COLUMN_TONE[column.key],
-          cards: column.cards,
-        }))
-      : weeks.map((week) => ({
-          key: `week-${week.label}`,
-          title: week.label,
-          hint: "",
-          tone: "bg-muted/60",
-          cards: week.cards,
-        }));
-
+function Board({ cards, onOpen }: { cards: BoardCard[]; onOpen: (tasks: TaskCard[]) => void }) {
+  const [expanded, setExpanded] = useState<string[]>([]);
+  const lanes = LANES.map((lane) => ({ ...lane, cards: cards.filter((c) => lane.states.includes(c.state)) }))
+    // An empty "Stopped" column is noise; the others always show, so the flow stays readable.
+    .filter((lane) => lane.key !== "stopped" || lane.cards.length > 0);
   return (
-    // min-w-0: this section is a grid item (min-width defaults to auto), so without it the wide column strip
-    // would stretch the item to its content width and push the whole page under the sidebar instead of
-    // letting the inner overflow-x-auto scroll.
-    <section className="grid min-w-0 gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-base font-semibold">Tasks</h3>
-        <div className="flex rounded-lg border p-0.5 text-sm" role="group" aria-label="Group tasks by">
-          {(
-            [
-              { key: "status", label: "By status", icon: Columns3 },
-              { key: "week", label: "By week", icon: CalendarDays },
-            ] as const
-          ).map((option) => (
-            <button
-              key={option.key}
-              type="button"
-              aria-pressed={mode === option.key}
-              onClick={() => setMode(option.key)}
-              className={cn(
-                "flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-                mode === option.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <option.icon className="size-3.5" aria-hidden />
-              {option.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="overflow-x-auto pb-1">
-        <div className="grid auto-cols-[minmax(15rem,1fr)] grid-flow-col items-start gap-3">
-          {lanes.map((lane) => {
-            const isExpanded = expanded.has(lane.key);
-            const shown = isExpanded ? lane.cards : lane.cards.slice(0, COLLAPSED_COUNT);
-            const hidden = lane.cards.length - shown.length;
-            const hasMore = lane.cards.length > COLLAPSED_COUNT;
-            return (
-              <div key={lane.key} className={cn("grid content-start gap-2 rounded-xl p-2", lane.tone)}>
-                <div className="flex items-baseline justify-between gap-2 px-1 pt-1">
-                  <h4 className="text-sm font-semibold" title={lane.hint || undefined}>
-                    {lane.title}
-                  </h4>
-                  <span className="text-xs font-medium text-muted-foreground tabular-nums">{lane.cards.length}</span>
-                </div>
-                {lane.cards.length === 0 ? (
-                  <p className="rounded-lg border border-dashed px-3 py-6 text-center text-xs text-muted-foreground">
-                    Nothing here
-                  </p>
-                ) : (
-                  <>
-                    {shown.map((card) => (
-                      <Card key={card.rowId} card={card} showStatus={mode === "week"} onOpen={() => setOpen(card)} />
-                    ))}
-                    {hasMore && (
-                      <button
-                        type="button"
-                        onClick={() => toggleLane(lane.key)}
-                        className="rounded-lg border border-dashed px-3 py-2 text-xs font-medium text-muted-foreground outline-none hover:bg-background/60 focus-visible:ring-3 focus-visible:ring-ring/50"
-                      >
-                        {hidden > 0 ? `Show all ${number.format(lane.cards.length)}` : "Show fewer"}
-                      </button>
-                    )}
-                  </>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      <Dialog open={open !== null} onOpenChange={(next) => !next && setOpen(null)}>
-        {open && (
-          <DialogContent className="max-h-[88svh] overflow-y-auto sm:max-w-2xl">
-            <DialogHeader>
-              <div className="flex flex-wrap items-center gap-2">
-                <ActorTag card={open} />
-                <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", STATUS_TONE[open.status])}>
-                  {STATUS_LABEL[open.status]}
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  {open.taskId}
-                  {open.weekLabel && <> · {open.weekLabel}</>}
-                  {open.tier && <> · {open.tier}</>}
-                </span>
-              </div>
-              <DialogTitle className="text-lg leading-snug">{open.title}</DialogTitle>
-              {open.targetText && <DialogDescription>Target: {open.targetText}</DialogDescription>}
-            </DialogHeader>
-
-            <div className="grid gap-5 text-sm">
-              {open.lastError && (
-                <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-destructive">
-                  {open.lastError}
-                </p>
-              )}
-
-              {(open.achieved != null || open.note) && (
-                <div className="grid gap-2 rounded-lg bg-muted/50 p-3">
-                  <Progress card={open} />
-                  {open.note && <p className="text-muted-foreground">{open.note}</p>}
-                </div>
-              )}
-
-              {(open.results.length > 0 || open.tracking) && (
-                <Section title={open.tracking ? "Real results (still counting)" : "Real results"}>
-                  {open.results.length ? (
-                    <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                      {open.results.map((stat) => (
-                        <div key={stat.label} className="rounded-lg border p-2">
-                          <dt className="text-xs text-muted-foreground">{stat.label}</dt>
-                          <dd className="font-semibold break-words">{stat.value}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  ) : (
-                    <p className="text-muted-foreground">Launched. The Brain adds replies, interest and deals as they come in.</p>
-                  )}
-                </Section>
-              )}
-
-              {open.stats.length > 0 && (
-                <Section title="Result">
-                  <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    {open.stats.map((stat) => (
-                      <div key={stat.label} className="rounded-lg border p-2">
-                        <dt className="text-xs text-muted-foreground">{stat.label}</dt>
-                        <dd className="font-semibold break-words">{stat.value}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                </Section>
-              )}
-
-              {open.instructions.length > 0 && (
-                <Section title="What the task involves">
-                  <ol className="grid list-decimal gap-1.5 pl-5 leading-relaxed">
-                    {open.instructions.map((line, i) => (
-                      <li key={i}>{line}</li>
-                    ))}
-                  </ol>
-                </Section>
-              )}
-
-              {open.doneWhen && <Section title="Done when">{open.doneWhen}</Section>}
-              {open.escalateIf && <Section title="Escalate if">{open.escalateIf}</Section>}
-              {open.revenueLink && <Section title="Why it matters">{open.revenueLink}</Section>}
-              {open.geography && open.geography !== "All" && <Section title="Geography">{open.geography}</Section>}
-
-              {open.calls.length > 0 && (
-                <Section title="Activity log">
-                  <ul className="divide-y rounded-lg border">
-                    {open.calls.map((call) => (
-                      <li key={call.id} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-2">
-                        <span className="font-medium">{stepLabel(call.tool, call.step)}</span>
-                        <span className="text-xs text-muted-foreground">
-                          {toolLabel(call.tool)}
-                          {call.paid ? " · paid" : ""}
-                        </span>
-                        <span
-                          className={cn(
-                            "text-xs",
-                            call.status === "done" ? "text-muted-foreground" : call.status === "running" ? "text-amber-700" : "font-medium text-destructive"
-                          )}
-                        >
-                          {call.status === "running" ? "in progress" : call.status}
-                        </span>
-                        <span className="ml-auto text-xs text-muted-foreground">
-                          {dateTime.format(new Date(call.startedAt))}
-                        </span>
-                        {call.error && <p className="w-full text-xs text-destructive">{call.error}</p>}
-                      </li>
-                    ))}
-                  </ul>
-                </Section>
-              )}
-
-              {canRerun && <RerunControl projectId={projectId} taskId={open.taskId} rerun={rerun} />}
-            </div>
-          </DialogContent>
-        )}
-      </Dialog>
-    </section>
-  );
-}
-
-function RerunControl({ projectId, taskId, rerun }: { projectId: string; taskId: string; rerun: Rerun }) {
-  const router = useRouter();
-  const [confirming, setConfirming] = useState(false);
-  const [loading, setLoading] = useState(false);
-
-  const run = async () => {
-    setLoading(true);
-    try {
-      const result = await rerun({ projectId, taskId });
-      if (!result.ok) {
-        toast.error(result.error);
-        return;
-      }
-      toast.success(
-        `Re-run queued: ${result.reset.join(", ")} reset to pending. ` +
-          (result.paid.length ? `Paid data steps: ${result.paid.join(", ")}. ` : "") +
-          "Email and calls will pause for your approval."
-      );
-      setConfirming(false);
-      router.refresh();
-    } catch {
-      toast.error("Could not start the re-run. Try again.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <Section title="Re-run">
-      <p className="text-muted-foreground">
-        Re-run {taskId} and every step that depends on it. Email and call steps pause for your approval, so nothing is
-        re-sent automatically; data steps may cost credits.
-      </p>
-      {!confirming ? (
-        <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => setConfirming(true)}>
-          <RotateCcw className="size-4" aria-hidden /> Re-run from here
-        </Button>
-      ) : (
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" onClick={run} disabled={loading}>
-            {loading && <Loader2 className="size-4 animate-spin" aria-hidden />} Confirm re-run
-          </Button>
-          <Button type="button" variant="ghost" size="sm" onClick={() => setConfirming(false)} disabled={loading}>
-            Cancel
-          </Button>
-        </div>
-      )}
-    </Section>
-  );
-}
-
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="grid gap-1.5">
-      <h5 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{title}</h5>
-      <div className="leading-relaxed">{children}</div>
+    // Columns share the width and wrap onto the next line when there is no room; they never run off the page.
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10.5rem),1fr))] items-start gap-3">
+      {lanes.map((lane) => {
+        const all = expanded.includes(lane.key);
+        const shown = all ? lane.cards : lane.cards.slice(0, COLLAPSED);
+        return (
+          <section key={lane.key} aria-label={lane.title} className={cn("grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 rounded-xl p-2", lane.tone)}>
+            <h4 className="flex items-center justify-between gap-2 px-1.5 pt-1 text-sm font-semibold">
+              {lane.title}
+              <span className="font-normal text-muted-foreground tabular-nums">{lane.cards.length}</span>
+            </h4>
+            {shown.map((card) => (
+              <Card key={card.key} card={card} showState={card.state === "failed"} onOpen={() => onOpen(card.tasks)} />
+            ))}
+            {!lane.cards.length && <p className="px-1.5 pb-2 text-xs text-muted-foreground">Nothing here</p>}
+            {lane.cards.length > COLLAPSED && (
+              <button
+                type="button"
+                onClick={() => setExpanded((keys) => (all ? keys.filter((k) => k !== lane.key) : [...keys, lane.key]))}
+                className="rounded-lg px-3 py-1.5 text-sm font-medium text-primary outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                {all ? "Show fewer" : `Show all ${lane.cards.length}`}
+              </button>
+            )}
+          </section>
+        );
+      })}
     </div>
+  );
+}
+
+function Card({ card, showState, onOpen }: { card: BoardCard; showState: boolean; onOpen: () => void }) {
+  const task = card.tasks[0];
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)] gap-1 rounded-lg border bg-background p-3 text-left outline-none hover:border-foreground/25 focus-visible:ring-3 focus-visible:ring-ring/50"
+    >
+      <span className="line-clamp-3 text-sm leading-snug font-medium break-words">{card.title}</span>
+      {card.campaign && <span className="line-clamp-2 text-xs leading-snug text-muted-foreground">{card.campaign}</span>}
+      {(card.line || card.versions) && (
+        <span className="text-xs text-muted-foreground tabular-nums">
+          {[card.versions && `Version ${card.versions}`, card.line].filter(Boolean).join(" · ")}
+        </span>
+      )}
+      {showState && (
+        <span className="mt-0.5 flex items-center gap-1.5 text-xs font-medium">
+          <StateIcon state={card.state} className="size-3.5" />
+          {card.state === "failed" ? "Failed" : task.status === "pending" ? "Up next" : LANES.find((l) => l.states.includes(card.state))!.title}
+        </span>
+      )}
+    </button>
   );
 }

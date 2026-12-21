@@ -70,12 +70,15 @@ const KNOWN: { match: RegExp; problem: CallProblem }[] = [
   },
 ];
 
+/** The plain words for a call problem we recognise, else null. */
+export const knownCallProblem = (raw: string): CallProblem | null => KNOWN.find((known) => known.match.test(raw))?.problem ?? null;
+
 /** What happened and what to do, or a short generic line for a problem that is not recognised. */
 export function explainCallProblem(raw: string | null | undefined): CallProblem | null {
   const text = (raw ?? "").trim();
   if (!text) return null;
   return (
-    KNOWN.find((known) => known.match.test(text))?.problem ?? {
+    knownCallProblem(text) ?? {
       what: "The call campaign stopped with an error.",
       next: "Open Technical details below for the exact message, then press Retry on the Dashboard.",
     }

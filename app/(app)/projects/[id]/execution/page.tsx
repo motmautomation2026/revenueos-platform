@@ -1,10 +1,5 @@
 import type { Metadata } from "next";
-import {
-  ArrowDown,
-  ArrowRight,
-  Hand,
-  Lightbulb,
-} from "lucide-react";
+import { ArrowRight, CircleCheck, Hand, Lightbulb, TriangleAlert } from "lucide-react";
 import { DecisionList } from "@/components/brain/decision-list";
 import { ExecutionBoard } from "@/components/brain/execution-board";
 import {
@@ -12,7 +7,6 @@ import {
   ExecutionHeader,
   Pill,
   SectionTitle,
-  TASK_STATUS,
   dateTime,
   number,
 } from "@/components/brain/parts";
@@ -26,7 +20,7 @@ import { SeoAutomationPanel } from "@/components/brain/seo-automation-panel";
 import { loadSeoAutomation } from "@/lib/brain/seo-automation-store";
 import { loadChannels } from "@/lib/brain/channels-store";
 import { loadSeoChannel } from "@/lib/brain/seo-channel-store";
-import { LANDING_CHANNEL } from "@/lib/checklist-channels";
+import { CHANNEL_CODES, LANDING_CHANNEL } from "@/lib/checklist-channels";
 import { loadSetupGaps } from "@/lib/brain/setup";
 import { readStaging } from "@/lib/brain/staging";
 import { readAutoApprove } from "@/lib/brain/auto-approve";
@@ -36,8 +30,12 @@ import { loadResults } from "@/lib/brain/results-store";
 import { ResultsCard } from "@/components/brain/results-card";
 import { loadRequest, planChangedSince } from "@/lib/brain/request-store";
 import { buildFunnel, toolsInRun } from "@/lib/brain/tools";
-import { applyTotals, type CustomerTotals } from "@/lib/brain/totals";
-import type { ExecutionView } from "@/lib/brain/view";
+import { channelRows, monthSteps, onTrackNow, plannedBy, type ChannelKey } from "@/lib/brain/overview";
+import { STEPS, workBatches } from "@/lib/brain/work";
+import { dayMonth, describeMonth, type ExecutionView } from "@/lib/brain/view";
+import { MonthOverview } from "@/components/brain/month-overview";
+import { SignupsForm } from "@/components/brain/signups-form";
+import { WeeklyCheck } from "@/components/brain/weekly-check";
 import { cn } from "@/lib/utils";
 import { loadExecutionPage, type ExecutionPageProps } from "./load";
 import { requireUser } from "@/lib/auth";
@@ -46,6 +44,8 @@ import { ReplanButton } from "@/components/brain/replan-button";
 import { rerunTask, replanExecutionWithPlan } from "./actions";
 
 export const metadata: Metadata = { title: "Dashboard" };
+
+const dayOf = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
 
 const ACTION_STATE = {
   open: {
@@ -94,7 +94,7 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
       return (
         <div className="grid gap-6">
           {channelsCard}
-          {seoChannelCard}
+          {seoChannelCard && <div className="@container rounded-xl border">{seoChannelCard}</div>}
           {autoBuildPanel}
           <RequestPanel
             projectId={project.id}
@@ -140,89 +140,76 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
     paidStep?.status === "waiting" || paidStep?.status === "failed";
   const waiting = view.openDecisions.length + (startNeeded ? 1 : 0);
 
+  const paidCard = view.columns.flatMap((column) => column.cards).find((card) => card.taskId === paidStep?.taskId);
+  const paidPanel = paidStep && (
+    <PaidStepCard
+      projectId={project.id}
+      step={paidStep}
+      task={
+        paidTask
+          ? {
+              agent: paidTask.agent,
+              what: typeof paidOrder.task === "string" ? paidOrder.task : "",
+              target: typeof paidOrder.target === "string" ? paidOrder.target : "",
+              title: STEPS.find((step) => step.key === paidCard?.step)?.does,
+              place: [paidCard?.campaign?.name, paidCard?.weekLabel].filter(Boolean).join(" · "),
+            }
+          : null
+      }
+    />
+  );
+
   const tools = toolsInRun(rows.tasks);
   // Results are the customer's numbers across ALL runs (lib/brain/totals.ts), the same the sidebar and the
-  // tool pages show; targets stay this month plan's. Not the Brain's achieved_number, which counts what
-  // it launched (e.g. 242 enrolled), not what the tools confirm.
-  const [totals, results] = await Promise.all([loadCustomerTotals(data.customer), loadResults(project.id, data.customer)]);
+  // tool pages show; targets stay this month plan's.
+  const [totals, data027] = await Promise.all([loadCustomerTotals(data.customer), loadResults(project.id, data.customer)]);
+  const results = data027?.results ?? null;
+  const isOwner = project.owner_id === user.id;
   // Typed-in sign-ups are for our own products only (their app counts them).
   const ownProduct = project.project_type === "own_product";
-  const funnel = applyTotals(buildFunnel(rows.tasks), totals);
-  const callsStage = funnel.findIndex((stage) => stage.key === "calls");
-  // When the run is still live, "stopped" funnel stages were handed to the weekly batches (not failures);
-  // a footnote under the list says so, so the greyed rows don't worry a non-technical owner.
-  const anyInBatches = view.status !== "stopped" && funnel.some((stage) => stage.status === "stopped");
 
-  const percentDone = view.counts.total
-    ? Math.round((view.counts.done / view.counts.total) * 100)
-    : 0;
-  // Task progress and the capped-targets caveat ride in the Progress section's title (the old separate
-  // "At a glance" tiles are gone, so this number lives in one place now).
-  const tasksDone = `${number.format(view.counts.done)} of ${number.format(view.counts.total)} tasks done · ${percentDone}%`;
-  const targetsCapped = funnel.some(
-    (stage) => stage.planTarget != null && stage.target != null && stage.planTarget !== stage.target
-  );
-  const progressAside = `${tasksDone}${targetsCapped ? " · plan targets capped, shown in brackets" : ""}`;
+  // The live numbers are the current month's. An earlier month's plan must not lend them its goal or targets.
+  const thisMonth = view.month.startsWith(new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 7));
+  const planned = thisMonth ? plannedBy(buildFunnel(rows.tasks)) : new Map<string, number | null>();
+  const onlyMonth = new Set(runs.map((r) => describeMonth(r.month).month)).size === 1;
+  const interested = results ? results.people.interested : null;
+  const ticked = (["Email", "AI calls", "WhatsApp"] as const)
+    .filter((label) => channels.channels.includes(label))
+    .map((label) => CHANNEL_CODES[label] as ChannelKey);
+  const rowsPerChannel = channelRows({ lines: results?.lines ?? [], planned, ticked, calls: totals?.calls ?? null });
+
+  const sent = results?.tasks ?? null;
+  const batches = workBatches(view, sent);
+  const thisWeek = view.batches.find((b) => b.weekStart === data027?.monday);
+  const currentBatch = thisWeek ?? view.batches.at(-1);
+  const review = view.review && <Review review={view.review} />;
+  // Each settings card keeps its own "Change" control; here they read as one list.
+  const settings = [
+    channelsCard,
+    autoBuildPanel,
+    staging && !latestOver && <RunModeCard projectId={project.id} saved={staging} />,
+    autoApproveSaved && !latestOver && <AutoApproveCard projectId={project.id} saved={autoApproveSaved} />,
+  ].filter(Boolean);
 
   return (
-    <div className="grid gap-8">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-8">
       <div className="grid gap-2">
-        <ExecutionHeader
-          title="Dashboard"
-          staging={staging?.mode === "staging"}
-          view={view}
-          runs={runs}
-          basePath={base}
-        />
+        <ExecutionHeader title="Dashboard" staging={staging?.mode === "staging"} view={view} runs={runs} basePath={base} />
         <p className="text-sm text-muted-foreground">
-          {view.approval && (
-            <>
-              Month plan{" "}
-              {view.approval[0].toLowerCase() + view.approval.slice(1)} ·{" "}
-            </>
-          )}
+          {view.approval && <>Month plan {view.approval[0].toLowerCase() + view.approval.slice(1)} · </>}
           Started {dateTime.format(new Date(view.startedAt))}
         </p>
-        {view.stopReason && (
-          <p className="text-sm text-muted-foreground">
-            Stopped because: {view.stopReason}
-          </p>
-        )}
+        {view.stopReason && <p className="text-sm text-muted-foreground">Stopped because: {view.stopReason}</p>}
         {supersededBy && (
           <a
             href={`${base}?run=${encodeURIComponent(supersededBy.runKey)}`}
             className="inline-flex w-fit items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-sm font-medium text-primary outline-none hover:bg-primary/10 focus-visible:ring-3 focus-visible:ring-ring/50"
           >
-            This plan was re-run — the actual execution is in the newer run. Open it
+            This plan was re-run. The work continues in the newer run: open it
             <ArrowRight className="size-3.5" aria-hidden />
           </a>
         )}
       </div>
-
-      <WhereThingsStand
-        totals={totals}
-        plan={view.plan}
-        waiting={waiting}
-        startNeeded={startNeeded}
-        showCounts={funnel.length === 0}
-      />
-
-      {seoChannelCard}
-
-      {view.managerNote && <ManagerNoteCard note={view.managerNote} />}
-
-      {results ? (
-        <ResultsCard
-          projectId={project.id}
-          data={ownProduct ? results : { ...results, signups: null }}
-          target={view.plan.target}
-          unit={view.plan.goalUnit}
-          batch={view.batches.find((b) => b.weekStart === results.monday)?.label ?? null}
-          canEdit={project.owner_id === user.id}
-        />
-      ) : (
-        <p className="text-sm text-muted-foreground">The results could not be read from the CRM just now.</p>
-      )}
 
       {request.available && (request.view.active || latestOver) && (
         <RequestPanel
@@ -234,381 +221,123 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
           staging={staging}
         />
       )}
-
-      {paidStep && (
-        <div id="paid-step" className="scroll-mt-20">
-          <PaidStepCard
-            projectId={project.id}
-            step={paidStep}
-            task={
-              paidTask
-                ? {
-                    agent: paidTask.agent,
-                    what:
-                      typeof paidOrder.task === "string" ? paidOrder.task : "",
-                    target:
-                      typeof paidOrder.target === "string"
-                        ? paidOrder.target
-                        : "",
-                  }
-                : null
-            }
-          />
-        </div>
+      {channels.planNote && (
+        <a href="#settings" className="flex w-fit items-center gap-2 rounded-md text-sm font-medium text-amber-900 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">
+          <TriangleAlert className="size-4 shrink-0" aria-hidden />
+          Your plan does not match your channels. See Settings below.
+        </a>
       )}
+      {canReplan && <ReplanButton projectId={project.id} replan={replanExecutionWithPlan} />}
 
-      {/* This month's progress — the one place the counts live. The old "At a glance" tiles are gone:
-          task progress rides in this title, and "waiting for you" is the hero prompt + the decisions banner. */}
-      <div className="grid gap-3">
-        {(funnel.length > 0 || view.counts.total > 0) && (
-          <section aria-label="This month's progress" className="grid content-start gap-3">
-            <SectionTitle aside={progressAside}>
-              Progress · results so far, targets for this month
-            </SectionTitle>
-            {funnel.length > 0 && (
-            <ol className="grid divide-y rounded-xl border px-4">
-              {funnel.map((stage) => {
-                // While a run is still going, a month-plan stage reads "stopped" only because the weekly
-                // batches took it over, not because it failed — show the gentler "In weekly batches" so a
-                // non-technical owner doesn't read a normal hand-off as something going wrong. A stage that
-                // reached its target shows "Done"; once the whole run is over, "Stopped" is left as-is.
-                const metTarget =
-                  stage.achieved != null && stage.target != null && stage.target > 0 && stage.achieved >= stage.target;
-                const handedToBatches = stage.status === "stopped" && view.status !== "stopped";
-                const status = metTarget
-                  ? TASK_STATUS.done
-                  : handedToBatches
-                    ? { label: "In weekly batches", tone: "bg-muted text-muted-foreground" }
-                    : TASK_STATUS[stage.status];
-                const started = stage.achieved != null;
-                // "Interested" has no target of its own: it is a share of the calls made.
-                const callsMade = callsStage !== -1 ? funnel[callsStage].achieved : null;
-                const interested = stage.key === "interested";
-                const base = interested ? callsMade : stage.target;
-                // Each bar is that stage's own progress to its target, so every row reads the same way.
-                const percent = started && base ? Math.round(((stage.achieved ?? 0) / base) * 100) : null;
-                const width = percent != null ? Math.min(100, Math.max(percent, stage.achieved ? 2 : 0)) : 0;
-                const short =
-                  stage.status === "done" && stage.target != null && started ? stage.target - (stage.achieved ?? 0) : 0;
-                const capped = stage.planTarget != null && stage.target != null && stage.planTarget !== stage.target;
-                return (
-                  <li
-                    key={stage.key}
-                    className="grid items-center gap-x-5 gap-y-1.5 py-3.5 sm:grid-cols-[11rem_minmax(0,1fr)_8.5rem_6.5rem]"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium">{stage.label}</p>
-                      <p className="truncate text-xs text-muted-foreground">{stage.agent}</p>
-                    </div>
+      {waiting > 0 ? (
+        <section aria-labelledby="needs-you" className="overflow-hidden rounded-xl border border-amber-500/60">
+          <h3 id="needs-you" className="flex items-center gap-2.5 border-b border-amber-500/40 bg-amber-500/15 px-4 py-3 font-semibold text-amber-950 sm:px-5">
+            <Hand className="size-5 shrink-0" aria-hidden />
+            {waiting === 1 ? "1 question needs your answer" : `${number.format(waiting)} questions need your answer`}
+          </h3>
+          {startNeeded && <div id="paid-step" className="scroll-mt-20 border-b last:border-b-0">{paidPanel}</div>}
+          {view.openDecisions.length > 0 && (
+            <div id="decisions" className="scroll-mt-20">
+              <DecisionList projectId={project.id} decisions={view.openDecisions} />
+            </div>
+          )}
+        </section>
+      ) : (
+        !latestOver && (
+          <p className="flex items-center gap-2 text-sm">
+            <CircleCheck className="size-5 shrink-0 text-emerald-700" aria-hidden />
+            Nothing needs you right now. The work carries on by itself.
+          </p>
+        )
+      )}
+      {!startNeeded && paidPanel}
 
-                    <div className="grid gap-1">
-                      <div className="h-2.5 overflow-hidden rounded-full bg-muted" aria-hidden>
-                        <div
-                          className={cn("h-full rounded-full", percent != null && percent >= 100 ? "bg-emerald-600" : "bg-primary")}
-                          style={{ width: `${width}%` }}
-                        />
-                      </div>
-                      {short > 0 && (
-                        <p className="text-xs text-muted-foreground">{number.format(short)} short of the target</p>
-                      )}
-                    </div>
+      {latestOver && review}
 
-                    <p className="text-sm tabular-nums sm:text-right">
-                      {started ? (
-                        <>
-                          <span className="text-lg leading-none font-semibold">{number.format(stage.achieved ?? 0)}</span>
-                          {interested ? (
-                            callsMade != null && <span className="text-muted-foreground"> of {number.format(callsMade)} calls</span>
-                          ) : (
-                            stage.target != null && (
-                              <span className="text-muted-foreground">
-                                {" "}/ {number.format(stage.target)}
-                                {capped && ` (${number.format(stage.planTarget!)})`}
-                              </span>
-                            )
-                          )}
-                          {percent != null && (
-                            <span className="block text-xs text-muted-foreground">
-                              {percent}% {interested ? "interested" : "of target"}
-                            </span>
-                          )}
-                        </>
-                      ) : (
-                        <span className="text-muted-foreground">
-                          {stage.target != null ? `Target ${number.format(stage.target)}` : "Not started"}
-                        </span>
-                      )}
-                    </p>
-
-                    <div className="sm:justify-self-end">
-                      <Pill className={status.tone}>{status.label}</Pill>
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
-            )}
-            {anyInBatches && (
-              <p className="text-xs text-muted-foreground">
-                &quot;In weekly batches&quot; means the month&apos;s plan for that step has been handed over to the
-                weekly batches — it carries on there, nothing failed.
-              </p>
-            )}
-          </section>
-        )}
-        {tools.unconnected.length > 0 && (
+      <section aria-label="This month" className="grid grid-cols-[minmax(0,1fr)] gap-3">
+        <SectionTitle>This month</SectionTitle>
+        {!thisMonth && (
           <p className="text-sm text-muted-foreground">
-            In the plan but not connected to the Brain yet, so there is nothing to show:{" "}
-            {tools.unconnected.join(", ")}.
+            This plan is for {describeMonth(view.month).month}; the numbers here are for the month we are in now.
           </p>
         )}
-      </div>
+        {!results && <p className="text-sm text-muted-foreground">The results could not be read from the CRM just now.</p>}
+        <MonthOverview
+          target={thisMonth ? view.plan.target : null}
+          unit={view.plan.goalUnit.replace(/\bsignups?\b/i, "sign-ups")}
+          ownProduct={ownProduct}
+          interested={interested}
+          expected={thisMonth ? (view.managerNote?.expectedByNow ?? null) : null}
+          expectedBy={view.managerNote ? dayOf.format(new Date(view.managerNote.at)) : null}
+          onTrack={thisMonth ? onTrackNow(view.managerNote, interested) : null}
+          steps={monthSteps({ totals, people: results?.people ?? null, planned, onlyMonth })}
+        >
+          {ownProduct && data027?.signups && (
+            <SignupsForm
+              projectId={project.id}
+              month={data027.signups.month}
+              saved={data027.signups.thisWeek}
+              weekOf={dayMonth(data027.monday)}
+              canEdit={isOwner}
+            />
+          )}
+        </MonthOverview>
+      </section>
 
-      {view.openDecisions.length > 0 && (
-        <section id="decisions" className="grid scroll-mt-20 gap-3">
-          <div className="flex items-center gap-3 rounded-xl bg-primary px-4 py-3 text-primary-foreground">
-            <Hand className="size-5 shrink-0" aria-hidden />
-            <div>
-              <p className="text-xs font-semibold tracking-wide uppercase opacity-85">
-                Your next step
-              </p>
-              <p className="font-semibold">
-                {view.openDecisions.length} decision
-                {view.openDecisions.length === 1 ? " is" : "s are"} waiting for
-                a person
-              </p>
-            </div>
-          </div>
-          <DecisionList projectId={project.id} decisions={view.openDecisions} />
+      {results ? (
+        <section aria-label="Channels" className="grid grid-cols-[minmax(0,1fr)] gap-3">
+          <SectionTitle>How each channel is doing this month</SectionTitle>
+          <ResultsCard rows={rowsPerChannel} results={results} campaigns={view.plan.campaigns} batch={thisWeek?.label ?? null} base={base}>
+            {seoChannelCard}
+          </ResultsCard>
         </section>
-      )}
-
-      {canReplan && (
-        <ReplanButton projectId={project.id} replan={replanExecutionWithPlan} />
+      ) : (
+        seoChannelCard && <div className="@container rounded-xl border">{seoChannelCard}</div>
       )}
 
       <ExecutionBoard
+        key={view.runKey}
+        batches={batches}
         columns={view.columns}
         weeks={view.weeks}
+        sent={sent}
+        counts={view.counts}
+        currentKey={currentBatch ? `W${currentBatch.n}` : null}
         projectId={project.id}
-        canRerun={project.owner_id === user.id}
+        canRerun={isOwner}
         rerun={rerunTask}
       />
+      {tools.unconnected.length > 0 && (
+        <p className="text-sm text-muted-foreground">
+          In the plan but not connected yet, so there is nothing to show: {tools.unconnected.join(", ")}.
+        </p>
+      )}
 
-      {view.review && <Review review={view.review} />}
+      {!latestOver && review}
 
-      {view.weeklyReviews.length > 0 && <WeeklyReviews items={view.weeklyReviews} />}
+      {view.managerNote && (
+        <WeeklyCheck note={view.managerNote} earlier={view.weeklyReviews.slice(1)} campaigns={view.plan.campaigns} />
+      )}
 
-      {/* Settings grouped together and out of the way, so the top of the page stays about progress and
-          what needs the owner. Each still has its own "Change" control. */}
-      {(channelsCard || autoBuildPanel || (staging && !latestOver) || (autoApproveSaved && !latestOver)) && (
-        <section aria-label="Settings" className="grid gap-3">
+      {settings.length > 0 && (
+        <section id="settings" aria-label="Settings" className="grid scroll-mt-20 grid-cols-[minmax(0,1fr)] gap-3">
           <SectionTitle>Settings</SectionTitle>
-          {channelsCard}
-          {autoBuildPanel}
-          {staging && !latestOver && <RunModeCard projectId={project.id} saved={staging} />}
-          {autoApproveSaved && !latestOver && <AutoApproveCard projectId={project.id} saved={autoApproveSaved} />}
+          <div className="divide-y rounded-xl border">
+            {settings.map((card, i) => (
+              <div key={i} className="[&>section]:rounded-none [&>section]:border-0 [&>section]:bg-transparent">
+                {card}
+              </div>
+            ))}
+          </div>
         </section>
       )}
 
       <MonthPlan plan={view.plan} />
 
       <p className="text-xs text-muted-foreground">
-        This page updates as your campaign runs. Anything you approve here is
-        applied the next time it runs.
+        This page updates as your campaign runs. Anything you approve here is applied the next time it runs.
       </p>
     </div>
-  );
-}
-
-/**
- * The Dashboard's hero: one plain-English paragraph so a non-technical viewer knows where things stand
- * before any of the detail below, and — most important — a clear "something needs you" prompt that jumps
- * to it. Activity is built only from confirmed tool numbers (lib/brain/totals.ts). Renders nothing when
- * there is neither anything to report nor anything waiting.
- */
-function WhereThingsStand({
-  totals,
-  plan,
-  waiting,
-  startNeeded,
-  showCounts,
-}: {
-  totals: CustomerTotals | null;
-  plan: ExecutionView["plan"];
-  waiting: number;
-  startNeeded: boolean;
-  /** Spell out the found/sent counts here only when the Progress bars below won't (no funnel). */
-  showCounts: boolean;
-}) {
-  if (!totals && waiting === 0) return null;
-  const n = (v: number) => number.format(v);
-  const join = (parts: string[]) =>
-    parts.length <= 1 ? parts[0] ?? "" : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
-
-  const anyActivity =
-    !!totals &&
-    (totals.leads.companies || totals.leads.people || totals.email.sent || totals.calls.total || totals.whatsapp.sent) > 0;
-
-  // The Progress bars below already list every count, so spell them out here only when there are no bars
-  // (showCounts). Otherwise keep the hero to a short headline + the interested line + the goal.
-  let activity = "Your campaign is getting started.";
-  if (totals && showCounts) {
-    const found: string[] = [];
-    const sent: string[] = [];
-    if (totals.leads.companies) found.push(`${n(totals.leads.companies)} ${totals.leads.companies === 1 ? "company" : "companies"}`);
-    if (totals.leads.people) found.push(`${n(totals.leads.people)} ${totals.leads.people === 1 ? "person" : "people"}`);
-    if (totals.email.sent) sent.push(`${n(totals.email.sent)} ${totals.email.sent === 1 ? "email" : "emails"}`);
-    if (totals.calls.total) sent.push(`${n(totals.calls.total)} ${totals.calls.total === 1 ? "call" : "calls"}`);
-    if (totals.whatsapp.sent) sent.push(`${n(totals.whatsapp.sent)} WhatsApp ${totals.whatsapp.sent === 1 ? "message" : "messages"}`);
-    const clauses: string[] = [];
-    if (found.length) clauses.push(`found ${join(found)}`);
-    if (sent.length) clauses.push(`sent ${join(sent)}`);
-    if (clauses.length) activity = `So far your campaign has ${clauses.join(", and ")}.`;
-  } else if (anyActivity) {
-    activity = "Your campaign is underway.";
-  }
-
-  return (
-    <section aria-label="Where things stand" className="grid gap-3 rounded-xl border bg-muted/30 p-4">
-      <div className="grid gap-1.5">
-        {totals && (
-          <p className="text-sm leading-relaxed">
-            <span className="font-semibold">Where things stand. </span>
-            {activity}
-            {totals.interested > 0 && (
-              <>
-                {" "}
-                {n(totals.interested)} {totals.interested === 1 ? "person is" : "people are"} interested.
-              </>
-            )}
-          </p>
-        )}
-        {plan.target != null && (
-          <p className="text-sm text-muted-foreground">
-            This month&apos;s goal: {n(plan.target)} {plan.goalUnit}.
-          </p>
-        )}
-      </div>
-
-      {waiting > 0 && (
-        <a
-          href={startNeeded ? "#paid-step" : "#decisions"}
-          className="inline-flex w-fit items-center gap-2 rounded-lg border border-amber-500/60 bg-amber-500/10 px-3 py-2 text-sm font-medium text-amber-900 outline-none hover:bg-amber-500/15 focus-visible:ring-3 focus-visible:ring-ring/50"
-        >
-          <Hand className="size-4 shrink-0" aria-hidden />
-          {waiting === 1 ? "1 thing needs you" : `${n(waiting)} things need you`} — take a look
-          <ArrowDown className="size-3.5 shrink-0" aria-hidden />
-        </a>
-      )}
-    </section>
-  );
-}
-
-function ManagerNoteCard({ note }: { note: NonNullable<ExecutionView["managerNote"]> }) {
-  const status =
-    note.onTrack == null
-      ? null
-      : note.onTrack
-        ? { label: "On track", tone: "bg-emerald-600/10 text-emerald-800" }
-        : { label: "Behind", tone: "bg-amber-500/20 text-amber-900" };
-  return (
-    <section aria-label="Manager's note" className="grid gap-3 rounded-xl border p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold">Manager&apos;s note{note.label ? ` · ${note.label}` : note.week ? ` · week ${note.week}` : ""}</h2>
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          {status && <Pill className={status.tone}>{status.label}</Pill>}
-          <span>{dateTime.format(new Date(note.at))}</span>
-        </div>
-      </div>
-
-      {/* The interested-vs-target number + bar lives once, in the Results card above. The Manager's note is
-          the narrative only (status, behind/cause/next, and the collapsed per-campaign detail). */}
-
-      {(note.behind || note.cause) && (
-        <p className="text-sm leading-relaxed">
-          {note.behind && <span className="font-medium">Behind at: {note.behind}. </span>}
-          {note.cause}
-          {note.nextStep && <span className="text-muted-foreground"> Next: {note.nextStep}</span>}
-        </p>
-      )}
-
-      {(note.channels.length > 0 || note.campaigns.length > 0 || note.ladder.length > 0 || note.listClean.length > 0) && (
-        <details className="group grid gap-3">
-          <summary className="w-fit cursor-pointer list-none text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
-            <span className="group-open:hidden">Show the per-campaign detail</span>
-            <span className="hidden group-open:inline">Hide the per-campaign detail</span>
-          </summary>
-
-          <div className="mt-3 grid gap-3">
-            {note.channels.length > 0 && (
-              <ul className="grid gap-1.5 text-sm">
-                {note.channels.map((c) => (
-                  <li key={c.channel} className="grid gap-0.5">
-                    <span>
-                      <span className="font-medium">{c.channel}:</span>{" "}
-                      {c.winner ? `keeping version ${c.winner} (works best so far)` : "still testing — no best version yet"}
-                      {c.why && <span className="text-muted-foreground"> ({c.why})</span>}
-                    </span>
-                    {c.nextChange && <span className="text-muted-foreground">Trying this week: {c.nextChange}</span>}
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            {note.campaigns.length > 0 && (
-              <ul className="grid gap-1.5 text-sm">
-                {note.campaigns.map((c) => (
-                  <li key={c.campaign} className="grid gap-0.5">
-                    <span>
-                      <span className="font-medium">{c.campaign}:</span> {c.explanation}
-                    </span>
-                    <span className="text-muted-foreground">
-                      Proposed: {c.change}
-                      {c.why && ` (${c.why})`}
-                      {c.needsPerson ? " · needs your approval" : c.change !== "keep" ? " · the manager does this itself" : ""}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            {note.ladder.length > 0 && (
-              <ul className="grid gap-1 text-sm text-muted-foreground">
-                {note.ladder.map((line, i) => (
-                  <li key={i}>{line}</li>
-                ))}
-              </ul>
-            )}
-
-            {note.listClean.length > 0 && (
-              <p className="text-xs text-muted-foreground">
-                Left out of the outreach list: {note.listClean.map((r) => `${number.format(r.count)} ${r.reason}`).join(", ")}.
-              </p>
-            )}
-          </div>
-        </details>
-      )}
-    </section>
-  );
-}
-
-function WeeklyReviews({ items }: { items: ExecutionView["weeklyReviews"] }) {
-  return (
-    <section className="grid gap-3">
-      <SectionTitle>Monday reviews</SectionTitle>
-      <ul className="grid gap-2">
-        {items.map((item, i) => (
-          <li key={`${item.week}-${i}`} className="grid gap-1 rounded-xl border p-3 text-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>{item.label ?? (item.week ? `Week ${item.week}` : "Week")}{item.behind ? ` · behind at: ${item.behind}` : ""}</span>
-              <span>{dateTime.format(new Date(item.at))}</span>
-            </div>
-            <p className="leading-relaxed">{item.text}</p>
-          </li>
-        ))}
-      </ul>
-    </section>
   );
 }
 
