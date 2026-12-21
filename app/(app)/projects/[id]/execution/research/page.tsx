@@ -1,19 +1,14 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Building2, ExternalLink, Mail, SearchIcon, Smartphone, UsersRound, type LucideIcon } from "lucide-react";
-import {
-  EmptyTool,
-  ExecutionEmpty,
-  ExecutionHeader,
-  InsightTileCard,
-  Pill,
-  SectionTitle,
-  number,
-} from "@/components/brain/parts";
+import { ExternalLink, SearchIcon } from "lucide-react";
+import { ExecutionEmpty, ExecutionHeader, number } from "@/components/brain/parts";
+import { Figures, NeedsAnswer, ToolWork } from "@/components/brain/tool-page";
 import { ContactEditButton } from "@/components/brain/contact-edit-button";
 import { buttonVariants } from "@/components/ui/button";
-import { loadResearchRecords } from "@/lib/brain/read";
-import { buildResearchReport, buildResultTiles, placeOf, toolsInRun, type ResultTile } from "@/lib/brain/tools";
+import { loadResearchRecords, type ResearchRecords } from "@/lib/brain/read";
+import { buildFunnel, buildResearchReport, placeOf } from "@/lib/brain/tools";
+import { plannedBy } from "@/lib/brain/overview";
+import { searchBatches, toolQuestions } from "@/lib/brain/tool-work";
 import { maskPhone } from "@/lib/brain/view";
 import { cn } from "@/lib/utils";
 import { loadExecutionPage, type ExecutionPageProps } from "../load";
@@ -32,103 +27,103 @@ function safeUrl(value: string | null): string | null {
   }
 }
 
-function initials(name: string | null) {
-  const words = (name ?? "").trim().split(/\s+/).filter(Boolean);
-  return ((words[0]?.[0] ?? "") + (words.length > 1 ? words[words.length - 1][0] : "")).toUpperCase() || "?";
-}
-
-const TILE_ICONS: Record<ResultTile["key"], LucideIcon> = {
-  companies: Building2,
-  contacts: UsersRound,
-  email: Mail,
-  mobile: Smartphone,
-};
+const percent = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}% of the people` : undefined);
 
 export default async function ResearchPage(props: ExecutionPageProps) {
   const { project, data, base, query } = await loadExecutionPage(props);
-  // Profiles can be edited in both modes: in Staging to point a trial at your own phone and inbox, in
-  // Production to correct a wrong number or email before the Brain contacts the lead.
-  const canEdit = true;
-  const isStaging = project.run_mode === "staging";
   if (data.state !== "ok") return <ExecutionEmpty data={data} />;
 
   const { view, runs, rows, customer } = data;
+  const list = query.list === "companies" ? "companies" : "people";
   const report = buildResearchReport(rows);
-  const used = toolsInRun(rows.tasks).research;
-  const records = await loadResearchRecords(customer, { search: query.q, page: Number(query.page) || 1 });
-
-  const list = query.list === "companies" || query.q || query.page ? "companies" : "contacts";
-  const usedCompanies = new Set(report.usedCompanyIds);
-  const usedPeople = new Set(report.usedPeopleIds);
+  const records = await loadResearchRecords(customer, { list, search: query.q, page: Number(query.page) || 1 });
+  // Everything found for this customer is in the totals, so the plan is a fair yardstick only in the first month.
+  const planned = runs.length === 1 ? plannedBy(buildFunnel(rows.tasks)) : new Map<string, number | null>();
+  const of = (key: string) => (planned.get(key) ? `of ${number.format(planned.get(key)!)} planned` : undefined);
+  const dashboard = `${base}${query.run ? `?run=${encodeURIComponent(query.run)}` : ""}#decisions`;
 
   const href = (changes: Record<string, string | null>) => {
     const params = new URLSearchParams();
     const all = { run: query.run ?? null, list, q: query.q ?? null, page: query.page ?? null, ...changes };
     for (const [key, value] of Object.entries(all)) if (value) params.set(key, value);
-    const text = params.toString();
-    return `${base}/research${text ? `?${text}` : ""}#records`;
+    return `${base}/research?${params.toString()}#records`;
   };
+  const tabs = [
+    { key: "people", label: "People", count: records?.totals.people },
+    { key: "companies", label: "Companies", count: records?.totals.companies },
+  ] as const;
 
   return (
-    <div className="grid gap-8">
-      <ExecutionHeader title="Data research" staging={isStaging} view={view} runs={runs} basePath={`${base}/research`} />
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-8">
+      <ExecutionHeader
+        title="Data research"
+        staging={project.run_mode === "staging"}
+        view={view}
+        runs={runs}
+        basePath={`${base}/research`}
+      />
 
-      {!used && <EmptyTool>This month plan has no data research task.</EmptyTool>}
+      <NeedsAnswer questions={toolQuestions(view, ["companies", "people"])} href={dashboard} />
 
-      {used && (
-        <section className="grid gap-3">
-          <SectionTitle>This month plan</SectionTitle>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            {buildResultTiles(report).map((tile) => (
-              <InsightTileCard key={tile.key} tile={tile} icon={TILE_ICONS[tile.key]} />
-            ))}
-          </div>
-        </section>
-      )}
+      <Figures
+        title="Found so far"
+        figures={[
+          { label: "Companies", value: records?.totals.companies ?? null, note: of("accounts") },
+          { label: "People", value: records?.totals.people ?? null, note: of("contacts") },
+          {
+            label: "Can be emailed",
+            value: records?.totals.withEmail ?? null,
+            note: records ? percent(records.totals.withEmail, records.totals.people) : undefined,
+          },
+          {
+            label: "Can be called",
+            value: records?.totals.withPhone ?? null,
+            note: records ? percent(records.totals.withPhone, records.totals.people) : undefined,
+          },
+        ]}
+      />
 
-      {!records ? (
-        <EmptyTool>The company and contact records could not be loaded.</EmptyTool>
-      ) : (
-        <section id="records" className="grid scroll-mt-20 gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div role="tablist" aria-label="Records" className="flex rounded-lg border p-0.5">
-              {(
-                [
-                  { key: "contacts", label: "Contacts", count: records.peopleTotal, icon: UsersRound },
-                  { key: "companies", label: "Companies", count: records.companyTotal, icon: Building2 },
-                ] as const
-              ).map((tab) => (
-                <Link
-                  key={tab.key}
-                  role="tab"
-                  aria-selected={list === tab.key}
-                  href={href({ list: tab.key, q: null, page: null })}
-                  className={cn(
-                    "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-                    list === tab.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  <tab.icon className="size-4" aria-hidden />
-                  {tab.label}
-                  <span className={cn("text-xs tabular-nums", list === tab.key ? "opacity-80" : "")}>
-                    {number.format(tab.count)}
-                  </span>
-                </Link>
-              ))}
-            </div>
-
-            {list === "companies" && (
-              <form action={`${base}/research`} className="flex min-w-0 flex-1 flex-wrap justify-end gap-2">
+      <section id="records" aria-labelledby="records-title" className="@container grid scroll-mt-20 grid-cols-[minmax(0,1fr)] gap-3">
+        <h3 id="records-title" className="text-base font-semibold">
+          The list
+        </h3>
+        {!records ? (
+          <p className="rounded-xl border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
+            The list could not be read just now. It will be tried again by itself.
+          </p>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <nav aria-label="What to list" className="flex rounded-lg border p-0.5 text-sm">
+                {tabs.map((tab) => (
+                  <Link
+                    key={tab.key}
+                    aria-current={list === tab.key ? "page" : undefined}
+                    href={href({ list: tab.key, q: null, page: null })}
+                    className={cn(
+                      "rounded-md px-3 py-1 font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+                      list === tab.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {tab.label} <span className="font-normal tabular-nums">{number.format(tab.count ?? 0)}</span>
+                  </Link>
+                ))}
+              </nav>
+              <form action={`${base}/research#records`} className="flex min-w-0 flex-1 basis-64 justify-end gap-2" role="search">
                 {query.run && <input type="hidden" name="run" value={query.run} />}
-                <input type="hidden" name="list" value="companies" />
-                <label className="relative min-w-0 flex-1 sm:max-w-xs">
-                  <span className="sr-only">Search companies by name</span>
-                  <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+                <input type="hidden" name="list" value={list} />
+                <label className="relative min-w-0 flex-1 @xl:max-w-xs">
+                  <span className="sr-only">Search {list} by name</span>
+                  <SearchIcon
+                    className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+                    aria-hidden
+                  />
                   <input
+                    key={`${list}-${query.q ?? ""}`}
                     type="search"
                     name="q"
                     defaultValue={query.q ?? ""}
-                    placeholder="Search companies by name"
+                    placeholder={`Search ${list} by name`}
                     className="h-9 w-full rounded-lg border bg-background pr-3 pl-8 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
                   />
                 </label>
@@ -141,170 +136,27 @@ export default async function ResearchPage(props: ExecutionPageProps) {
                   </Link>
                 )}
               </form>
-            )}
-          </div>
+            </div>
 
-          {canEdit && list === "contacts" && records.people.length > 0 && (
-            <p className="rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-900">
-              {isStaging
-                ? "Staging: calls and emails go to the phone and email shown on each profile. Use Edit to put in your own before approving a campaign."
-                : "Calls and emails go to the phone and email shown on each profile. Use Edit to correct a wrong number or email before approving a campaign."}
-            </p>
-          )}
-
-          {list === "contacts" ? (
-            records.people.length === 0 ? (
-              <EmptyTool>No contacts have been saved yet.</EmptyTool>
+            {list === "people" ? (
+              <People records={records} projectId={project.id} used={new Set(report.usedPeopleIds)} searched={!!query.q} />
             ) : (
-              <div className="overflow-x-auto rounded-xl border">
-                <table className="w-full min-w-[52rem] text-left text-sm">
-                  <thead className="bg-muted/60 text-xs text-muted-foreground">
-                    <tr>
-                      <th className="px-4 py-2.5 font-semibold">Contact</th>
-                      <th className="px-4 py-2.5 font-semibold">Company</th>
-                      <th className="px-4 py-2.5 font-semibold">Email</th>
-                      <th className="px-4 py-2.5 font-semibold">Phone</th>
-                      <th className="px-4 py-2.5 font-semibold">This plan</th>
-                      {canEdit && (
-                        <th className="px-4 py-2.5">
-                          <span className="sr-only">Edit</span>
-                        </th>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {records.people.map((person) => {
-                      const profile = safeUrl(person.user_social);
-                      return (
-                        <tr key={person.id} className="border-t align-middle">
-                          <td className="px-4 py-2.5">
-                            <div className="flex items-center gap-3">
-                              <span
-                                aria-hidden
-                                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary"
-                              >
-                                {initials(person.full_name)}
-                              </span>
-                              <div className="min-w-0">
-                                {profile ? (
-                                  <a
-                                    href={profile}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 font-medium hover:underline"
-                                  >
-                                    {person.full_name ?? "—"}
-                                    <ExternalLink className="size-3 text-muted-foreground" aria-hidden />
-                                  </a>
-                                ) : (
-                                  <p className="font-medium">{person.full_name ?? "—"}</p>
-                                )}
-                                <p className="text-xs text-muted-foreground">{person.job_position ?? "—"}</p>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="px-4 py-2.5">
-                            <p>{person.company_name ?? "—"}</p>
-                            {person.location && <p className="text-xs text-muted-foreground">{person.location}</p>}
-                          </td>
-                          <td className="px-4 py-2.5 break-all">{person.email ?? "—"}</td>
-                          <td className="px-4 py-2.5 whitespace-nowrap">
-                            <span className="tabular-nums">{person.phone_number ? maskPhone(person.phone_number) : "—"}</span>
-                          </td>
-                          <td className="px-4 py-2.5">
-                            {usedPeople.has(person.id) ? (
-                              <Pill className="bg-primary/10 text-primary">Used</Pill>
-                            ) : (
-                              <span className="text-xs text-muted-foreground">Not used</span>
-                            )}
-                          </td>
-                          {canEdit && (
-                            <td className="px-2 py-2.5 text-right">
-                              <ContactEditButton
-                                projectId={project.id}
-                                personId={person.id}
-                                name={person.full_name ?? ""}
-                                email={person.email ?? ""}
-                                phone={person.phone_number ?? ""}
-                              />
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )
-          ) : records.companies.length === 0 ? (
-            <EmptyTool>{query.q ? "No company matches that search." : "No companies have been saved yet."}</EmptyTool>
-          ) : (
-            <>
-              <div className="overflow-x-auto rounded-xl border">
-                <table className="w-full min-w-[52rem] text-left text-sm">
-                  <thead className="bg-muted/60 text-xs text-muted-foreground">
-                    <tr>
-                      <th className="px-4 py-2.5 font-semibold">Company</th>
-                      <th className="px-4 py-2.5 font-semibold">Industry</th>
-                      <th className="px-4 py-2.5 font-semibold">Location</th>
-                      <th className="px-4 py-2.5 text-right font-semibold">Employees</th>
-                      <th className="px-4 py-2.5 font-semibold">This plan</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {records.companies.map((company) => {
-                      const site = safeUrl(company.website);
-                      const linkedin = safeUrl(company.linkedin);
-                      const place = placeOf(company.location);
-                      return (
-                        <tr key={company.id} className="border-t align-middle">
-                          <td className="px-4 py-2.5">
-                            <p className="font-medium">{company.company_name ?? "—"}</p>
-                            <p className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
-                              {site && (
-                                <a href={site} target="_blank" rel="noopener noreferrer" className="hover:underline">
-                                  {company.website}
-                                </a>
-                              )}
-                              {linkedin && (
-                                <a href={linkedin} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 hover:underline">
-                                  LinkedIn
-                                  <ExternalLink className="size-3" aria-hidden />
-                                </a>
-                              )}
-                            </p>
-                          </td>
-                          <td className="px-4 py-2.5">{company.industry ?? "—"}</td>
-                          <td className="px-4 py-2.5" title={company.location ?? undefined}>
-                            {[place.city, place.region].filter(Boolean).join(", ") || "—"}
-                          </td>
-                          <td className="px-4 py-2.5 text-right tabular-nums">
-                            {company.headcount != null ? number.format(company.headcount) : "—"}
-                          </td>
-                          <td className="px-4 py-2.5">
-                            {usedCompanies.has(company.id) ? (
-                              <Pill className="bg-primary/10 text-primary">Used</Pill>
-                            ) : (
-                              <span className="text-xs text-muted-foreground">Not used</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <Companies records={records} used={new Set(report.usedCompanyIds)} searched={!!query.q} />
+            )}
 
-              <nav aria-label="Company pages" className="flex items-center justify-between gap-3 text-sm">
+            {records.pageCount > 1 && (
+              <nav aria-label="Pages of the list" className="flex items-center justify-between gap-3 text-sm">
                 {records.page > 1 ? (
-                  <Link href={href({ page: records.page > 2 ? String(records.page - 1) : null })} className={buttonVariants({ variant: "outline" })}>
+                  <Link
+                    href={href({ page: records.page > 2 ? String(records.page - 1) : null })}
+                    className={buttonVariants({ variant: "outline" })}
+                  >
                     Previous
                   </Link>
                 ) : (
                   <span />
                 )}
-                <span className="text-muted-foreground">
-                  {query.q && <>{number.format(records.companyTotal)} matching · </>}
+                <span className="text-muted-foreground tabular-nums">
                   Page {records.page} of {records.pageCount}
                 </span>
                 {records.page < records.pageCount ? (
@@ -315,10 +167,158 @@ export default async function ResearchPage(props: ExecutionPageProps) {
                   <span />
                 )}
               </nav>
-            </>
-          )}
-        </section>
-      )}
+            )}
+          </>
+        )}
+      </section>
+
+      <ToolWork
+        title="Searches"
+        everything="Search"
+        empty="This month's plan has no searches."
+        batches={searchBatches(view)}
+        body={() => null}
+      />
+    </div>
+  );
+}
+
+const cell = "px-4 py-3 align-top";
+const head = "px-4 py-2 font-medium";
+
+function Nothing({ searched, what }: { searched: boolean; what: string }) {
+  return (
+    <p className="rounded-xl border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
+      {searched ? `No ${what} match that search.` : `No ${what} have been found yet.`}
+    </p>
+  );
+}
+
+function People({
+  records,
+  projectId,
+  used,
+  searched,
+}: {
+  records: ResearchRecords;
+  projectId: string;
+  used: Set<number>;
+  searched: boolean;
+}) {
+  if (!records.people.length) return <Nothing searched={searched} what="people" />;
+  return (
+    <>
+      <p className="max-w-[75ch] text-sm text-muted-foreground">
+        Emails and calls go to the address and number shown here. If one is wrong, press Edit and correct it.
+      </p>
+      <div className="overflow-hidden rounded-xl border">
+        <table className="w-full table-fixed text-left text-sm">
+          <thead className="bg-muted/50 text-xs text-muted-foreground">
+            <tr>
+              <th className={cn(head, "@2xl:w-[32%]")}>Person</th>
+              <th className={cn(head, "hidden w-[25%] @2xl:table-cell")}>Company</th>
+              <th className={cn(head, "hidden @md:table-cell")}>Email and phone</th>
+              <th className="w-20 px-2 py-2">
+                <span className="sr-only">Edit</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y">
+            {records.people.map((person) => {
+              const profile = safeUrl(person.user_social);
+              const contact = (
+                <>
+                  <span className={cn("block [overflow-wrap:anywhere]", !person.email && "text-muted-foreground")}>{person.email || "No email"}</span>
+                  <span className={cn("block tabular-nums", !person.phone_number && "text-muted-foreground")}>
+                    {person.phone_number ? maskPhone(person.phone_number) : "No phone"}
+                  </span>
+                </>
+              );
+              return (
+                <tr key={person.id}>
+                  <td className={cell}>
+                    {profile ? (
+                      <a href={profile} target="_blank" rel="noopener noreferrer" className="font-medium hover:underline">
+                        {person.full_name ?? "—"} <ExternalLink className="inline size-3 text-muted-foreground" aria-label="Opens the profile" />
+                      </a>
+                    ) : (
+                      <span className="font-medium">{person.full_name ?? "—"}</span>
+                    )}
+                    <span className="block text-xs text-muted-foreground">{person.job_position ?? "—"}</span>
+                    <span className="block text-xs text-muted-foreground @2xl:hidden">{person.company_name}</span>
+                    <span className="mt-1 block text-xs @md:hidden">{contact}</span>
+                    {used.size > 0 && !used.has(person.id) && <span className="block text-xs text-muted-foreground">Not in this month&apos;s plan</span>}
+                  </td>
+                  <td className={cn(cell, "hidden @2xl:table-cell")}>
+                    <span className="break-words">{person.company_name ?? "—"}</span>
+                    {person.location && <span className="block text-xs text-muted-foreground">{person.location}</span>}
+                  </td>
+                  <td className={cn(cell, "hidden @md:table-cell")}>{contact}</td>
+                  <td className="px-2 py-2.5 text-right align-top">
+                    <ContactEditButton
+                      projectId={projectId}
+                      personId={person.id}
+                      name={person.full_name ?? ""}
+                      email={person.email ?? ""}
+                      phone={person.phone_number ?? ""}
+                    />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+function Companies({ records, used, searched }: { records: ResearchRecords; used: Set<number>; searched: boolean }) {
+  if (!records.companies.length) return <Nothing searched={searched} what="companies" />;
+  return (
+    <div className="overflow-hidden rounded-xl border">
+      <table className="w-full table-fixed text-left text-sm">
+        <thead className="bg-muted/50 text-xs text-muted-foreground">
+          <tr>
+            <th className={head}>Company</th>
+            <th className={cn(head, "hidden @md:table-cell")}>Industry</th>
+            <th className={cn(head, "hidden @2xl:table-cell")}>Location</th>
+            <th className={cn(head, "w-28 text-right")}>Employees</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y">
+          {records.companies.map((company) => {
+            const site = safeUrl(company.website);
+            const linkedin = safeUrl(company.linkedin);
+            const place = placeOf(company.location);
+            return (
+              <tr key={company.id}>
+                <td className={cell}>
+                  <span className="font-medium break-words">{company.company_name ?? "—"}</span>
+                  <span className="flex flex-wrap gap-x-3 text-xs">
+                    {site && (
+                      <a href={site} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+                        Website
+                      </a>
+                    )}
+                    {linkedin && (
+                      <a href={linkedin} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+                        LinkedIn
+                      </a>
+                    )}
+                  </span>
+                  {used.size > 0 && !used.has(company.id) && <span className="block text-xs text-muted-foreground">Not in this month&apos;s plan</span>}
+                </td>
+                <td className={cn(cell, "hidden break-words @md:table-cell")}>{company.industry ?? "—"}</td>
+                <td className={cn(cell, "hidden @2xl:table-cell")} title={company.location ?? undefined}>
+                  {[place.city, place.region].filter(Boolean).join(", ") || "—"}
+                </td>
+                <td className={cn(cell, "text-right tabular-nums")}>{company.headcount != null ? number.format(company.headcount) : "—"}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
   );
 }

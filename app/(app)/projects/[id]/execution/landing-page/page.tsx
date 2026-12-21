@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, Globe, PencilRuler } from "lucide-react";
 import { requireProject } from "@/lib/auth";
-import { loadLandingPage, LP_STAGES } from "@/lib/brain/landingpage";
+import { loadLandingPage, LP_STAGES, type LandingPageView } from "@/lib/brain/landingpage";
 import { loadBuilderPrefill } from "@/lib/brain/builder-prefill";
 import { lpPreview } from "@/lib/brain/landingpage-tool";
-import { EmptyTool, SectionTitle, StatTile, dateTime, number } from "@/components/brain/parts";
-import { cn } from "@/lib/utils";
+import { Pill, dateTime, number } from "@/components/brain/parts";
+import { Fold, FoldList, More, ToolHeader } from "@/components/brain/tool-page";
 import { LandingBuilder } from "./builder";
 import { PublishButton } from "./publish-button";
 import { PreviewButton } from "./preview-button";
@@ -15,6 +15,12 @@ export const metadata: Metadata = { title: "Landing Page" };
 
 const TOOL_URL = process.env.LANDINGPAGE_TOOL_URL ?? "https://revenueoslandingpage.forgegrowth.agency";
 
+/** How many leads are shown before "older". */
+const RECENT_LEADS = 10;
+
+type Page = LandingPageView["projects"][number];
+type Lead = LandingPageView["leads"][number];
+
 /** Has the latest build reached `target` (or a later stage) in the pipeline order? */
 function reachedStage(stage: string | null, target: string): boolean {
   if (!stage) return false;
@@ -22,202 +28,170 @@ function reachedStage(stage: string | null, target: string): boolean {
   return i >= 0 && i >= LP_STAGES.indexOf(target as (typeof LP_STAGES)[number]);
 }
 
+const isBuilt = (p: Page) => reachedStage(p.stage, "preview_ready") && p.stageStatus !== "failed";
+
 export default async function LandingPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const { project } = await requireProject(id);
   const [lp, prefill] = await Promise.all([loadLandingPage(project.id), loadBuilderPrefill(project.id)]);
 
-  // The most recent page that has been built (reached preview_ready, not failed) — its preview is
-  // shown inline by default below, so the user sees the page without clicking anything.
-  const latestBuilt = lp.projects.find((p) => reachedStage(p.stage, "preview_ready") && p.stageStatus !== "failed");
-  let defaultPreview: { projectId: string; companyName: string | null; url: string | null; available: boolean } | null = null;
-  if (lp.clientReference && latestBuilt) {
-    const pv = await lpPreview(lp.clientReference, latestBuilt.id);
-    defaultPreview = {
-      projectId: latestBuilt.id,
-      companyName: latestBuilt.companyName,
-      url: pv.ok ? pv.url : null,
-      available: pv.available,
-    };
-  }
+  // The page visitors see comes first; without one, the newest that was built, else the newest.
+  const main = lp.projects.find((p) => p.liveUrl) ?? lp.projects.find(isBuilt) ?? lp.projects[0] ?? null;
+  const others = lp.projects.filter((p) => p !== main);
+  const preview = main && lp.clientReference && isBuilt(main) ? await lpPreview(lp.clientReference, main.id) : null;
 
-  const header = (
-    <div className="grid gap-1">
-      <h2 className="text-xl font-semibold tracking-tight">Landing Page</h2>
-      <p className="max-w-2xl text-sm text-muted-foreground">
-        Build and publish a landing-page site from a prompt — optionally matched to a website — with a contact form whose{" "}
-        <span className="font-medium text-foreground">leads land below</span>.
-      </p>
-    </div>
+  const builder = (
+    <LandingBuilder
+      projectId={project.id}
+      linked={lp.linked}
+      projects={lp.projects.map((p) => ({ id: p.id, companyName: p.companyName }))}
+      stages={LP_STAGES}
+      toolUrl={TOOL_URL}
+      prefill={prefill}
+    />
   );
 
   return (
-    <div className="grid min-w-0 gap-6">
-      {header}
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-8">
+      <ToolHeader title="Landing Page">
+        Your own web page with a contact form. Describe it, look at the result, and publish it. Everyone who fills in the
+        form is listed here.
+      </ToolHeader>
 
-      <LandingBuilder
-        projectId={project.id}
-        linked={lp.linked}
-        accountEmail={lp.accountEmail}
-        projects={lp.projects.map((p) => ({ id: p.id, companyName: p.companyName }))}
-        stages={LP_STAGES}
-        toolUrl={TOOL_URL}
-        prefill={prefill}
-      />
-
-      {lp.projects.length === 0 ? (
-        lp.linked && (
-          <EmptyTool>No landing page yet. Build your first one above — it appears here with its live link once published.</EmptyTool>
-        )
+      {!main ? (
+        builder
       ) : (
         <>
-          <div className="grid min-w-0 gap-3 sm:grid-cols-3">
-            <StatTile label="Landing pages" value={number.format(lp.totals.pages)} />
-            <StatTile label="Live" value={number.format(lp.totals.live)} note="Published and responding" />
-            <StatTile label="Leads" value={number.format(lp.totals.leads)} note="From the pages' contact forms" />
-          </div>
+          <section aria-label="Your page" className="overflow-hidden rounded-xl border">
+            <PageLine page={main} projectId={project.id} />
+            {preview &&
+              (preview.ok && preview.url ? (
+                <iframe
+                  src={preview.url}
+                  title="How the page looks"
+                  className="h-[70vh] w-full border-t bg-white"
+                  sandbox="allow-scripts allow-same-origin allow-popups"
+                />
+              ) : (
+                <p className="border-t px-6 py-12 text-center text-sm text-muted-foreground">
+                  {preview.available
+                    ? "The picture of the page could not be opened just now. Try the Preview button, or reload."
+                    : main.liveUrl
+                      ? "The picture of the page is not available just now. Open the address above to see it."
+                      : "There is no picture of the page to show yet. Build it again, or wait for the current build to finish."}
+                </p>
+              ))}
+          </section>
 
-          {defaultPreview && (
-            <div className="grid min-w-0 gap-3">
-              <SectionTitle>Preview{defaultPreview.companyName ? ` · ${defaultPreview.companyName}` : ""}</SectionTitle>
-              <div className="min-w-0 overflow-hidden rounded-xl border bg-card shadow-sm">
-                {/* Browser-chrome header so the embed reads as a real page, not a bare frame. */}
-                <div className="flex items-center gap-3 border-b bg-muted/40 px-3 py-2">
-                  <span className="flex gap-1.5" aria-hidden>
-                    <span className="size-2.5 rounded-full bg-red-400/70" />
-                    <span className="size-2.5 rounded-full bg-amber-400/70" />
-                    <span className="size-2.5 rounded-full bg-emerald-400/70" />
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                    Live preview — not published yet
-                  </span>
-                  {defaultPreview.url && (
-                    <a
-                      href={defaultPreview.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-primary hover:underline"
-                    >
-                      Open full <ExternalLink className="size-3.5" aria-hidden />
-                    </a>
-                  )}
-                </div>
-                {defaultPreview.url ? (
-                  <iframe
-                    src={defaultPreview.url}
-                    title="Landing page preview"
-                    className="h-[72vh] w-full bg-white"
-                    sandbox="allow-scripts allow-same-origin allow-popups"
-                  />
-                ) : (
-                  <p className="px-6 py-16 text-center text-sm text-muted-foreground">
-                    {defaultPreview.available
-                      ? "Couldn't open the preview just now — try the Preview button below, or reload."
-                      : "The built page isn't on the tool server yet. Rebuild it, or wait for the current build to finish."}
-                  </p>
+          <section aria-labelledby="leads" className="grid grid-cols-[minmax(0,1fr)] gap-3">
+            <h3 id="leads" className="text-base font-semibold">
+              People who filled in the form {lp.leads.length > 0 && `(${number.format(lp.totals.leads)})`}
+            </h3>
+            {lp.leads.length === 0 ? (
+              <p className="rounded-xl border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
+                {lp.totals.live ? "Nobody yet." : "They appear here once the page is published."}
+              </p>
+            ) : (
+              <>
+                <Leads leads={lp.leads.slice(0, RECENT_LEADS)} />
+                {lp.leads.length > RECENT_LEADS && (
+                  <More title={`${number.format(lp.leads.length - RECENT_LEADS)} older`}>
+                    <Leads leads={lp.leads.slice(RECENT_LEADS)} />
+                  </More>
                 )}
+              </>
+            )}
+          </section>
+
+          {others.length > 0 && (
+            <section aria-label="Your other pages" className="grid grid-cols-[minmax(0,1fr)] gap-3">
+              <h3 className="text-base font-semibold">Your other pages</h3>
+              <div className="divide-y overflow-hidden rounded-xl border">
+                {others.map((p) => (
+                  <PageLine key={p.id} page={p} projectId={project.id} />
+                ))}
               </div>
-            </div>
+            </section>
           )}
 
-          <div className="grid min-w-0 gap-3">
-            <SectionTitle>Pages</SectionTitle>
-            <div className="grid gap-2">
-              {lp.projects.map((p) => {
-                const built = reachedStage(p.stage, "preview_ready") && p.stageStatus !== "failed";
-                return (
-                <div key={p.id} className="grid min-w-0 gap-2 rounded-xl border bg-card p-3 transition-colors hover:border-foreground/20">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="min-w-0 truncate font-medium">{p.companyName || p.id}</span>
-                    <StageBadge stage={p.stage} status={p.stageStatus} live={!!p.liveUrl} />
-                    {p.createdAt && (
-                      <span className="ml-auto text-xs whitespace-nowrap text-muted-foreground">
-                        {dateTime.format(new Date(p.createdAt))}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
-                    {p.liveUrl ? (
-                      <a
-                        href={p.liveUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex min-w-0 items-center gap-1.5 font-medium text-primary hover:underline"
-                      >
-                        <span className="truncate">{p.liveUrl.replace(/^https?:\/\//, "")}</span>
-                        <ExternalLink className="size-3.5 shrink-0" aria-hidden />
-                      </a>
-                    ) : (
-                      <span className="text-muted-foreground">
-                        {p.stageStatus === "failed" ? "Build failed" : "Not published yet"}
-                        {p.stage ? ` · ${p.stage.replace(/_/g, " ")}` : ""}
-                      </span>
-                    )}
-                    {p.githubRepo && (
-                      <a
-                        href={`https://github.com/${p.githubRepo}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="max-w-[16rem] truncate text-xs text-muted-foreground hover:text-foreground hover:underline"
-                      >
-                        {p.githubRepo}
-                      </a>
-                    )}
-                    <span className="ml-auto flex flex-wrap items-center gap-2">
-                      {built && <PreviewButton projectId={project.id} targetProjectId={p.id} />}
-                      {!p.liveUrl && p.latestGenerationId && p.stageStatus !== "running" && (
-                        <PublishButton projectId={project.id} generationId={p.latestGenerationId} />
-                      )}
-                    </span>
-                  </div>
-                  {p.error && p.stageStatus === "failed" && (
-                    <p className="text-xs text-destructive">{p.error}</p>
-                  )}
-                  {built && (
-                    <CustomDomains
-                      projectId={project.id}
-                      targetProjectId={p.id}
-                      domains={lp.domainsByProject[p.id] ?? []}
-                    />
-                  )}
-                </div>
-                );
-              })}
-            </div>
-          </div>
+          <FoldList title="Change and set up">
+            <Fold icon={PencilRuler} title="Change this page or build a new one">
+              {builder}
+            </Fold>
+            {lp.projects.filter(isBuilt).map((p) => {
+              const domains = lp.domainsByProject[p.id] ?? [];
+              return (
+                <Fold
+                  key={p.id}
+                  icon={Globe}
+                  title={`Your own web address${lp.projects.length > 1 ? ` for ${p.companyName || "this page"}` : ""}`}
+                  hint={domains.map((d) => d.domain).join(", ") || "Optional"}
+                >
+                  <CustomDomains projectId={project.id} targetProjectId={p.id} domains={domains} />
+                </Fold>
+              );
+            })}
+          </FoldList>
+        </>
+      )}
+    </div>
+  );
+}
 
-          {lp.leads.length > 0 && (
-            <div className="grid min-w-0 gap-3">
-              <SectionTitle aside={`${number.format(lp.totals.leads)} total`}>Leads</SectionTitle>
-              <div className="min-w-0 overflow-x-auto rounded-xl border">
-                <table className="w-full min-w-[640px] text-left text-sm">
-                  <thead className="bg-muted/50 text-xs text-muted-foreground">
-                    <tr>
-                      <th className="px-3 py-2 font-medium">Name</th>
-                      <th className="px-3 py-2 font-medium">Email</th>
-                      <th className="px-3 py-2 font-medium">Phone</th>
-                      <th className="px-3 py-2 font-medium">Message</th>
-                      <th className="px-3 py-2 font-medium">When</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {lp.leads.map((l) => (
-                      <tr key={l.id}>
-                        <td className="px-3 py-2 font-medium">{l.name || "—"}</td>
-                        <td className="px-3 py-2 break-all text-muted-foreground">{l.email || "—"}</td>
-                        <td className="px-3 py-2 text-muted-foreground">{l.phone || "—"}</td>
-                        <td className="max-w-xs px-3 py-2 text-muted-foreground">
-                          <span className="line-clamp-2">{l.message || "—"}</span>
-                        </td>
-                        <td className="px-3 py-2 whitespace-nowrap text-muted-foreground">
-                          {l.createdAt ? dateTime.format(new Date(l.createdAt)) : "—"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+/** In one or two words where a page stands, with the colour that goes with it. */
+function statusOf(p: Page): { label: string; tone: string } {
+  if (p.liveUrl) return { label: "Online", tone: "bg-emerald-500/15 text-emerald-800" };
+  if (p.stageStatus === "failed") return { label: "Build failed", tone: "bg-destructive/10 text-destructive" };
+  if (p.stageStatus === "running") return { label: "Being built", tone: "bg-primary/10 text-primary" };
+  if (isBuilt(p)) return { label: "Ready to publish", tone: "bg-amber-500/20 text-amber-900" };
+  return { label: "Not built yet", tone: "bg-muted text-muted-foreground" };
+}
+
+/** One page: its name, where it stands, its address, and what can be done with it. */
+function PageLine({ page, projectId }: { page: Page; projectId: string }) {
+  const status = statusOf(page);
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-2 p-4 text-sm">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+        <div className="min-w-0 flex-1 basis-60">
+          <p className="flex flex-wrap items-center gap-2">
+            <span className="min-w-0 text-base font-semibold break-words">{page.companyName || "Landing page"}</span>
+            <Pill className={status.tone}>{status.label}</Pill>
+          </p>
+          {page.liveUrl ? (
+            <a
+              href={page.liveUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex max-w-full items-center gap-1.5 text-primary hover:underline"
+            >
+              <span className="break-all">{page.liveUrl.replace(/^https?:\/\//, "").replace(/\/$/, "")}</span>
+              <ExternalLink className="size-3.5 shrink-0" aria-label="Opens in a new tab" />
+            </a>
+          ) : (
+            page.createdAt && <p className="text-muted-foreground">Made {dateTime.format(new Date(page.createdAt))}</p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {isBuilt(page) && <PreviewButton projectId={projectId} targetProjectId={page.id} />}
+          {!page.liveUrl && page.latestGenerationId && page.stageStatus !== "running" && reachedStage(page.stage, "preview_ready") && (
+            <PublishButton projectId={projectId} generationId={page.latestGenerationId} />
+          )}
+        </div>
+      </div>
+      {page.stageStatus === "failed" && (
+        <>
+          <p>
+            {reachedStage(page.stage, "preview_ready")
+              ? "The page was built but could not be put online. Try publishing it again."
+              : page.liveUrl
+                ? "The last change could not be built. Try the change again."
+                : "The page could not be built. Try building it again."}
+          </p>
+          {page.error && (
+            <More title="Technical details">
+              <p className="break-words text-muted-foreground">{page.error}</p>
+            </More>
           )}
         </>
       )}
@@ -225,26 +199,19 @@ export default async function LandingPage({ params }: { params: Promise<{ id: st
   );
 }
 
-function StageBadge({ stage, status, live }: { stage: string | null; status: string | null; live: boolean }) {
-  const label = live ? "Live" : status === "failed" ? "Failed" : stage ? stage.replace(/_/g, " ") : "Draft";
-  const tone = live
-    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
-    : status === "failed"
-      ? "bg-destructive/15 text-destructive"
-      : status === "running"
-        ? "bg-primary/10 text-primary"
-        : "bg-muted text-muted-foreground";
-  const dot = live
-    ? "bg-emerald-500"
-    : status === "failed"
-      ? "bg-destructive"
-      : status === "running"
-        ? "bg-primary animate-pulse"
-        : "bg-muted-foreground/50";
+function Leads({ leads }: { leads: Lead[] }) {
   return (
-    <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium capitalize", tone)}>
-      <span className={cn("size-1.5 rounded-full", dot)} aria-hidden />
-      {label}
-    </span>
+    <ul className="divide-y rounded-xl border text-sm">
+      {leads.map((l) => (
+        <li key={l.id} className="flex flex-wrap gap-x-6 gap-y-1 px-4 py-3">
+          <div className="min-w-0 flex-1 basis-52">
+            <p className="font-medium break-words">{l.name || "No name given"}</p>
+            <p className="break-all text-muted-foreground">{[l.email, l.phone].filter(Boolean).join(" · ") || "No contact details"}</p>
+          </div>
+          {l.message && <p className="min-w-0 flex-[2] basis-64 break-words">{l.message}</p>}
+          {l.createdAt && <p className="text-xs text-muted-foreground">{dateTime.format(new Date(l.createdAt))}</p>}
+        </li>
+      ))}
+    </ul>
   );
 }

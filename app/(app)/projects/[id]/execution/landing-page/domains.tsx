@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, ExternalLink, Globe, Loader2, Plus, RefreshCw, Trash2, XCircle } from "lucide-react";
+import { CheckCircle2, ExternalLink, Loader2, Plus, RefreshCw, Trash2, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { LpDomain } from "@/lib/brain/landingpage";
 import { addCustomDomain, verifyCustomDomain, deleteCustomDomain } from "./actions";
@@ -90,11 +90,11 @@ export function CustomDomains({
   };
 
   return (
-    <div className="grid gap-2 rounded-lg border bg-muted/20 p-3">
-      <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
-        <Globe className="size-3.5" aria-hidden />
-        Custom domain
-      </div>
+    <div className="grid gap-3">
+      <p className="text-sm text-muted-foreground">
+        Show the page at an address you own, such as www.yourcompany.com. Add it here, then set one record where you
+        bought the address.
+      </p>
 
       {domains.length > 0 && (
         <ul className="grid gap-2">

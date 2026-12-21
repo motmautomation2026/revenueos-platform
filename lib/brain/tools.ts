@@ -126,6 +126,10 @@ export function buildResearchReport({ tasks, decisions }: RunRows): ResearchRepo
   const accountsTask = tasks.find((t) => t.output_type === "accounts");
   const contactsTask = tasks.find((t) => t.output_type === "contacts");
   const contactsResult = obj(contactsTask?.result);
+  // Every campaign of every weekly batch searches on its own: what the month uses is all of them together.
+  const usedBy = (output: string, key: string) => [
+    ...new Set(tasks.filter((t) => t.output_type === output).flatMap((t) => ids(obj(t.result)[key]))),
+  ];
 
   const quality = obj(reviewNumbers(decisions).data_quality);
   const thresholds = obj(quality.thresholds_pct);
@@ -150,8 +154,8 @@ export function buildResearchReport({ tasks, decisions }: RunRows): ResearchRepo
         thresholdPct: num(thresholds[key]),
         flagged: flagged.has(key),
       })),
-    usedCompanyIds: ids(obj(accountsTask?.result).company_ids),
-    usedPeopleIds: ids(contactsResult.people_ids),
+    usedCompanyIds: usedBy("accounts", "company_ids"),
+    usedPeopleIds: usedBy("contacts", "people_ids"),
     phoneTypes: Object.fromEntries(
       Object.entries(obj(contactsResult.phone_types)).map(([id, type]) => [id, str(type)])
     ),
@@ -848,10 +852,50 @@ export function buildCallTiles(
 }
 
 // ---------------------------------------------------------------------------
+// WhatsApp
+// ---------------------------------------------------------------------------
+
+export type WhatsAppCampaign = {
+  taskId: string;
+  rowId: number;
+  /** The campaign's reference in the WhatsApp tool, when it was handed over. */
+  reference: string;
+  samples: { name: string; phone: string; text: string }[];
+  approval: Approval | null;
+  lastError: string | null;
+  steps: ToolCallView[];
+};
+
+/** Each WhatsApp task with the messages a person was asked to approve, before and after sending. */
+export function buildWhatsAppReport({ tasks, decisions, toolCalls }: RunRows): WhatsAppCampaign[] {
+  return tasks
+    .filter((t) => stepOf(t) === "whatsapp")
+    .map((task) => {
+      const result = obj(task.result);
+      const asked = approvalOf(task, "whatsapp_send", decisions);
+      const question = obj(asked?.row.question);
+      const samples = list(question.samples)
+        .map(obj)
+        .map((s) => ({ name: str(s.name), phone: str(s.phone), text: str(s.text) }))
+        .filter((s) => s.text);
+      const written = str(result.sample_message);
+      return {
+        taskId: task.task_id,
+        rowId: task.id,
+        reference: str(result.reference) || str(question.reference),
+        samples: samples.length || !written ? samples : [{ name: "", phone: "", text: written }],
+        approval: asked?.approval ?? null,
+        lastError: task.last_error,
+        steps: stepsOf(task, toolCalls),
+      };
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Activity log
 // ---------------------------------------------------------------------------
 
-export type ActivitySource = "QuickICP" | "Quickhowl" | "Email tool" | "Saved data" | "Person" | "Brain" | "Automatic";
+export type ActivitySource = "QuickICP" | "Quickhowl" | "Email tool" | "WhatsApp tool" | "Saved data" | "Person" | "Brain" | "Automatic";
 
 export type ActivityEvent = {
   key: string;
@@ -875,6 +919,7 @@ const TOOL_NAMES: Record<string, ActivitySource> = {
   quickicp: "QuickICP",
   quickhowl: "Quickhowl",
   email_tool: "Email tool",
+  whatsapp: "WhatsApp tool",
   supabase: "Saved data",
 };
 
@@ -882,6 +927,9 @@ const TOOL_NAMES: Record<string, ActivitySource> = {
 const STEP_TITLES: Record<string, string> = {
   "quickicp:payload": "Prepared the company search",
   "quickicp:companies": "Searched for companies",
+  "quickicp:search": "Searched for companies",
+  "quickicp:adjust": "Adjusted the search",
+  "quickicp:state": "Noted how far the search is",
   "quickicp:titles": "Chose which job titles to look for",
   "quickicp:people": "Searched for decision-makers",
   "quickicp:email_plan": "Planned which emails to look up",
@@ -892,14 +940,25 @@ const STEP_TITLES: Record<string, string> = {
   "supabase:save": "Saved the results",
   "supabase:companies": "Loaded the companies to search in",
   "supabase:contacts": "Chose the contacts for outreach",
+  "supabase:profile": "Read the customer's profile",
   "email_tool:request": "Prepared the email campaign",
   "email_tool:launch": "Saved the campaign as a draft",
   "email_tool:samples": "Checked for sample emails",
   "email_tool:approve": "Started sending",
+  "email_tool:feedback": "Asked for new sample emails",
+  "email_tool:monitor": "Counted email results",
   "quickhowl:request": "Prepared the call campaign",
   "quickhowl:store": "Saved the call campaign",
   "quickhowl:start": "Started calling",
   "quickhowl:poll": "Checked for call results",
+  "quickhowl:monitor": "Counted call results",
+  "whatsapp:messages": "Wrote the WhatsApp messages",
+  "whatsapp:request": "Prepared the WhatsApp campaign",
+  "whatsapp:launch": "Saved the WhatsApp campaign as a draft",
+  "whatsapp:samples": "Chose sample messages to show you",
+  "whatsapp:approve": "Recorded the approval",
+  "whatsapp:start": "Started sending",
+  "whatsapp:monitor": "Counted WhatsApp results",
 };
 
 /** A tool's name said plainly: "quickhowl" -> "Quickhowl", "email_tool" -> "Email tool". */
@@ -935,6 +994,8 @@ export function buildActivity({ tasks, decisions, toolCalls }: RunRows): Activit
 
   for (const call of toolCalls) {
     const failed = call.status === "failed" || call.status === "unknown";
+    // The Brain's own bookmark between two searches: nothing happened that a person would call a step.
+    if (!failed && call.tool === "quickicp" && call.step === "state") continue;
     events.push({
       key: `call-${call.id}`,
       at: call.started_at,
@@ -1101,106 +1162,6 @@ export function toolsInRun(tasks: BrainTaskRow[]) {
     /** Tool agents the plan names that have no screen here because the Brain stores no data for them yet. */
     unconnected: [...new Set(tasks.filter((t) => isToolAgent(t.agent) && !stepOf(t)).map((t) => t.agent))],
   };
-}
-
-// ---------------------------------------------------------------------------
-// Data research result tiles
-// ---------------------------------------------------------------------------
-
-export type ResultTile = InsightTile & { key: "companies" | "contacts" | "email" | "mobile" };
-
-const count = new Intl.NumberFormat("en-IN");
-const pct = (value: number | null, of: number | null) =>
-  value != null && of ? Math.min(100, Math.round((value / of) * 100)) : null;
-
-function foundTile(key: "companies" | "contacts", label: string, task: ResearchTask): ResultTile {
-  const { achieved, target, planTarget, reused, bought, status } = task;
-  // Measure against the plan's real target. A test run is held to a smaller cap, which is
-  // reported as a fact rather than used as the yardstick: "181 of 40" reads as nonsense.
-  const goal = planTarget ?? target;
-  const capped = planTarget != null && target != null && target < planTarget;
-  const lines: string[] = [];
-
-  if (capped) {
-    lines.push(
-      achieved != null && achieved >= target!
-        ? `Test run: capped at ${count.format(target!)}, and the cap was reached.`
-        : `Test run: capped at ${count.format(target!)}.`
-    );
-  }
-  if (reused != null || bought != null) {
-    const r = reused ?? 0;
-    const b = bought ?? 0;
-    if (r > 0 && b === 0) lines.push("All reused from data already held; nothing newly bought.");
-    else if (r === 0 && b > 0) lines.push(`All ${count.format(b)} newly bought.`);
-    else if (r > 0 && b > 0) lines.push(`${count.format(r)} reused from data already held, ${count.format(b)} newly bought.`);
-  }
-
-  let verdict: ResultTile["verdict"] = null;
-  if (status !== "done") {
-    verdict = { text: status === "running" ? "In progress" : status === "pending" ? "Not started" : "Needs attention", tone: status === "running" || status === "pending" ? "neutral" : "attention" };
-  } else if (achieved != null && goal != null) {
-    if (achieved >= goal) verdict = { text: "Target met", tone: "good" };
-    else if (capped && achieved >= target!) verdict = { text: "Test cap reached", tone: "neutral" };
-    else verdict = { text: `${count.format(goal - achieved)} short`, tone: "attention" };
-  }
-
-  return { key, label, value: achieved, of: goal, ofLabel: "planned", percent: pct(achieved, goal), verdict, lines };
-}
-
-/** The tiles at the top of the Data research page, with the reasoning for what each one says. */
-export function buildResultTiles(report: ResearchReport): ResultTile[] {
-  const tiles: ResultTile[] = [];
-  if (report.accounts) tiles.push(foundTile("companies", "Companies found", report.accounts));
-
-  const contacts = report.contacts;
-  if (!contacts) return tiles;
-  tiles.push(foundTile("contacts", "Contacts found", contacts));
-  const total = contacts.achieved;
-
-  if (contacts.withEmail != null) {
-    const missing = total != null ? total - contacts.withEmail : null;
-    tiles.push({
-      key: "email",
-      label: "Can be emailed",
-      value: contacts.withEmail,
-      of: total,
-      ofLabel: "contacts",
-      percent: pct(contacts.withEmail, total),
-      verdict:
-        missing == null ? null : missing <= 0 ? { text: "All of them", tone: "good" } : { text: `${count.format(missing)} missing`, tone: "attention" },
-      lines: [
-        missing == null
-          ? "Have a verified email address."
-          : missing <= 0
-            ? "Every contact has an email address."
-            : `${count.format(missing)} contact${missing === 1 ? " has" : "s have"} no email address.`,
-      ],
-    });
-  }
-
-  if (contacts.mobile != null) {
-    // Line type is not a filter: mobiles and landlines are both called. Only a contact with no phone
-    // number at all cannot be called.
-    const landline = contacts.landline ?? 0;
-    const withPhone = contacts.mobile + landline;
-    const noPhone = total != null ? Math.max(0, total - withPhone) : 0;
-    const lines: string[] = [];
-    if (noPhone > 0) lines.push(`${count.format(noPhone)} ${noPhone === 1 ? "has" : "have"} no phone number and cannot be called.`);
-    if (!lines.length) lines.push("Every contact has a phone number.");
-    tiles.push({
-      key: "mobile",
-      label: "Can be called",
-      value: withPhone,
-      of: total,
-      ofLabel: "contacts",
-      percent: pct(withPhone, total),
-      verdict:
-        total == null ? null : withPhone >= total ? { text: "All of them", tone: "good" } : { text: `${count.format(total - withPhone)} cannot`, tone: "attention" },
-      lines,
-    });
-  }
-  return tiles;
 }
 
 // ---------------------------------------------------------------------------

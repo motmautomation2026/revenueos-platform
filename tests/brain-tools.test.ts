@@ -12,7 +12,6 @@ import {
   sendingProgress,
   buildFunnel,
   buildResearchReport,
-  buildResultTiles,
   placeOf,
   summariseLiveCalls,
   toolsInRun,
@@ -223,43 +222,6 @@ test("company list analysis: top groups, an Other bucket, and size bands in orde
   const many = buildCompanyBreakdown(Array.from({ length: 9 }, (_, i) => ({ industry: `I${i}`, location: null, headcount: 1 })));
   assert.equal(many.industries.length, 7);
   assert.deepEqual(many.industries.at(-1), { label: "Other", count: 3, percent: 33 });
-});
-
-test("result tiles measure against the plan target and explain the test cap", () => {
-  const tiles = buildResultTiles(buildResearchReport(rows));
-  assert.deepEqual(tiles.map((t) => [t.key, t.value, t.of, t.ofLabel, t.percent, t.verdict?.text]), [
-    ["companies", 181, 200, "planned", 91, "Test cap reached"],
-    ["contacts", 15, 350, "planned", 4, "Test cap reached"],
-    ["email", 15, 15, "contacts", 100, "All of them"],
-    ["mobile", 15, 15, "contacts", 100, "All of them"],
-  ]);
-  assert.deepEqual(tiles[0].lines, [
-    "Test run: capped at 40, and the cap was reached.",
-    "All reused from data already held; nothing newly bought.",
-  ]);
-  assert.deepEqual(tiles[2].lines, ["Every contact has an email address."]);
-  assert.deepEqual(tiles[3].lines, ["Every contact has a phone number."]);
-});
-
-test("result tiles: target met, shortfall, mixed sources, and unfinished work", () => {
-  const base = { taskId: "T1", status: "done" as const, searches: null, shortfall: null, note: "" };
-  const report = (accounts: object, contacts: object | null) =>
-    ({ accounts: { ...base, ...accounts }, contacts: contacts && { ...base, ...contacts }, judged: { companies: null, people: null }, quality: [], usedCompanyIds: [], usedPeopleIds: [], phoneTypes: {} }) as unknown as Parameters<typeof buildResultTiles>[0];
-
-  const met = buildResultTiles(report({ achieved: 210, target: 200, planTarget: 200, reused: 60, bought: 150 }, null))[0];
-  assert.deepEqual([met.verdict, met.percent, met.lines], [{ text: "Target met", tone: "good" }, 100, ["60 reused from data already held, 150 newly bought."]]);
-
-  const short = buildResultTiles(report({ achieved: 120, target: 200, planTarget: 200, reused: 0, bought: 120 }, null))[0];
-  assert.deepEqual([short.verdict, short.percent, short.lines], [{ text: "80 short", tone: "attention" }, 60, ["All 120 newly bought."]]);
-
-  const running = buildResultTiles(report({ status: "running", achieved: null, target: null, planTarget: 200, reused: null, bought: null }, null))[0];
-  assert.deepEqual([running.value, running.of, running.verdict?.text, running.lines], [null, 200, "In progress", []]);
-
-  const people = buildResultTiles(
-    report({ achieved: 1, target: 1, planTarget: 1, reused: 1, bought: 0 }, { achieved: 10, target: 10, planTarget: 10, reused: 10, bought: 0, withEmail: 8, mobile: 6, landline: 1 })
-  );
-  assert.deepEqual(people[2].lines, ["2 contacts have no email address."]);
-  assert.deepEqual(people[3].lines, ["3 have no phone number and cannot be called."]);
 });
 
 test("email campaign: stages in order and tiles measured against the plan", () => {

@@ -1,38 +1,35 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import { Bot, ChevronRight, PhoneCall, PhoneOutgoing } from "lucide-react";
 import {
-  ArrowRight,
-  ChevronDown,
-  Clock,
-  PhoneCall,
-  PhoneOff,
-  Quote,
-  ThumbsUp,
-  TriangleAlert,
-  type LucideIcon,
-} from "lucide-react";
-import {
-  EmptyTool,
   ExecutionEmpty,
   ExecutionHeader,
-  InsightTileCard,
   Pill,
   SectionTitle,
   StageTrack,
-  StatTile,
   StepsTimeline,
-  TASK_STATUS,
   dateTime,
   number,
 } from "@/components/brain/parts";
+import {
+  ChannelFigures,
+  Facts,
+  Fold,
+  FoldList,
+  More,
+  NeedsAnswer,
+  Notice,
+  ToolHeader,
+  ToolWork,
+} from "@/components/brain/tool-page";
 import { CallerCard } from "@/components/brain/caller-card";
 import { AccountStatusCard } from "@/components/brain/account-status-card";
 import { CallScriptCard } from "@/components/brain/call-script";
 import { TestCallCard } from "@/components/brain/test-call-card";
-import { explainCallProblem } from "@/lib/brain/call-errors";
+import { explainFailure } from "@/lib/brain/decision-words";
 import { loadAccountStatus } from "@/lib/brain/account-status";
 import { loadCallSyncHealth } from "@/lib/brain/call-sync";
 import { loadCaller } from "@/lib/brain/caller-store";
+import { loadResults } from "@/lib/brain/results-store";
 import { loadVoice } from "@/lib/brain/voice-store";
 import { loadScript } from "@/lib/brain/script-store";
 import {
@@ -40,17 +37,20 @@ import {
   loadCallRecords,
   loadCallScripts,
   loadCustomerTotals,
+  type CallCampaignRecord,
   type CallProgress,
   type CallRecord,
 } from "@/lib/brain/read";
 import { callOutcomeLine } from "@/lib/brain/totals";
+import { channelThisMonth, toolBatches, toolQuestions } from "@/lib/brain/tool-work";
 import {
   buildCallTiles,
   buildCallsReport,
   callHealth,
   liveCallLabel,
   summariseLiveCalls,
-  type CallOutcome,
+  type CallCampaign,
+  type CallScript,
   type LiveCallSummary,
 } from "@/lib/brain/tools";
 import { cn } from "@/lib/utils";
@@ -58,115 +58,58 @@ import { loadExecutionPage, type ExecutionPageProps } from "../load";
 
 export const metadata: Metadata = { title: "Calls" };
 
-const TILE_ICONS: Record<string, LucideIcon> = {
-  called: PhoneCall,
-  interested: ThumbsUp,
-  notCalled: PhoneOff,
-};
-
-function duration(seconds: number | null) {
-  if (seconds == null) return "—";
-  return seconds < 60
-    ? `${seconds}s`
-    : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+function duration(seconds: number) {
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
 function outcomeTone(outcome: string) {
   const value = outcome.toLowerCase();
   if (value === "interested") return "bg-emerald-500/15 text-emerald-800";
-  if (value.includes("fail") || value.includes("dropped"))
-    return "bg-destructive/10 text-destructive";
+  if (value.includes("fail") || value.includes("dropped")) return "bg-destructive/10 text-destructive";
   return "bg-muted text-muted-foreground";
 }
 
-function initials(name: string) {
-  const words = name.trim().split(/\s+/).filter(Boolean);
-  return (
-    (
-      (words[0]?.[0] ?? "") +
-      (words.length > 1 ? words[words.length - 1][0] : "")
-    ).toUpperCase() || "?"
-  );
-}
-
 export default async function CallsPage(props: ExecutionPageProps) {
-  const { project, data, base } = await loadExecutionPage(props);
-  const caller = await loadCaller(project.id, project.owner_id);
-  const callerCard = caller.available ? (
-    <CallerCard projectId={project.id} view={caller.view} />
-  ) : null;
-  const accountStatus = await loadAccountStatus(project.id);
-  const callsStatusCard = accountStatus.available ? (
-    <AccountStatusCard projectId={project.id} status={accountStatus} only="calls" />
-  ) : null;
-  const testCallCard = caller.available ? <TestCallCard projectId={project.id} /> : null;
-  const callSync = await loadCallSyncHealth(project.id);
-  const syncWarning =
-    callSync.state === "stale" ? (
-      <div
-        role="alert"
-        className="flex flex-wrap items-start gap-3 rounded-xl border border-amber-500/50 bg-amber-500/10 p-4 text-sm"
-      >
-        <TriangleAlert className="mt-0.5 size-5 shrink-0 text-amber-900" aria-hidden />
-        <div className="grid min-w-0 gap-0.5">
-          <p className="font-semibold text-amber-900">Call records may not be syncing</p>
-          <p className="text-amber-900/90">
-            A call campaign ran {dateTime.format(new Date(callSync.lastCampaignAt))}, but the most recent saved call is
-            {callSync.lastCallAt ? ` from ${dateTime.format(new Date(callSync.lastCallAt))}` : " missing"}. Recent calls may be
-            missing here and in the CRM — the calling platform may have stopped writing call records to the database.
-          </p>
-        </div>
-      </div>
-    ) : null;
-
-  // Once a calling line is connected, tuck the account config + status into a collapsible so the page
-  // leads with call results; it stays open while a line still needs setting up. The Test call tool and
-  // any alerts stay outside it, always visible.
+  const { project, data, base, query } = await loadExecutionPage(props);
+  const [caller, accountStatus, callSync] = await Promise.all([
+    loadCaller(project.id, project.owner_id),
+    loadAccountStatus(project.id),
+    loadCallSyncHealth(project.id),
+  ]);
   const callerReady = caller.view.ready;
-  const setupSection = callerCard ? (
-    <details className="group grid gap-4" open={!callerReady}>
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl border bg-background px-4 py-3 text-sm font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
-        <span className="flex items-center gap-2">
-          <PhoneCall className="size-4 text-muted-foreground" aria-hidden />
-          Calling account
-        </span>
-        <span className="flex items-center gap-2 font-normal text-muted-foreground">
-          {callerReady ? "Connected · view or change" : "Needs setup"}
-          <ChevronDown className="size-4 transition-transform group-open:rotate-180" aria-hidden />
-        </span>
-      </summary>
-      <div className="grid gap-4">
-        {callerCard}
-        {callsStatusCard}
-      </div>
-    </details>
-  ) : null;
 
-  // A plain-language orientation so a first-time viewer knows what the Calls tab is and the order of things.
-  const intro = (
-    <p className="max-w-3xl text-sm text-muted-foreground">
-      This is your AI phone calling. First connect a{" "}
-      <span className="font-medium text-foreground">calling account</span> — the number calls go out from — then send
-      yourself a <span className="font-medium text-foreground">test call</span> to hear the agent. Each run, the AI calls
-      this customer&apos;s leads, and every campaign&apos;s progress, outcomes, and what each prospect said appear below.
-      You only need to step in where something is marked{" "}
-      <span className="font-medium text-amber-700">waiting</span> or{" "}
-      <span className="font-medium text-destructive">failed</span>.
-    </p>
+  const callerFold = caller.available && (
+    <Fold icon={PhoneCall} title="Calling account" hint={callerReady ? "Connected" : "Needs setup"} open={!callerReady}>
+      <CallerCard projectId={project.id} view={caller.view} />
+      {accountStatus.available && <AccountStatusCard projectId={project.id} status={accountStatus} only="calls" />}
+    </Fold>
+  );
+  const testFold = caller.available && (
+    <Fold icon={PhoneOutgoing} title="Test call" hint="Call your own phone to hear the AI">
+      <TestCallCard projectId={project.id} bare />
+    </Fold>
+  );
+  const syncNotice = callSync.state === "stale" && (
+    <Notice title="Some calls may be missing here">
+      Calls were started on {dateTime.format(new Date(callSync.lastCampaignAt))}, but{" "}
+      {callSync.lastCallAt ? `the newest call saved is from ${dateTime.format(new Date(callSync.lastCallAt))}` : "no call has been saved"}.
+      The calling tool may have stopped saving its calls, so the CRM can miss them too.
+    </Notice>
   );
 
   // Before the first run there is still something to do here: say where the calls come from.
-  if (data.state === "no_runs" && callerCard) {
+  if (data.state === "no_runs" && callerFold) {
     return (
-      <div className="grid gap-6">
-        <div className="grid gap-2">
-          <h2 className="text-xl font-semibold tracking-tight">Calls</h2>
-          {intro}
-        </div>
-        {callerCard}
-        {callsStatusCard}
-        {testCallCard}
-        {syncWarning}
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-8">
+        <ToolHeader title="Calls">
+          The AI phones people for you and writes down what they say. Nothing has started yet: connect the number it calls
+          from, then start execution on the Dashboard.
+        </ToolHeader>
+        {syncNotice}
+        <FoldList title="Setup">
+          {callerFold}
+          {testFold}
+        </FoldList>
       </div>
     );
   }
@@ -174,537 +117,347 @@ export default async function CallsPage(props: ExecutionPageProps) {
 
   const { view, runs, rows } = data;
   const report = buildCallsReport(rows);
-  // The calling tool's own records: full timings, transcripts and what the prospect asked for.
-  const records = await loadCallRecords(
-    report.campaigns.map((c) => c.reference),
-  );
-  // The agent's script per campaign, so the person can confirm how the agent talks (like the email samples).
-  const scripts = await loadCallScripts(report.campaigns.map((c) => c.rowId));
-  // Live per-call progress from the Brain's latest poll (the only live source while a campaign dials;
-  // the voice platform's own tables stopped syncing to this database).
-  const progress = await loadCallProgress(report.campaigns.map((c) => c.rowId));
-  // The project's AI calling voice (default pre-selected), so the person can change it on the script card.
-  const voice = await loadVoice(project.id);
-  // The project's edited call script (if any), so the person can edit the opening line + instructions.
-  const scriptEdit = await loadScript(project.id);
-  // The customer's numbers across all runs, the same the sidebar and dashboard show.
-  const totals = await loadCustomerTotals(data.customer);
+  const rowIds = report.campaigns.map((c) => c.rowId);
+  const [records, scripts, progress, voice, scriptEdit, totals, month] = await Promise.all([
+    // The calling tool's own records: full timings, transcripts and what the prospect asked for.
+    loadCallRecords(report.campaigns.map((c) => c.reference)),
+    // The agent's script per campaign, so a person can check how the agent talks (like the email samples).
+    loadCallScripts(rowIds),
+    // Live per-call progress from the Brain's latest poll: the only live source while a campaign dials
+    // (the voice platform's own tables stopped syncing to this database).
+    loadCallProgress(rowIds),
+    loadVoice(project.id),
+    loadScript(project.id),
+    loadCustomerTotals(data.customer),
+    loadResults(project.id, data.customer),
+  ]);
+  const dashboard = `${base}${query.run ? `?run=${encodeURIComponent(query.run)}` : ""}#decisions`;
+  const row = channelThisMonth("call", month?.results ?? null, rows.tasks, totals?.calls ?? null);
+  // The voice and the edited script belong to the project, not to one campaign: shown once, with the newest script.
+  const newest = [...rowIds].reverse().map((id) => scripts.get(id)).find((script) => !!script);
 
   return (
-    <div className="grid gap-8">
-      <ExecutionHeader
-        title="Calls"
-        view={view}
-        runs={runs}
-        basePath={`${base}/calls`}
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-8">
+      <ExecutionHeader title="Calls" view={view} runs={runs} basePath={`${base}/calls`} />
+
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-3 empty:hidden">
+        <NeedsAnswer questions={toolQuestions(view, ["calls"])} href={dashboard} />
+        {caller.available && !callerReady && (
+          <Notice title="The calling account is not set up">Calls wait until it is. The form is at the bottom of this page.</Notice>
+        )}
+        {row?.warning && (
+          <Notice tone="problem" title={row.warning}>
+            Make a test call to your own phone (at the bottom of this page). If it does not ring either, the calling
+            provider has to look at the line.
+          </Notice>
+        )}
+        {syncNotice}
+      </div>
+
+      <ChannelFigures
+        channel="call"
+        row={row}
+        footer={
+          totals && totals.calls.total > 0
+            ? `All months together: ${number.format(totals.calls.total)} calls (${callOutcomeLine(totals.calls)}).`
+            : undefined
+        }
       />
-      {intro}
-      {setupSection}
-      {testCallCard}
-      {syncWarning}
 
-      {totals && totals.calls.total > 0 && (
-        <section aria-label="All calls" className="grid gap-3 sm:grid-cols-2 lg:max-w-2xl">
-          <StatTile
-            label="Calls made · all months"
-            value={number.format(totals.calls.total)}
-            note={callOutcomeLine(totals.calls)}
-          />
-          <StatTile
-            label="People called"
-            value={number.format(totals.calls.people)}
-            note={`${number.format(totals.calls.interested)} interested`}
-          />
-        </section>
-      )}
-
-      {report.campaigns.length === 0 && (
-        <EmptyTool>This month plan has no calling task.</EmptyTool>
-      )}
-
-      {report.campaigns.map((campaign, index) => {
-        const status = TASK_STATUS[campaign.status];
-        const record = records.get(campaign.reference) ?? null;
-        const calls = record?.calls ?? [];
-        const tiles = buildCallTiles(
-          campaign,
-          record && {
-            interested: record.interested,
-            completedCalls: record.completedCalls,
-            talkSeconds: calls.reduce(
-              (sum, call) => sum + (call.durationSeconds ?? 0),
-              0,
-            ),
-            calls: calls.length,
-          },
-        );
-        const callCount = record ? calls.length : campaign.outcomes.length;
-        // The problem in plain words; the tool's own message stays under Technical details.
-        // Only while the campaign is actually stopped on it: the Brain keeps the last message even
-        // after a retry has gone through.
-        const stoppedNow = campaign.steps.at(-1)?.status === "failed";
-        const problem = stoppedNow ? explainCallProblem(campaign.lastError) : null;
-        const stages = campaign.stages.map((stage) =>
-          stage.state === "refused"
-            ? { ...stage, note: problem ? "Stopped here" : stage.note }
-            : stage,
-        );
-        const waitingOnPerson = campaign.status === "waiting_human";
-        // While the campaign is still dialing, show the Brain's latest poll snapshot (live), since the
-        // final outcomes are only written once every call is done.
-        const live = campaign.status === "running" ? progress.get(campaign.rowId) ?? null : null;
-        const liveSummary = live ? summariseLiveCalls(live.calls) : null;
-        // Calls placed but none connected: the campaign "finished" yet every call failed to reach anyone.
-        const health = callHealth(campaign.outcomes);
-
-        // Outcome counts from the calling tool when it has them, otherwise from the Brain's summary.
-        const outcomes = record
-          ? [
-              ...calls.reduce(
-                (map, call) =>
-                  map.set(
-                    call.outcome || "Unknown",
-                    (map.get(call.outcome || "Unknown") ?? 0) + 1,
-                  ),
-                new Map<string, number>(),
-              ),
-            ]
-              .map(([label, count]) => ({ label, count }))
-              .sort((a, b) => b.count - a.count)
-          : campaign.outcomeCounts;
-
-        return (
-          <section key={campaign.taskId} className="grid gap-6">
-            <div className="grid gap-1">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <h3 className="text-lg font-semibold">
-                  Call campaign
-                  {report.campaigns.length > 1 ? ` ${index + 1}` : ""}
-                </h3>
-                <Pill className={status.tone}>{status.label}</Pill>
-                <span className="text-sm text-muted-foreground">
-                  Task {campaign.taskId}
-                </span>
-              </div>
-              {record?.name && (
-                <p className="text-sm text-muted-foreground">{record.name}</p>
-              )}
-            </div>
-
-            {scripts.get(campaign.rowId) && (
-              <CallScriptCard
-                script={scripts.get(campaign.rowId)!}
-                projectId={project.id}
-                voice={voice}
-                scriptEdit={scriptEdit}
-              />
-            )}
-
-            {health.noneConnected && !problem && (
-              <div
-                role="alert"
-                className="flex flex-wrap items-start gap-3 rounded-xl border border-destructive/30 bg-destructive/5 p-4"
-              >
-                <TriangleAlert className="mt-0.5 size-5 shrink-0 text-destructive" aria-hidden />
-                <div className="grid min-w-0 flex-1 gap-0.5 text-sm">
-                  <p className="font-semibold text-destructive">
-                    None of these {health.attempted} call{health.attempted === 1 ? "" : "s"} connected
-                  </p>
-                  <p className="text-muted-foreground">
-                    Every call was placed but failed to reach anyone ({health.failed} failed, 0 answered). A whole campaign
-                    failing to connect usually means the calling platform could not place the calls — not a problem with
-                    your leads or this app. Check the caller line; if it keeps happening across campaigns, the voice provider
-                    needs to look at it.
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {problem ? (
-              <div
-                role="alert"
-                className="flex flex-wrap items-start gap-3 rounded-xl border border-destructive/30 bg-destructive/5 p-4"
-              >
-                <TriangleAlert
-                  className="mt-0.5 size-5 shrink-0 text-destructive"
-                  aria-hidden
-                />
-                <div className="grid min-w-0 flex-1 gap-0.5 text-sm">
-                  <p className="font-semibold">{problem.what}</p>
-                  <p className="text-muted-foreground">{problem.next}</p>
-                </div>
-                <Link
-                  href={`${base}#decisions`}
-                  className="inline-flex items-center gap-1 rounded-lg border bg-background px-3 py-1.5 text-sm font-medium outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
-                >
-                  Go to Retry
-                  <ArrowRight className="size-4" aria-hidden />
-                </Link>
-              </div>
-            ) : (
-              waitingOnPerson && (
-                <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/50 bg-amber-500/10 p-4 text-sm">
-                  <p className="min-w-0 flex-1 font-medium text-amber-900">
-                    This campaign is waiting for your approval before anyone is
-                    called.
-                  </p>
-                  <Link
-                    href={`${base}#decisions`}
-                    className="inline-flex items-center gap-1 rounded-lg border bg-background px-3 py-1.5 font-medium outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
-                  >
-                    Review and approve
-                    <ArrowRight className="size-4" aria-hidden />
-                  </Link>
-                </div>
-              )
-            )}
-
-            <StageTrack stages={stages} />
-
-            {live && liveSummary && <LiveProgress live={live} summary={liveSummary} />}
-
-            {callCount > 0 && (
-              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                {tiles.map((tile) => (
-                  <InsightTileCard
-                    key={tile.key}
-                    tile={tile}
-                    icon={TILE_ICONS[tile.key] ?? PhoneCall}
-                  />
-                ))}
-              </div>
-            )}
-
-            {callCount > 0 && (
-              <div className="grid gap-3">
-                <SectionTitle
-                  aside={
-                    outcomes.length > 0 && (
-                      <span className="flex flex-wrap justify-end gap-1.5">
-                        {outcomes.map((outcome) => (
-                          <Pill
-                            key={outcome.label}
-                            className={outcomeTone(outcome.label)}
-                          >
-                            {number.format(outcome.count)}{" "}
-                            {outcome.label.toLowerCase()}
-                          </Pill>
-                        ))}
-                      </span>
-                    )
-                  }
-                >
-                  Every call
-                </SectionTitle>
-                {record ? (
-                  <ul
-                    className={cn(
-                      "grid gap-3",
-                      calls.length > 1 && "2xl:grid-cols-2",
-                    )}
-                  >
-                    {calls.map((call) => (
-                      <CallCard key={call.id} call={call} />
-                    ))}
-                  </ul>
-                ) : (
-                  <SummaryTable outcomes={campaign.outcomes} />
-                )}
-              </div>
-            )}
-
-            <details className="rounded-xl border text-sm">
-              <summary className="cursor-pointer px-4 py-3 font-medium">
-                Technical details
-              </summary>
-              <div className="grid gap-4 border-t px-4 py-4">
-                <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-[max-content_1fr]">
-                  {campaign.lastError && (
-                    <>
-                      <dt className="text-muted-foreground">
-                        Last message from the tool
-                      </dt>
-                      <dd className="font-mono text-xs break-words">
-                        {campaign.lastError}
-                      </dd>
-                    </>
-                  )}
-                  {campaign.reference && (
-                    <>
-                      <dt className="text-muted-foreground">
-                        Campaign reference
-                      </dt>
-                      <dd className="font-mono text-xs break-all">
-                        {campaign.reference}
-                      </dd>
-                    </>
-                  )}
-                  {record?.status && (
-                    <>
-                      <dt className="text-muted-foreground">
-                        Status in Quickhowl
-                      </dt>
-                      <dd>{record.status.toLowerCase()}</dd>
-                    </>
-                  )}
-                  {campaign.contactsApproved > 0 && (
-                    <>
-                      <dt className="text-muted-foreground">
-                        Contacts in the approved list
-                      </dt>
-                      <dd>{number.format(campaign.contactsApproved)}</dd>
-                    </>
-                  )}
-                  {campaign.approval?.reason && (
-                    <>
-                      <dt className="text-muted-foreground">
-                        Approver&apos;s note
-                      </dt>
-                      <dd className="break-words">
-                        {campaign.approval.reason}
-                      </dd>
-                    </>
-                  )}
-                  {campaign.dnd && (
-                    <>
-                      <dt className="text-muted-foreground">
-                        Do-not-call check
-                      </dt>
-                      <dd className="break-words">{campaign.dnd}</dd>
-                    </>
-                  )}
-                </dl>
-                <div className="grid gap-2">
-                  <p className="font-medium">Every step the Brain took</p>
-                  <StepsTimeline steps={campaign.steps} />
-                </div>
-              </div>
-            </details>
-          </section>
-        );
-      })}
+      <ToolWork
+        title="Call campaigns"
+        everything="All calls"
+        empty="This month's plan has no AI calls."
+        batches={toolBatches(view, "calls", new Map(report.campaigns.map((c) => [c.rowId, c])), month?.results.tasks ?? null)}
+        flag={({ item }) => (item && callHealth(item.outcomes).noneConnected ? "none connected" : null)}
+        body={({ item }) => {
+          if (!item) return null;
+          const record = records.get(item.reference) ?? null;
+          const script = scripts.get(item.rowId) ?? null;
+          if (!record && !script && !item.outcomes.length && !item.steps.length && !item.lastError) return null;
+          return (
+            <Campaign
+              campaign={item}
+              record={record}
+              script={script}
+              // Final outcomes are only written once every call is done; until then the latest poll is what is known.
+              live={item.status === "running" ? (progress.get(item.rowId) ?? null) : null}
+              dashboard={dashboard}
+            />
+          );
+        }}
+      />
 
       {report.objections.quotes.length > 0 && (
         <section className="grid gap-3">
-          <SectionTitle>What prospects said</SectionTitle>
-          <ul className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
+          <SectionTitle>What people said</SectionTitle>
+          <ul className="divide-y rounded-xl border">
             {report.objections.quotes.map((quote, i) => (
-              <li
-                key={i}
-                className="grid content-start gap-2 rounded-xl border p-4 text-sm"
-              >
-                <Quote className="size-4 text-muted-foreground" aria-hidden />
-                <p className="leading-relaxed">{quote.quote}</p>
-                <p className="text-xs text-muted-foreground">
-                  {[quote.name, quote.label].filter(Boolean).join(" · ")}
-                </p>
+              <li key={i} className="px-4 py-3 text-sm">
+                <p className="max-w-[75ch] leading-relaxed">“{quote.quote}”</p>
+                <p className="text-xs text-muted-foreground">{[quote.name, quote.label].filter(Boolean).join(" · ")}</p>
               </li>
             ))}
           </ul>
         </section>
       )}
-    </div>
-  );
-}
 
-/** One call from the calling tool's own record, with its transcript. */
-function CallCard({ call }: { call: CallRecord }) {
-  return (
-    <li className="flex min-w-0 flex-col overflow-hidden rounded-xl border text-sm">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b bg-muted/40 px-4 py-3">
-        <span
-          aria-hidden
-          className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary"
-        >
-          {initials(call.contactName)}
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-semibold">
-            {call.contactName || "Unknown contact"}
-          </p>
-          <p className="truncate text-xs text-muted-foreground">
-            {[call.role, call.company].filter(Boolean).join(" · ") || "—"}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {call.status && call.status.toLowerCase() !== "completed" && (
-            <Pill className="bg-muted text-muted-foreground">
-              {call.status}
-            </Pill>
+      {(newest || caller.available) && (
+        <FoldList title="Setup">
+          {newest && (
+            <Fold icon={Bot} title="How the AI talks" hint={scriptEdit.isCustom ? "Your own script" : "Voice and script"}>
+              <CallScriptCard script={newest} projectId={project.id} voice={voice} scriptEdit={scriptEdit} />
+            </Fold>
           )}
-          {call.outcome && (
-            <Pill className={outcomeTone(call.outcome)}>{call.outcome}</Pill>
-          )}
-        </div>
-      </div>
-
-      <div className="grid gap-3 px-4 py-3">
-        <dl className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted-foreground">
-          {call.startedAt && (
-            <div className="flex items-center gap-1.5">
-              <Clock className="size-3.5" aria-hidden />
-              <dt className="sr-only">Called</dt>
-              <dd>{dateTime.format(new Date(call.startedAt))}</dd>
-            </div>
-          )}
-          {call.ringSeconds != null && (
-            <div className="flex gap-1">
-              <dt>Rang</dt>
-              <dd className="font-medium text-foreground tabular-nums">
-                {duration(call.ringSeconds)}
-              </dd>
-            </div>
-          )}
-          <div className="flex gap-1">
-            <dt>Talked</dt>
-            <dd className="font-medium text-foreground tabular-nums">
-              {duration(call.durationSeconds)}
-            </dd>
-          </div>
-        </dl>
-
-        {call.error && (
-          <p role="alert" className="text-destructive">
-            {call.error}
-          </p>
-        )}
-        {call.summary && <p className="leading-relaxed">{call.summary}</p>}
-
-        {call.extracted.length > 0 && (
-          <dl className="grid gap-2 rounded-lg bg-emerald-500/10 p-3">
-            {call.extracted.map((entry) => (
-              <div key={entry.label}>
-                <dt className="text-xs font-semibold text-emerald-900">
-                  {entry.label}
-                </dt>
-                <dd className="leading-relaxed break-words">{entry.value}</dd>
-              </div>
-            ))}
-          </dl>
-        )}
-
-        {call.transcript.length > 0 && (
-          <details className="rounded-lg border">
-            <summary className="cursor-pointer px-3 py-2 font-medium">
-              Read the conversation · {number.format(call.transcript.length)}{" "}
-              turn
-              {call.transcript.length === 1 ? "" : "s"}
-            </summary>
-            <ol className="grid max-h-96 gap-2 overflow-y-auto border-t p-3">
-              {call.transcript.map((turn, i) => (
-                <li
-                  key={i}
-                  className={cn(
-                    "max-w-[85%] rounded-lg px-3 py-2",
-                    turn.speaker === "agent"
-                      ? "bg-muted"
-                      : "justify-self-end bg-primary/10",
-                  )}
-                >
-                  <p className="text-xs font-semibold text-muted-foreground">
-                    {turn.speaker === "agent" ? "AI caller" : "Prospect"}
-                  </p>
-                  <p className="leading-relaxed break-words">{turn.text}</p>
-                </li>
-              ))}
-            </ol>
-          </details>
-        )}
-      </div>
-    </li>
-  );
-}
-
-/**
- * Live progress while a campaign is still dialing, from the Brain's latest poll snapshot. Server-rendered,
- * so it shows the state as of this page load — refresh to update.
- */
-function LiveProgress({ live, summary }: { live: CallProgress; summary: LiveCallSummary }) {
-  const recent = live.calls.slice(-8).reverse();
-  return (
-    <div className="grid gap-3 rounded-xl border border-primary/30 bg-primary/5 p-4">
-      <SectionTitle
-        aside={<span className="text-xs font-normal text-muted-foreground">as of now · refresh to update</span>}
-      >
-        Live progress
-      </SectionTitle>
-      <div className="flex flex-wrap gap-1.5 text-sm">
-        <Pill className="bg-primary/10 text-primary">{number.format(summary.total)} dialed</Pill>
-        <Pill className="bg-emerald-500/15 text-emerald-800">{number.format(summary.completed)} finished</Pill>
-        {summary.inProgress > 0 && (
-          <Pill className="bg-amber-500/20 text-amber-900">{number.format(summary.inProgress)} in progress</Pill>
-        )}
-        {summary.outcomes.map((outcome) => (
-          <Pill key={outcome.label} className={outcomeTone(outcome.label)}>
-            {number.format(outcome.count)} {outcome.label.toLowerCase()}
-          </Pill>
-        ))}
-      </div>
-      {recent.length > 0 && (
-        <ul className="grid gap-1.5">
-          {recent.map((call) => (
-            <li
-              key={call.id}
-              className="flex items-center justify-between gap-3 rounded-lg bg-background px-3 py-2 text-sm"
-            >
-              <span className="min-w-0 truncate">
-                <span className="font-medium">{call.name || "Unnamed contact"}</span>
-                {call.company && <span className="text-muted-foreground"> · {call.company}</span>}
-              </span>
-              <Pill className={outcomeTone(liveCallLabel(call))}>
-                {liveCallLabel(call)}
-              </Pill>
-            </li>
-          ))}
-        </ul>
+          {testFold}
+          {callerFold}
+        </FoldList>
       )}
     </div>
   );
 }
 
-/** Fallback when the calling tool's own record cannot be found: the Brain's summary of each call. */
-function SummaryTable({ outcomes }: { outcomes: CallOutcome[] }) {
+type CallLineView = {
+  key: string;
+  name: string;
+  about: string;
+  outcome: string;
+  seconds: number | null;
+  startedAt: string | null;
+  summary: string;
+  /** Only the calling tool's own record has these. */
+  record: CallRecord | null;
+};
+
+/** One version of one campaign, opened: why it stopped, every call, the script, then the fine print. */
+function Campaign({
+  campaign,
+  record,
+  script,
+  live,
+  dashboard,
+}: {
+  campaign: CallCampaign;
+  record: CallCampaignRecord | null;
+  script: CallScript | null;
+  live: CallProgress | null;
+  dashboard: string;
+}) {
+  // The calling tool's own record of each call when it can be found, else the Brain's summary of it.
+  const calls: CallLineView[] = record
+    ? record.calls.map((c) => ({
+        key: c.id,
+        name: c.contactName,
+        about: [c.role, c.company].filter(Boolean).join(" · "),
+        outcome: c.outcome || c.status,
+        seconds: c.durationSeconds,
+        startedAt: c.startedAt,
+        summary: c.summary,
+        record: c,
+      }))
+    : campaign.outcomes.map((c, i) => ({
+        key: String(i),
+        name: c.name,
+        about: c.company,
+        outcome: c.outcome || c.status,
+        seconds: c.durationSeconds,
+        startedAt: null,
+        summary: c.summary,
+        record: null,
+      }));
+  const tally = new Map<string, number>();
+  for (const call of calls) tally.set(call.outcome || "Unknown", (tally.get(call.outcome || "Unknown") ?? 0) + 1);
+  const outcomes = [...tally].sort((a, b) => b[1] - a[1]);
+
+  const waiting = campaign.status === "waiting_human";
+  // The Brain keeps the last message even after a retry has gone through: only believe it while the task is stopped.
+  const stopped = waiting || campaign.status === "failed" || campaign.status === "stopped" || campaign.steps.at(-1)?.status === "failed";
+  const reason = stopped && campaign.lastError ? explainFailure(campaign.lastError, "calls")?.reason : null;
+  // Calls placed but none connected: the campaign "finished", yet every call failed to reach anyone.
+  const health = callHealth(campaign.outcomes);
+  const leftOut = buildCallTiles(campaign, null).find((t) => t.key === "notCalled");
+
   return (
-    <div className="overflow-x-auto rounded-xl border">
-      <table className="w-full min-w-[44rem] text-left text-sm">
-        <thead className="bg-muted/60 text-xs text-muted-foreground">
-          <tr>
-            <th className="px-4 py-2.5 font-semibold">Contact</th>
-            <th className="px-4 py-2.5 font-semibold">Outcome</th>
-            <th className="px-4 py-2.5 text-right font-semibold">Length</th>
-            <th className="px-4 py-2.5 font-semibold">Summary</th>
-          </tr>
-        </thead>
-        <tbody>
-          {outcomes.map((call, i) => (
-            <tr key={i} className="border-t align-top">
-              <td className="px-4 py-2.5">
-                <p className="font-medium">{call.name || "—"}</p>
-                {call.company && (
-                  <p className="text-xs text-muted-foreground">
-                    {call.company}
+    <>
+      {waiting ? (
+        <Notice
+          title={campaign.approval?.open ? "These calls wait for your approval" : "This step waits for your answer"}
+          action={{ href: dashboard, label: "Answer on the Dashboard" }}
+        >
+          {reason ?? "Nobody is called until you answer."}
+        </Notice>
+      ) : (
+        stopped &&
+        campaign.lastError && (
+          <p className="max-w-[75ch] leading-relaxed">
+            {reason ?? "This step stopped. The exact message is under Technical details."}
+          </p>
+        )
+      )}
+
+      {health.noneConnected && !stopped && (
+        <Notice
+          tone="problem"
+          title={health.attempted === 1 ? "The call did not connect" : `None of these ${number.format(health.attempted)} calls connected`}
+        >
+          When a whole campaign reaches nobody, the calling line is a more likely cause than the people on the list.
+        </Notice>
+      )}
+
+      {live && <LiveProgress live={live} summary={summariseLiveCalls(live.calls)} />}
+
+      {calls.length > 0 && (
+        <section className="grid grid-cols-[minmax(0,1fr)] gap-3">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <h6 className="font-semibold">Every call</h6>
+            <span className="flex flex-wrap gap-1.5">
+              {outcomes.map(([label, count]) => (
+                <Pill key={label} className={outcomeTone(label)}>
+                  {number.format(count)} {label.toLowerCase()}
+                </Pill>
+              ))}
+            </span>
+          </div>
+          <ul className="divide-y overflow-hidden rounded-lg border bg-background">
+            {calls.map((call) => (
+              <CallLine key={call.key} call={call} />
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {!!leftOut?.value && (
+        <p className="text-muted-foreground">
+          {number.format(leftOut.value)} left out before calling. {leftOut.lines.join(" ")}
+        </p>
+      )}
+
+      {script && (
+        <More title="What the AI says on these calls">
+          <CallScriptCard script={script} />
+        </More>
+      )}
+
+      <More title="Technical details">
+        <StageTrack stages={campaign.stages} />
+        <Facts
+          facts={[
+            { label: "Task", value: campaign.taskId },
+            { label: "Reference", value: campaign.reference },
+            { label: "Name in Quickhowl", value: record?.name },
+            { label: "Status in Quickhowl", value: record?.status.toLowerCase() },
+            { label: "People in the approved list", value: campaign.contactsApproved || null },
+            { label: "Do-not-call check", value: campaign.dnd },
+          ]}
+        />
+        {campaign.approval?.reason && <p className="break-words text-muted-foreground">Note with the answer: {campaign.approval.reason}</p>}
+        {campaign.lastError && <p className="break-words text-muted-foreground">{campaign.lastError}</p>}
+        <StepsTimeline steps={campaign.steps} />
+      </More>
+    </>
+  );
+}
+
+/** One call: who it was and how it ended; opened, what was said. */
+function CallLine({ call }: { call: CallLineView }) {
+  const record = call.record;
+  const more = !!(call.summary || record?.error || record?.extracted.length || record?.transcript.length);
+  const line = (
+    <>
+      <span className="min-w-0 flex-1 basis-44">
+        <span className="block font-medium break-words">{call.name || "Unknown person"}</span>
+        {call.about && <span className="block text-xs break-words text-muted-foreground">{call.about}</span>}
+      </span>
+      <span className="text-xs text-muted-foreground tabular-nums">
+        {[call.startedAt && dateTime.format(new Date(call.startedAt)), call.seconds ? `talked ${duration(call.seconds)}` : ""]
+          .filter(Boolean)
+          .join(" · ")}
+      </span>
+      {call.outcome && <Pill className={outcomeTone(call.outcome)}>{call.outcome}</Pill>}
+    </>
+  );
+  const layout = "flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1";
+  if (!more) {
+    return (
+      <li className="flex py-2.5 pr-11 pl-4">
+        <div className={layout}>{line}</div>
+      </li>
+    );
+  }
+  return (
+    <li>
+      <details className="group/call">
+        <summary className="flex list-none items-center gap-3 px-4 py-2.5 outline-none hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
+          <span className={layout}>{line}</span>
+          <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-open/call:rotate-90" aria-hidden />
+        </summary>
+        <div className="grid grid-cols-[minmax(0,46rem)] gap-3 border-t px-4 py-3">
+          {call.summary && <p className="leading-relaxed">{call.summary}</p>}
+          {record?.error && <p className="break-words text-destructive">{record.error}</p>}
+          {!!record?.extracted.length && (
+            <dl className="grid gap-2">
+              {record.extracted.map((entry) => (
+                <div key={entry.label}>
+                  <dt className="text-xs text-muted-foreground">{entry.label}</dt>
+                  <dd className="leading-relaxed break-words">{entry.value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          {!!record?.transcript.length && (
+            <ol className="grid max-h-96 gap-2 overflow-y-auto rounded-lg border p-3" aria-label="The conversation">
+              {record.transcript.map((turn, i) => (
+                <li
+                  key={i}
+                  className={cn("max-w-[85%] rounded-lg px-3 py-2", turn.speaker === "agent" ? "bg-muted" : "justify-self-end bg-primary/10")}
+                >
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {turn.speaker === "agent" ? "AI caller" : call.name || "Person called"}
                   </p>
-                )}
-              </td>
-              <td className="px-4 py-2.5">
-                {call.outcome ? (
-                  <Pill className={outcomeTone(call.outcome)}>
-                    {call.outcome}
-                  </Pill>
-                ) : (
-                  "—"
-                )}
-              </td>
-              <td className="px-4 py-2.5 text-right whitespace-nowrap tabular-nums">
-                {duration(call.durationSeconds)}
-              </td>
-              <td className="px-4 py-2.5 leading-relaxed text-muted-foreground">
-                {call.summary || "—"}
-              </td>
-            </tr>
+                  <p className="leading-relaxed break-words">{turn.text}</p>
+                </li>
+              ))}
+            </ol>
+          )}
+          {record?.ringSeconds != null && <p className="text-xs text-muted-foreground">Rang for {duration(record.ringSeconds)}.</p>}
+        </div>
+      </details>
+    </li>
+  );
+}
+
+/** While a campaign is still dialing: the Brain's latest poll. The page re-reads it every few seconds. */
+function LiveProgress({ live, summary }: { live: CallProgress; summary: LiveCallSummary }) {
+  return (
+    <section className="grid grid-cols-[minmax(0,1fr)] gap-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <h6 className="font-semibold">Calling now</h6>
+        <span className="flex flex-wrap gap-1.5">
+          <Pill className="bg-primary/10 text-primary">{number.format(summary.total)} dialed</Pill>
+          {summary.inProgress > 0 && (
+            <Pill className="bg-amber-500/20 text-amber-900">{number.format(summary.inProgress)} in progress</Pill>
+          )}
+          {summary.outcomes.map((outcome) => (
+            <Pill key={outcome.label} className={outcomeTone(outcome.label)}>
+              {number.format(outcome.count)} {outcome.label.toLowerCase()}
+            </Pill>
           ))}
-        </tbody>
-      </table>
-    </div>
+        </span>
+      </div>
+      <ul className="divide-y overflow-hidden rounded-lg border bg-background">
+        {live.calls
+          .slice(-8)
+          .reverse()
+          .map((call) => (
+            <li key={call.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
+              <span className="min-w-0 truncate">
+                <span className="font-medium">{call.name || "Unnamed person"}</span>
+                {call.company && <span className="text-muted-foreground"> · {call.company}</span>}
+              </span>
+              <Pill className={cn("shrink-0", outcomeTone(liveCallLabel(call)))}>{liveCallLabel(call)}</Pill>
+            </li>
+          ))}
+      </ul>
+    </section>
   );
 }

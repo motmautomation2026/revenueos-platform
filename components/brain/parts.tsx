@@ -1,8 +1,8 @@
 import Link from "next/link";
-import { BrainCircuit, Check, ChevronDown, FlaskConical, TriangleAlert, X, type LucideIcon } from "lucide-react";
+import { BrainCircuit, ChevronDown, CircleCheck, CircleDashed, CircleX, FlaskConical, Hand, TriangleAlert } from "lucide-react";
 import { StepPlaceholder } from "@/components/step-placeholder";
 import type { ExecutionData, RunOption } from "@/lib/brain/read";
-import type { Approval, InsightTile, Stage } from "@/lib/brain/tools";
+import type { Approval, Stage } from "@/lib/brain/tools";
 import { describeMonth, type ExecutionView, type RunStatus, type TaskStatus, type ToolCallView } from "@/lib/brain/view";
 import { cn } from "@/lib/utils";
 
@@ -293,101 +293,31 @@ export function EmptyTool({ children }: { children: React.ReactNode }) {
   );
 }
 
-const VERDICT_TONE = {
-  good: "bg-emerald-500/15 text-emerald-800",
-  attention: "bg-amber-500/20 text-amber-900",
-  neutral: "bg-muted text-muted-foreground",
-} as const;
-
-/** A result tile. What it says is decided in lib/brain/tools.ts; this only lays it out. */
-export function InsightTileCard({ tile, icon: Icon }: { tile: InsightTile; icon: LucideIcon }) {
-  return (
-    // min-w-0 and flex-col keep long content inside the card instead of pushing past its edge.
-    <div className="flex min-w-0 flex-col gap-3 rounded-xl border p-4">
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-          <Icon className="size-4" aria-hidden />
-        </span>
-        <p className="min-w-0 flex-1 text-sm leading-tight font-medium">{tile.label}</p>
-      </div>
-
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <span className="text-3xl leading-none font-semibold tabular-nums">
-          {tile.value != null ? number.format(tile.value) : "—"}
-        </span>
-        {tile.of != null && (
-          <span className="text-sm text-muted-foreground tabular-nums">
-            of {number.format(tile.of)} {tile.ofLabel}
-          </span>
-        )}
-        {tile.verdict && <Pill className={cn("ml-auto", VERDICT_TONE[tile.verdict.tone])}>{tile.verdict.text}</Pill>}
-      </div>
-
-      {tile.percent != null && (
-        <div className="grid gap-1">
-          <div className="h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
-            <div
-              className={cn("h-full rounded-full", tile.percent >= 100 ? "bg-emerald-600" : "bg-primary")}
-              style={{ width: `${Math.max(tile.percent, tile.value ? 2 : 0)}%` }}
-            />
-          </div>
-          <p className="text-xs text-muted-foreground tabular-nums">{tile.percent}%</p>
-        </div>
-      )}
-
-      {tile.lines.length > 0 && (
-        <ul className="grid gap-1 border-t pt-3 text-sm leading-snug text-muted-foreground">
-          {tile.lines.map((line) => (
-            <li key={line}>{line}</li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-/** A campaign's milestones in order, so it is obvious how far it got and where it is waiting. */
+/** A campaign's milestones on one wrapping line: how far it got, and where it is waiting. */
 export function StageTrack({ stages }: { stages: Stage[] }) {
   return (
-    <ol className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-      {stages.map((stage, index) => (
-        <li
-          key={stage.label}
-          className={cn(
-            "flex min-w-0 gap-3 rounded-xl border p-3",
-            stage.state === "waiting" && "border-amber-500/60 bg-amber-500/5",
-            stage.state === "refused" && "border-destructive/40 bg-destructive/5",
-            stage.state === "todo" && "border-dashed"
-          )}
-        >
-          <span
-            className={cn(
-              "flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold",
-              stage.state === "done" && "bg-emerald-600 text-white",
-              stage.state === "waiting" && "bg-amber-500 text-white",
-              stage.state === "refused" && "bg-destructive text-white",
-              stage.state === "todo" && "bg-muted text-muted-foreground"
-            )}
-          >
-            {stage.state === "done" ? (
-              <Check className="size-3.5" aria-hidden />
-            ) : stage.state === "refused" ? (
-              <X className="size-3.5" aria-hidden />
-            ) : (
-              index + 1
-            )}
-          </span>
-          <div className="min-w-0">
-            <p className={cn("text-sm leading-tight font-medium", stage.state === "todo" && "text-muted-foreground")}>
-              {stage.label}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {stage.at ? dateTime.format(new Date(stage.at)) : stage.state === "todo" ? "Not yet" : ""}
-            </p>
-            {stage.note && <p className="mt-1 text-xs leading-snug break-words text-muted-foreground">{stage.note}</p>}
-          </div>
-        </li>
-      ))}
+    <ol className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
+      {stages.map((stage) => {
+        const Icon = { done: CircleCheck, waiting: Hand, refused: CircleX, todo: CircleDashed }[stage.state];
+        return (
+          <li key={stage.label} className="flex min-w-0 items-start gap-1.5">
+            <Icon
+              className={cn(
+                "mt-0.5 size-4 shrink-0",
+                { done: "text-emerald-700", waiting: "text-amber-700", refused: "text-destructive", todo: "text-muted-foreground" }[stage.state]
+              )}
+              aria-hidden
+            />
+            <span className="min-w-0">
+              <span className={cn(stage.state === "todo" && "text-muted-foreground")}>
+                {stage.label}
+                {stage.state === "todo" && <span className="sr-only"> (not yet)</span>}
+              </span>
+              {stage.at && <span className="block text-xs text-muted-foreground">{dateTime.format(new Date(stage.at))}</span>}
+            </span>
+          </li>
+        );
+      })}
     </ol>
   );
 }

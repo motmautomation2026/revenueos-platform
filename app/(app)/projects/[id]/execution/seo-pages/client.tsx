@@ -43,15 +43,14 @@ export function SetupPseoAccount({ projectId, toolUrl }: { projectId: string; to
     <div className="grid gap-3 rounded-xl border border-amber-500/50 bg-amber-500/5 p-4">
       <div className="flex items-center gap-2">
         <TriangleAlert className="size-4 text-amber-700" aria-hidden />
-        <span className="font-semibold">Set up the SEO Pages account</span>
+        <span className="font-semibold">Switch on SEO pages</span>
       </div>
       <p className="text-sm text-muted-foreground">
-        It uses this project&apos;s own email &amp; password — the same credentials as Email, Calls and Landing Page —
-        so there is nothing new to create. Set it up once, then add a site below.
+        One click, once. It uses this project&apos;s own email and password, so there is nothing new to remember.
       </p>
       <button type="button" onClick={setup} disabled={pending} className={cn(primaryButton, "w-fit")}>
         {pending ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Rocket className="size-4" aria-hidden />}
-        Create account
+        Switch on
       </button>
       {error && (
         <p className="flex items-center gap-2 text-sm text-destructive">
@@ -73,12 +72,10 @@ export function SetupPseoAccount({ projectId, toolUrl }: { projectId: string; to
  */
 export function CreatePseoProject({
   projectId,
-  accountEmail,
   landings,
   prefill,
 }: {
   projectId: string;
-  accountEmail: string | null;
   landings: PseoLandingOption[];
   /** Defaults pulled from the project (lib/brain/builder-prefill): the owner can still edit them. */
   prefill?: { companyName: string; websiteUrl: string };
@@ -114,19 +111,11 @@ export function CreatePseoProject({
   };
 
   return (
-    <div className="grid gap-4 rounded-xl border p-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <CheckCircle2 className="size-4 shrink-0 text-emerald-600" aria-hidden />
-        <span className="font-semibold">Add an SEO site</span>
-        {accountEmail && <span className="text-sm text-muted-foreground">· {accountEmail}</span>}
-      </div>
-
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
       {mode === "landing" ? (
         <>
           <p className="text-sm text-muted-foreground">
-            Build SEO pages onto a <span className="font-medium text-foreground">landing page you published here</span>. The
-            pages are committed to the landing&apos;s own site and go live under its domain — no hosting or credentials to set
-            up. Publishing is wired automatically.
+            Put the pages on a landing page you published here. Everything is connected for you.
           </p>
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="grid gap-1 text-sm">
@@ -138,36 +127,25 @@ export function CreatePseoProject({
                   </option>
                 ))}
               </select>
-              <span className="text-xs text-muted-foreground">We read this site, then plan and publish keyword pages onto it.</span>
-            </label>
-            <label className="grid gap-1 text-sm">
-              <span className="font-medium">AI provider</span>
-              <select value={aiProvider} onChange={(e) => setAiProvider(e.target.value)} className={inputClass}>
-                <option value="openai">OpenAI</option>
-                <option value="claude">Claude</option>
-              </select>
-              <span className="text-xs text-muted-foreground">Writes the pages. Pick the one whose API key is set on the tool.</span>
             </label>
           </div>
         </>
       ) : (
         <>
           <p className="text-sm text-muted-foreground">
-            Build SEO pages onto an existing website — the customer&apos;s own live site. Paste its URL; we read it, then you
-            plan pages below. You&apos;ll connect publishing for it from the Publishing card.
+            Put the pages on a website you already have. The AI reads it first. You connect the website afterwards, so
+            that pages can be published on it.
           </p>
           {hasLandings && (
             <p className="flex items-start gap-1.5 rounded-lg bg-amber-500/5 px-3 py-2 text-xs text-amber-700 dark:text-amber-500">
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-              Pages only confirm as <span className="font-medium">Live</span> when they&apos;re published onto the exact domain
-              you enter here. If you&apos;ll publish onto a landing page you built here, use{" "}
-              <span className="font-medium">Build onto a landing page instead</span> — it wires everything and avoids a
-              domain mismatch.
+              For a landing page you built here, choose &quot;Use a landing page instead&quot;: a page only counts as
+              online at the exact address you enter.
             </p>
           )}
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="grid gap-1 text-sm">
-              <span className="font-medium">Website URL</span>
+              <span className="font-medium">Website address</span>
               <input
                 value={websiteUrl}
                 onChange={(e) => setWebsiteUrl(e.target.value)}
@@ -186,17 +164,21 @@ export function CreatePseoProject({
                 className={inputClass}
               />
             </label>
-            <label className="grid gap-1 text-sm">
-              <span className="font-medium">AI provider</span>
-              <select value={aiProvider} onChange={(e) => setAiProvider(e.target.value)} className={inputClass}>
-                <option value="openai">OpenAI</option>
-                <option value="claude">Claude</option>
-              </select>
-              <span className="text-xs text-muted-foreground">Writes the pages. Pick the one whose API key is set on the tool.</span>
-            </label>
           </div>
         </>
       )}
+
+      <details className="text-sm">
+        <summary className="w-fit cursor-pointer text-muted-foreground hover:text-foreground">More options</summary>
+        <label className="mt-2 grid max-w-xs gap-1">
+          <span className="font-medium">AI that writes the pages</span>
+          <select value={aiProvider} onChange={(e) => setAiProvider(e.target.value)} className={inputClass}>
+            <option value="openai">OpenAI</option>
+            <option value="claude">Claude</option>
+          </select>
+          <span className="text-xs text-muted-foreground">Leave this as it is unless you were told to change it.</span>
+        </label>
+      </details>
 
       <div className="flex flex-wrap items-center gap-3">
         <button
@@ -206,7 +188,7 @@ export function CreatePseoProject({
           className={cn(primaryButton, "w-fit")}
         >
           {pending ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Rocket className="size-4" aria-hidden />}
-          Add site
+          Add this website
         </button>
         {hasLandings && (
           <button
@@ -218,7 +200,7 @@ export function CreatePseoProject({
             }}
             className="text-sm text-primary hover:underline"
           >
-            {mode === "landing" ? "Use another website URL instead" : "Build onto a landing page instead"}
+            {mode === "landing" ? "Use another website instead" : "Use a landing page instead"}
           </button>
         )}
       </div>
@@ -267,7 +249,7 @@ export function GeneratePlanButton({
     <span className="inline-flex items-center gap-2">
       <button type="button" onClick={run} disabled={pending} className={cn(buttonClass)}>
         {pending ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Sparkles className="size-3.5" aria-hidden />}
-        {hasPlan ? "Plan more pages" : "Generate plan"}
+        {hasPlan ? "Propose more pages" : "Propose pages"}
       </button>
       {error && <span className="text-xs text-destructive">{error}</span>}
     </span>
@@ -361,7 +343,7 @@ export function ConnectPublishTarget({
 }) {
   const router = useRouter();
   const hasLandings = landings.length > 0;
-  const [open, setOpen] = useState(targets.length === 0);
+  const [open, setOpen] = useState(false);
   const [manual, setManual] = useState(!hasLandings);
   const [landingId, setLandingId] = useState(landings[0]?.id ?? "");
   const [method, setMethod] = useState(METHODS[0].value);
@@ -433,25 +415,25 @@ export function ConnectPublishTarget({
   };
 
   return (
-    <div className="grid gap-2 rounded-lg border bg-muted/20 p-3">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-2 rounded-xl border px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
         <Plug className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="text-sm font-medium">Publishing</span>
+        <span className="text-sm font-medium">Where the pages are published</span>
         {targets.length > 0 ? (
           <span className="flex flex-wrap items-center gap-2 text-xs">
             {targets.map((t) => (
               <span key={t.id} className={cn("inline-flex items-center gap-1", targetStatusTone(t.status))}>
                 {t.status === "verified" ? <ShieldCheck className="size-3.5" aria-hidden /> : <TriangleAlert className="size-3.5" aria-hidden />}
-                {t.method}
-                {t.label ? ` · ${t.label}` : ""} ({t.status})
+                {t.status === "verified" ? "Connected" : t.status === "failed" ? "Connection failed" : "Not checked yet"}
+                {`: ${t.label || METHODS.find((m) => m.value === t.method)?.label || t.method}`}
               </span>
             ))}
           </span>
         ) : (
-          <span className="text-xs text-muted-foreground">Not connected — pages can be generated but not published live yet.</span>
+          <span className="text-xs text-muted-foreground">Not connected yet</span>
         )}
         <button type="button" onClick={() => setOpen((o) => !o)} className={cn(buttonClass, "ml-auto py-1 text-xs")}>
-          {open ? "Hide" : targets.length ? "Add / change" : "Connect"}
+          {open ? "Close" : targets.length ? "Change" : "Connect"}
         </button>
       </div>
 
@@ -468,8 +450,7 @@ export function ConnectPublishTarget({
             </select>
             {chosenLanding && !domainMismatch && (
               <span className="text-xs text-muted-foreground">
-                Commits pages to <span className="font-medium text-foreground">{chosenLanding.owner}/{chosenLanding.repo}</span> and
-                redeploys it — no repo or token to enter.
+                Nothing to enter: the pages are added to this landing page for you.
               </span>
             )}
           </label>
@@ -481,10 +462,8 @@ export function ConnectPublishTarget({
                 <span className="font-semibold">{landingHost}</span>.
               </p>
               <p className="text-muted-foreground">
-                Pages would commit and deploy, but never show as <span className="font-medium text-foreground">Live</span> — the
-                live-check keeps looking at {sourceHost}. The reliable fix is to add the site fresh with{" "}
-                <span className="font-medium text-foreground">Add an SEO site → Build onto a landing page</span>, which sets the
-                source to the landing&apos;s own URL.
+                The pages would be published but never show as online here, because they are looked for at {sourceHost}. Add
+                the landing page as a new website instead, under &quot;Add another website&quot;.
               </p>
             </div>
           )}
@@ -584,9 +563,9 @@ function stepLabel(gen: string | null): string {
     case "publishing":
       return "Publishing";
     case "verifying":
-      return "Verifying";
+      return "Checking";
     case "committed":
-      return "Going live";
+      return "Going online";
     default:
       return "Working";
   }
@@ -600,13 +579,13 @@ function StatusBadge({ gen, status, stalled }: { gen: string | null; status: str
   }
   switch (s) {
     case "live":
-      return <Pill label="Live" tone="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400" dot="bg-emerald-500" />;
+      return <Pill label="Online" tone="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400" dot="bg-emerald-500" />;
     case "publishing":
       return <Pill label={`${stepLabel(gen)}…`} tone="bg-primary/10 text-primary" dot="bg-primary animate-pulse" />;
     case "attention":
-      return <Pill label="Needs attention" tone="bg-destructive/15 text-destructive" dot="bg-destructive" />;
+      return <Pill label="Did not work" tone="bg-destructive/15 text-destructive" dot="bg-destructive" />;
     default:
-      return <Pill label="Draft" tone="bg-muted text-muted-foreground" dot="bg-muted-foreground/50" />;
+      return <Pill label="Not published" tone="bg-muted text-muted-foreground" dot="bg-muted-foreground/50" />;
   }
 }
 
@@ -630,6 +609,8 @@ type EntryLite = {
 };
 
 type LiveCell = { gen: string | null; liveUrl: string | null };
+/** How many pages of a site are listed before "Show all". */
+const SHOWN = 10;
 const POLL_MS = 4000;
 const POLL_DEADLINE_MS = 12 * 60 * 1000;
 
@@ -657,6 +638,7 @@ export function SitePublishing({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [stalled, setStalled] = useState(false);
   const [bulk, setBulk] = useState(false);
+  const [all, setAll] = useState(false);
   const liveRef = useRef(live);
   liveRef.current = live;
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -734,6 +716,8 @@ export function SitePublishing({
     const cell = live[e.id] ?? { gen: e.generationStatus, liveUrl: e.liveUrl };
     return { ...e, gen: cell.gen, liveUrl: cell.liveUrl, ui: uiStateOf(cell.gen, e.status) };
   });
+  // What went wrong is listed first, so that it is never behind "Show all".
+  rows.sort((a, b) => Number(b.ui === "attention") - Number(a.ui === "attention"));
   const total = rows.length;
   const liveCount = rows.filter((r) => r.ui === "live").length;
   const publishingCount = rows.filter((r) => r.ui === "publishing").length;
@@ -762,7 +746,7 @@ export function SitePublishing({
             <div className="h-full rounded-full bg-emerald-500 transition-[width] duration-500" style={{ width: `${percent}%` }} />
           </div>
           <span className="text-xs whitespace-nowrap text-muted-foreground">
-            {liveCount} / {total} live
+            {liveCount} of {total} online
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -780,20 +764,15 @@ export function SitePublishing({
         </div>
       </div>
 
-      <ul className="grid gap-2">
-        {rows.map((row) => {
+      <ul className="grid grid-cols-[minmax(0,1fr)] divide-y overflow-hidden rounded-xl border">
+        {(all ? rows : rows.slice(0, SHOWN)).map((row) => {
           const title = row.keyword || row.topic || row.id;
           const err = errors[row.id];
           return (
-            <li key={row.id} className="grid gap-2 rounded-lg border bg-background p-3 sm:flex sm:items-center sm:gap-3">
-              <div className="min-w-0 flex-1">
+            <li key={row.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
+              <div className="min-w-0 flex-1 basis-56">
                 <div className="flex items-center gap-2">
-                  <span className="min-w-0 truncate text-sm font-medium">{title}</span>
-                  {row.pageType && (
-                    <span className="hidden shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground sm:inline">
-                      {row.pageType}
-                    </span>
-                  )}
+                  <span className="min-w-0 text-sm font-medium break-words">{title}</span>
                 </div>
                 {row.topic && row.keyword && row.topic !== row.keyword && (
                   <p className="mt-0.5 truncate text-xs text-muted-foreground">{row.topic}</p>
@@ -828,7 +807,7 @@ export function SitePublishing({
                 {(row.ui === "draft" || row.ui === "attention") && (
                   <button type="button" onClick={() => publishOne(row.id)} disabled={bulk} className={cn(buttonClass, "py-1 text-xs")}>
                     <Rocket className="size-3.5" aria-hidden />
-                    {row.ui === "attention" ? "Retry" : "Publish"}
+                    {row.ui === "attention" ? "Try again" : "Publish"}
                   </button>
                 )}
               </div>
@@ -836,6 +815,11 @@ export function SitePublishing({
           );
         })}
       </ul>
+      {rows.length > SHOWN && (
+        <button type="button" onClick={() => setAll((v) => !v)} className={cn(buttonClass, "w-fit")}>
+          {all ? "Show fewer" : `Show all ${rows.length} pages`}
+        </button>
+      )}
     </div>
   );
 }

@@ -1,0 +1,323 @@
+import Link from "next/link";
+import { ArrowRight, ChevronRight, Hand, TriangleAlert, type LucideIcon } from "lucide-react";
+import { number } from "@/components/brain/parts";
+import { StateIcon } from "@/components/brain/work-state";
+import type { ChannelRow } from "@/lib/brain/overview";
+import type { OpenQuestion, ToolBatch, ToolRow } from "@/lib/brain/tool-work";
+import { cn } from "@/lib/utils";
+
+// The shared layout of the Tools pages, always in this order: what needs you, this month's numbers, the work (a line
+// per campaign and version, opened by a click), and the setup last. No hooks: everything renders on the server.
+
+/** How many weekly batches stay open to read; older ones fold into "Earlier weeks". */
+const RECENT = 2;
+
+const chevron = "size-4 shrink-0 text-muted-foreground transition-transform";
+const plainSummary =
+  "cursor-pointer list-none outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset [&::-webkit-details-marker]:hidden";
+
+/** A page without a month plan of its own: just its name and one line on what it is for. */
+export function ToolHeader({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <header className="grid gap-1">
+      <h2 className="text-xl font-semibold tracking-tight">{title}</h2>
+      <p className="max-w-[70ch] text-sm text-muted-foreground">{children}</p>
+    </header>
+  );
+}
+
+/** Something to know or do, in a sentence or two, with at most one button. */
+export function Notice({
+  tone = "attention",
+  title,
+  children,
+  action,
+}: {
+  tone?: "attention" | "problem";
+  title: React.ReactNode;
+  children?: React.ReactNode;
+  action?: { href: string; label: string };
+}) {
+  const problem = tone === "problem";
+  return (
+    <div
+      role={problem ? "alert" : undefined}
+      className={cn("flex flex-wrap items-start gap-x-3 gap-y-3 rounded-xl p-4 text-sm", problem ? "bg-destructive/5" : "bg-amber-500/10")}
+    >
+      <TriangleAlert className={cn("mt-0.5 size-4 shrink-0", problem ? "text-destructive" : "text-amber-700")} aria-hidden />
+      <div className="grid min-w-0 flex-1 basis-60 gap-0.5 leading-relaxed">
+        <p className="font-semibold">{title}</p>
+        {children && <div className="max-w-[75ch]">{children}</div>}
+      </div>
+      {action && (
+        <Link
+          href={action.href}
+          className="inline-flex items-center gap-1 rounded-lg border bg-background px-3 py-1.5 font-medium outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          {action.label} <ArrowRight className="size-4" aria-hidden />
+        </Link>
+      )}
+    </div>
+  );
+}
+
+/** The questions about this tool; they are answered in one place, on the Dashboard. */
+export function NeedsAnswer({ questions, href }: { questions: OpenQuestion[]; href: string }) {
+  if (!questions.length) return null;
+  return (
+    <section aria-label="Needs your answer" className="flex flex-wrap items-start gap-x-3 gap-y-3 rounded-xl border border-amber-500/50 bg-amber-500/10 p-4 text-sm">
+      <Hand className="mt-0.5 size-4 shrink-0 text-amber-700" aria-hidden />
+      <ul className="grid min-w-0 flex-1 basis-60 gap-2">
+        {questions.map((q) => (
+          <li key={q.id}>
+            <p className="font-semibold">{q.title}</p>
+            {q.place && <p className="text-muted-foreground">{q.place}</p>}
+          </li>
+        ))}
+      </ul>
+      <Link
+        href={href}
+        className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 font-medium text-primary-foreground outline-none hover:bg-primary/90 focus-visible:ring-3 focus-visible:ring-ring/50"
+      >
+        Answer on the Dashboard <ArrowRight className="size-4" aria-hidden />
+      </Link>
+    </section>
+  );
+}
+
+export type Figure = { label: string; value: number | string | null; note?: string; attention?: boolean };
+
+/** A few numbers side by side in one frame. */
+export function Figures({ title, figures, footer }: { title?: string; figures: Figure[]; footer?: React.ReactNode }) {
+  return (
+    <section aria-label={title ?? "Numbers"} className="@container grid grid-cols-[minmax(0,1fr)] gap-3">
+      {title && <h3 className="text-base font-semibold">{title}</h3>}
+      <div className="overflow-hidden rounded-xl border">
+        <dl className={cn("grid grid-cols-2 gap-px bg-border", figures.length === 3 ? "@xl:grid-cols-3" : "@2xl:grid-cols-4")}>
+          {figures.map((f, i) => (
+            <div key={f.label} className={cn("min-w-0 bg-background p-4 @2xl:px-5", figures.length === 3 && i === 2 && "col-span-2 @xl:col-span-1")}>
+              <dt className="text-sm text-muted-foreground">{f.label}</dt>
+              <dd className="mt-1.5 grid gap-1.5">
+                <span className="text-2xl leading-none font-semibold tracking-tight tabular-nums">
+                  {f.value == null ? "—" : typeof f.value === "number" ? number.format(f.value) : f.value}
+                </span>
+                {f.note && <span className={cn("text-xs", f.attention ? "text-amber-800" : "text-muted-foreground")}>{f.note}</span>}
+              </dd>
+            </div>
+          ))}
+        </dl>
+        {footer && <div className="border-t px-4 py-3 text-sm text-muted-foreground @2xl:px-5">{footer}</div>}
+      </div>
+    </section>
+  );
+}
+
+const ANSWERED: Record<ChannelRow["key"], [string, string]> = {
+  email: ["People emailed", "Delivered"],
+  call: ["People called", "Answered"],
+  whatsapp: ["People messaged", "Delivered"],
+};
+
+/** A channel's month, with the same numbers as its line on the Dashboard. */
+export function ChannelFigures({ channel, row, footer }: { channel: ChannelRow["key"]; row: ChannelRow | null; footer?: React.ReactNode }) {
+  const [reached, through] = ANSWERED[channel];
+  const unread = row ? undefined : "Could not be read just now";
+  return (
+    <Figures
+      title="This month"
+      figures={[
+        { label: reached, value: row?.people ?? null, note: unread ?? (row?.planned ? `of ${number.format(row.planned)} planned` : undefined) },
+        { label: through, value: row?.through ?? null, note: row?.people ? `of ${number.format(row.people)}` : undefined },
+        // Somebody who answers a call has replied: a number of its own would only confuse.
+        ...(channel === "call" ? [] : [{ label: "Replied", value: row?.replied ?? null }]),
+        { label: "Interested", value: row?.interested ?? null },
+      ]}
+      footer={footer}
+    />
+  );
+}
+
+/** The frame around the setup rows at the bottom of a page. */
+export function FoldList({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section aria-label={title} className="grid grid-cols-[minmax(0,1fr)] gap-3">
+      <h3 className="text-base font-semibold">{title}</h3>
+      <div className="divide-y overflow-hidden rounded-xl border">{children}</div>
+    </section>
+  );
+}
+
+/** One row that opens in place: its name, and in a few words how it stands. */
+export function Fold({
+  icon: Icon,
+  title,
+  hint,
+  open,
+  children,
+}: {
+  icon?: LucideIcon;
+  title: string;
+  hint?: React.ReactNode;
+  open?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <details className="group/fold" open={open}>
+      <summary className={cn(plainSummary, "flex items-center gap-3 px-4 py-3 text-sm hover:bg-muted/50")}>
+        {Icon && <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
+        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+          <span className="font-medium">{title}</span>
+          {hint && <span className="min-w-0 break-words text-muted-foreground">{hint}</span>}
+        </span>
+        <ChevronRight className={cn(chevron, "group-open/fold:rotate-90")} aria-hidden />
+      </summary>
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4 border-t p-4">{children}</div>
+    </details>
+  );
+}
+
+/** A small "show more" inside a campaign; the page's own sections use Fold. */
+export function More({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <details className="group/more text-sm">
+      <summary className={cn(plainSummary, "flex w-fit items-center gap-1 rounded-md font-medium text-primary hover:underline")}>
+        <ChevronRight className="size-4 transition-transform group-open/more:rotate-90" aria-hidden />
+        {title}
+      </summary>
+      <div className="mt-3 grid grid-cols-[minmax(0,1fr)] gap-4">{children}</div>
+    </details>
+  );
+}
+
+/**
+ * The work of one tool: per weekly batch, each campaign with its message versions. A row opens when there is something
+ * to see (`body`); a row that has not started is only a line.
+ */
+export function ToolWork<T>({
+  title,
+  batches,
+  everything,
+  empty,
+  flag,
+  body,
+}: {
+  title: string;
+  batches: ToolBatch<T>[];
+  /** What a row is called when it is not one of two versions, e.g. "All emails". */
+  everything: string;
+  empty: string;
+  /** A few words on the closed row when its numbers alone would mislead, e.g. "none connected". */
+  flag?: (row: ToolRow<T>) => string | null;
+  body: (row: ToolRow<T>) => React.ReactNode;
+}) {
+  const recent = batches.slice(0, RECENT);
+  const earlier = batches.slice(RECENT);
+  const only = batches.length === 1 && batches[0].campaigns.length === 1 && batches[0].campaigns[0].rows.length === 1;
+  const show = (list: ToolBatch<T>[]) => list.map((b) => <Batch key={b.key} batch={b} everything={everything} flag={flag} body={body} open={only} />);
+  return (
+    <section aria-label={title} className="@container grid grid-cols-[minmax(0,1fr)] gap-4">
+      <h3 className="text-base font-semibold">{title}</h3>
+      {!batches.length && <p className="rounded-xl border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">{empty}</p>}
+      {show(recent)}
+      {earlier.length > 0 && <More title={`Earlier weeks (${earlier.length})`}>{show(earlier)}</More>}
+    </section>
+  );
+}
+
+function Batch<T>({
+  batch,
+  everything,
+  flag,
+  body,
+  open,
+}: {
+  batch: ToolBatch<T>;
+  everything: string;
+  flag?: (row: ToolRow<T>) => string | null;
+  body: (row: ToolRow<T>) => React.ReactNode;
+  open: boolean;
+}) {
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-2">
+      {batch.label && <h4 className="text-sm font-medium text-muted-foreground">{batch.label}</h4>}
+      <div className="divide-y overflow-hidden rounded-xl border">
+        {batch.campaigns.map((campaign) => (
+          <div key={campaign.key}>
+            {campaign.name && <h5 className="bg-muted/50 px-4 py-2 text-sm font-medium">{campaign.name}</h5>}
+            <div className="divide-y border-t first:border-t-0">
+              {campaign.rows.map((row) => (
+                <Row key={row.card.rowId} row={row} everything={everything} flag={flag?.(row)} open={open}>
+                  {body(row)}
+                </Row>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** The two searches of a campaign are rows of their own; every other tool names its rows itself. */
+const ROW_NAME: Record<string, string> = { companies: "Companies", people: "People" };
+
+function Row<T>({
+  row,
+  everything,
+  flag,
+  open,
+  children,
+}: {
+  row: ToolRow<T>;
+  everything: string;
+  flag?: string | null;
+  open: boolean;
+  children: React.ReactNode;
+}) {
+  const line = (
+    <>
+      <span className="w-20 shrink-0 font-medium">{row.card.version ? `Version ${row.card.version}` : (ROW_NAME[row.card.step ?? ""] ?? everything)}</span>
+      <span className="flex min-w-28 items-center gap-1.5">
+        <StateIcon state={row.state} />
+        {row.label}
+      </span>
+      <span className="min-w-0 text-muted-foreground tabular-nums">{row.line}</span>
+      {flag && <span className="font-medium text-amber-800">{flag}</span>}
+    </>
+  );
+  const layout = "flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1";
+  const tone = row.state === "person" && "bg-amber-500/10";
+  if (!children) {
+    return (
+      <div className={cn("flex px-4 py-3 text-sm", tone)}>
+        <div className={layout}>{line}</div>
+      </div>
+    );
+  }
+  return (
+    <details className="group/row" open={open}>
+      <summary className={cn(plainSummary, "flex items-center gap-3 px-4 py-3 text-sm hover:bg-muted/50", tone)}>
+        <span className={layout}>{line}</span>
+        <ChevronRight className={cn(chevron, "group-open/row:rotate-90")} aria-hidden />
+      </summary>
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-5 border-t bg-muted/15 p-4 text-sm @2xl:px-5">{children}</div>
+    </details>
+  );
+}
+
+/** Labelled values in a wrapping line, for the details of one campaign. Empty values are left out. */
+export function Facts({ facts }: { facts: { label: string; value: React.ReactNode; note?: string; attention?: boolean }[] }) {
+  const shown = facts.filter((f) => f.value != null && f.value !== "");
+  if (!shown.length) return null;
+  return (
+    <dl className="grid grid-cols-2 gap-x-6 gap-y-3 @2xl:grid-cols-4">
+      {shown.map((f) => (
+        <div key={f.label} className="min-w-0">
+          <dt className="text-xs text-muted-foreground">{f.label}</dt>
+          <dd className={cn("font-semibold break-words tabular-nums", f.attention && "text-amber-800")}>{f.value}</dd>
+          {f.note && <dd className="text-xs text-muted-foreground">{f.note}</dd>}
+        </div>
+      ))}
+    </dl>
+  );
+}

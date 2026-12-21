@@ -166,3 +166,15 @@ repo, no patch sync): edit it directly.
   "replaced by weekly batches" are not in `view.counts`.
 - A launched campaign is `done` to the Brain but shows "Sending" / "Calling" until everything queued is sent.
 - Layout uses container queries (`@container`), because the side menu changes the width. The board never scrolls sideways.
+
+## Tools pages layout (2026-12-21)
+
+- **Same order on every page under Tools**: what needs you (questions are answered on the Dashboard, only linked here) ->
+  this month's numbers -> the work per batch and campaign (a line per version, opened by a click) -> setup, folded, open
+  only while something is missing. Shared parts: `components/brain/tool-page.tsx` (server only, native `<details>` so the
+  live refresh never closes a row); pure logic `lib/brain/tool-work.ts`, tested in `tests/brain-tool-pages.test.ts`.
+- **A channel's numbers are the Dashboard's line** (`channelThisMonth`); "All months together" is a footer, never a
+  second set of tiles. Task codes, references, raw errors and tool steps only under "Technical details".
+- **A row must not look better than it is**: `ToolWork flag` ("none connected", "2 bounced").
+- Data research lists 25 rows a page, searched in the database, for people as for companies (`loadResearchRecords`).
+- Landing Page / SEO Pages: the page that is online comes first; building, web address and publishing setup are folded.

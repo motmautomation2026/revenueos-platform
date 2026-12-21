@@ -22,12 +22,27 @@ const primaryButton =
 const inputClass =
   "rounded-lg border bg-background px-3 py-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
 
+/** The tool's build steps, said the way a person would. */
+const STAGE_WORDS: Record<string, string> = {
+  scraping: "Reading your website",
+  prompt_compilation: "Planning the page",
+  site_building: "Building the page",
+  image_manifest: "Choosing the pictures",
+  image_generation: "Making the pictures",
+  image_injection: "Placing the pictures",
+  preview_ready: "Ready to look at",
+  github_sync: "Saving the page",
+  validation: "Checking the page",
+  image_verification: "Checking the pictures",
+  deployment: "Putting it online",
+  live: "Online",
+};
+
 type Prefill = { companyName: string; websiteUrl: string; prompt: string };
 
 export function LandingBuilder({
   projectId,
   linked,
-  accountEmail,
   projects,
   stages,
   toolUrl,
@@ -35,7 +50,6 @@ export function LandingBuilder({
 }: {
   projectId: string;
   linked: boolean;
-  accountEmail: string | null;
   projects: ProjectOption[];
   stages: readonly string[];
   toolUrl: string;
@@ -43,7 +57,7 @@ export function LandingBuilder({
   prefill?: Prefill;
 }) {
   if (!linked) return <SetupAccount projectId={projectId} toolUrl={toolUrl} />;
-  return <BuildForm projectId={projectId} accountEmail={accountEmail} projects={projects} stages={stages} prefill={prefill} />;
+  return <BuildForm projectId={projectId} projects={projects} stages={stages} prefill={prefill} />;
 }
 
 function SetupAccount({ projectId, toolUrl }: { projectId: string; toolUrl: string }) {
@@ -64,15 +78,14 @@ function SetupAccount({ projectId, toolUrl }: { projectId: string; toolUrl: stri
     <div className="grid gap-3 rounded-xl border border-amber-500/50 bg-amber-500/5 p-4">
       <div className="flex items-center gap-2">
         <TriangleAlert className="size-4 text-amber-700" aria-hidden />
-        <span className="font-semibold">Set up the Landing Page account</span>
+        <span className="font-semibold">Switch on landing pages</span>
       </div>
       <p className="text-sm text-muted-foreground">
-        It uses this project&apos;s own email &amp; password — the same credentials as Email and Calls — so there is
-        nothing new to create. Set it up once, then build landing pages below.
+        One click, once. It uses this project&apos;s own email and password, so there is nothing new to remember.
       </p>
       <button type="button" onClick={setup} disabled={pending} className={cn(primaryButton, "w-fit")}>
         {pending ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Rocket className="size-4" aria-hidden />}
-        Create account
+        Switch on
       </button>
       {error && (
         <p className="flex items-center gap-2 text-sm text-destructive">
@@ -90,13 +103,11 @@ type Progress = { stage: string | null; subStage: string | null; stageStatus: st
 
 function BuildForm({
   projectId,
-  accountEmail,
   projects,
   stages,
   prefill,
 }: {
   projectId: string;
-  accountEmail: string | null;
   projects: ProjectOption[];
   stages: readonly string[];
   prefill?: Prefill;
@@ -104,7 +115,8 @@ function BuildForm({
   const router = useRouter();
   const [mode, setMode] = useState<"new" | "update">(projects.length ? "update" : "new");
   const [targetProjectId, setTargetProjectId] = useState(projects[0]?.id ?? "");
-  const [prompt, setPrompt] = useState(prefill?.prompt ?? "");
+  // The project's own description is for a new page; as "what to change" it would ask to build the page all over.
+  const [prompt, setPrompt] = useState(projects.length ? "" : (prefill?.prompt ?? ""));
   const [companyName, setCompanyName] = useState(prefill?.companyName ?? "");
   const [websiteUrl, setWebsiteUrl] = useState(prefill?.websiteUrl ?? "");
   const [theme, setTheme] = useState("");
@@ -167,28 +179,30 @@ function BuildForm({
   const currentIndex = progress?.stage ? stages.indexOf(progress.stage) : -1;
 
   return (
-    <div className="grid gap-4 rounded-xl border p-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <CheckCircle2 className="size-4 shrink-0 text-emerald-600" aria-hidden />
-        <span className="font-semibold">Build a landing page</span>
-        {accountEmail && <span className="text-sm text-muted-foreground">· {accountEmail}</span>}
-      </div>
+    <div className={cn("grid gap-4", !projects.length && "rounded-xl border p-4")}>
+      {!projects.length && <h3 className="font-semibold">Build your page</h3>}
 
       {projects.length > 0 && (
         <div className="flex flex-wrap gap-2 text-sm">
           <button
             type="button"
-            onClick={() => setMode("new")}
+            onClick={() => {
+              setMode("new");
+              setPrompt((p) => p || (prefill?.prompt ?? ""));
+            }}
             className={cn(buttonClass, mode === "new" && "border-primary bg-primary/10 text-primary")}
           >
-            New page
+            Build a new page
           </button>
           <button
             type="button"
-            onClick={() => setMode("update")}
+            onClick={() => {
+              setMode("update");
+              setPrompt((p) => (p === prefill?.prompt ? "" : p));
+            }}
             className={cn(buttonClass, mode === "update" && "border-primary bg-primary/10 text-primary")}
           >
-            Update an existing page
+            Change a page
           </button>
         </div>
       )}
@@ -196,7 +210,7 @@ function BuildForm({
       <div className="grid gap-3">
         {mode === "update" ? (
           <label className="grid gap-1 text-sm">
-            <span className="font-medium">Page to update</span>
+            <span className="font-medium">Which page</span>
             <select value={targetProjectId} onChange={(e) => setTargetProjectId(e.target.value)} className={inputClass}>
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -229,7 +243,7 @@ function BuildForm({
                 />
               </label>
               <label className="grid gap-1 text-sm">
-                <span className="font-medium">Theme</span>
+                <span className="font-medium">Colours</span>
                 <select value={theme} onChange={(e) => setTheme(e.target.value)} className={inputClass}>
                   {THEMES.map((t) => (
                     <option key={t.value} value={t.value}>
@@ -250,7 +264,7 @@ function BuildForm({
             rows={4}
             placeholder={
               mode === "update"
-                ? "e.g. Change the hero headline, add a pricing section, make the CTA louder…"
+                ? "e.g. Change the main headline, add a section with prices, make the contact button bigger…"
                 : "e.g. A landing page for our B2B logistics SaaS: hero, 3 benefits, testimonials, pricing, and a contact form."
             }
             className={inputClass}
@@ -342,7 +356,7 @@ function BuildProgress({
               ) : (
                 <Circle className="size-3.5 shrink-0" aria-hidden />
               )}
-              {s.replace(/_/g, " ")}
+              {STAGE_WORDS[s] ?? s.replace(/_/g, " ")}
             </li>
           );
         })}

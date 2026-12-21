@@ -238,73 +238,79 @@ export type PersonRow = {
   created_at: string;
 };
 
-export const COMPANY_PAGE_SIZE = 25;
-const PEOPLE_LIMIT = 500;
+export const RECORDS_PAGE_SIZE = 25;
 
 export type ResearchRecords = {
+  /** Everything found for this customer, whatever is searched for. */
+  totals: { companies: number; people: number; withEmail: number; withPhone: number };
+  /** The page asked for, of the list asked for; the other list is empty. */
   companies: CompanyRow[];
-  companyTotal: number;
+  people: (PersonRow & { company_name: string | null })[];
   page: number;
   pageCount: number;
-  people: (PersonRow & { company_name: string | null })[];
-  peopleTotal: number;
 };
 
 export async function loadResearchRecords(
   customer: string,
-  options: { search?: string; page?: number }
+  options: { list: "people" | "companies"; search?: string; page?: number }
 ): Promise<ResearchRecords | null> {
   try {
     const admin = createAdminClient();
     // Keep only characters that are safe inside a PostgREST pattern.
     const search = (options.search ?? "").replace(/[^\p{L}\p{N} .&'-]/gu, "").trim().slice(0, 60);
     const page = Math.max(1, Math.floor(options.page ?? 1));
-    const from = (page - 1) * COMPANY_PAGE_SIZE;
+    const from = (page - 1) * RECORDS_PAGE_SIZE;
+    const COMPANIES = "quickicp_revenueos_client_company_data";
+    const PEOPLE = "quickicp_revenueos_client_people_data";
+    const count = (table: string) => admin.from(table).select("*", { count: "exact", head: true }).eq("customer", customer);
 
-    let companyQuery = admin
-      .from("quickicp_revenueos_client_company_data")
-      .select("id, company_name, website, location, industry, headcount, linkedin, created_at", { count: "exact" })
-      .eq("customer", customer);
-    if (search) companyQuery = companyQuery.ilike("company_name", `%${search}%`);
+    const companyPage = async () => {
+      let query = admin
+        .from(COMPANIES)
+        .select("id, company_name, website, location, industry, headcount, linkedin, created_at", { count: "exact" })
+        .eq("customer", customer);
+      if (search) query = query.ilike("company_name", `%${search}%`);
+      return query.order("company_name", { ascending: true }).order("id").range(from, from + RECORDS_PAGE_SIZE - 1).returns<CompanyRow[]>();
+    };
+    const peoplePage = async () => {
+      let query = admin
+        .from(PEOPLE)
+        .select("id, full_name, job_position, location, company_id, email, phone_number, user_social, created_at", { count: "exact" })
+        .eq("customer", customer);
+      if (search) query = query.ilike("full_name", `%${search}%`);
+      return query.order("id", { ascending: true }).range(from, from + RECORDS_PAGE_SIZE - 1).returns<PersonRow[]>();
+    };
 
-    const [companies, people] = await Promise.all([
-      companyQuery
-        .order("company_name", { ascending: true })
-        .range(from, from + COMPANY_PAGE_SIZE - 1)
-        .returns<CompanyRow[]>(),
-      admin
-        .from("quickicp_revenueos_client_people_data")
-        .select("id, full_name, job_position, location, company_id, email, phone_number, user_social, created_at", {
-          count: "exact",
-        })
-        .eq("customer", customer)
-        .order("id", { ascending: true })
-        .limit(PEOPLE_LIMIT)
-        .returns<PersonRow[]>(),
+    const [companyTotal, peopleTotal, withEmail, withPhone, companies, people] = await Promise.all([
+      count(COMPANIES),
+      count(PEOPLE),
+      count(PEOPLE).not("email", "is", null).neq("email", ""),
+      count(PEOPLE).not("phone_number", "is", null).neq("phone_number", ""),
+      options.list === "companies" ? companyPage() : null,
+      options.list === "people" ? peoplePage() : null,
     ]);
-    if (companies.error || people.error) return null;
+    if (companies?.error || people?.error || companyTotal.error || peopleTotal.error || withEmail.error || withPhone.error) return null;
 
-    const companyIds = [...new Set((people.data ?? []).map((p) => p.company_id).filter((id): id is number => id != null))];
+    const companyIds = [...new Set((people?.data ?? []).map((p) => p.company_id).filter((id): id is number => id != null))];
     const { data: employers } = companyIds.length
-      ? await admin
-          .from("quickicp_revenueos_client_company_data")
-          .select("id, company_name")
-          .in("id", companyIds)
-          .returns<{ id: number; company_name: string | null }[]>()
+      ? await admin.from(COMPANIES).select("id, company_name").in("id", companyIds).returns<{ id: number; company_name: string | null }[]>()
       : { data: [] as { id: number; company_name: string | null }[] };
     const nameOf = new Map((employers ?? []).map((c) => [c.id, c.company_name]));
 
-    const companyTotal = companies.count ?? companies.data?.length ?? 0;
     return {
-      companies: companies.data ?? [],
-      companyTotal,
-      page,
-      pageCount: Math.max(1, Math.ceil(companyTotal / COMPANY_PAGE_SIZE)),
-      people: (people.data ?? []).map((p) => ({
+      totals: {
+        companies: companyTotal.count ?? 0,
+        people: peopleTotal.count ?? 0,
+        withEmail: withEmail.count ?? 0,
+        withPhone: withPhone.count ?? 0,
+      },
+      companies: companies?.data ?? [],
+      people: (people?.data ?? []).map((p) => ({
         ...p,
         company_name: p.company_id != null ? (nameOf.get(p.company_id) ?? null) : null,
       })),
-      peopleTotal: people.count ?? people.data?.length ?? 0,
+      page,
+      pageCount: Math.max(1, Math.ceil(((companies ?? people)?.count ?? 0) / RECORDS_PAGE_SIZE)),
     };
   } catch {
     return null;

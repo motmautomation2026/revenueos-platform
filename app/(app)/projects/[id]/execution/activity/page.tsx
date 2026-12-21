@@ -6,30 +6,30 @@ import {
   Database,
   Loader,
   Mail,
+  MessageCircle,
   Phone,
+  PlugZap,
   Search,
-  TriangleAlert,
   UserCheck,
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import {
-  EmptyTool,
-  ExecutionEmpty,
-  ExecutionHeader,
-  Pill,
-  StatTile,
-  number,
-  timeOnly,
-} from "@/components/brain/parts";
+import { EmptyTool, ExecutionEmpty, ExecutionHeader, number } from "@/components/brain/parts";
+import { Fold, FoldList, NeedsAnswer, Notice } from "@/components/brain/tool-page";
 import { ToolHealthPanel } from "@/components/brain/tool-health-panel";
+import { buttonVariants } from "@/components/ui/button";
+import { explainFailure, stoppedTitle } from "@/lib/brain/decision-words";
+import { openQuestions } from "@/lib/brain/tool-work";
 import {
   buildActivity,
   filterActivity,
+  stepLabel,
   type ActivityEvent,
   type ActivityFilter,
   type ActivitySource,
 } from "@/lib/brain/tools";
+import type { TaskCard } from "@/lib/brain/view";
+import { STEPS } from "@/lib/brain/work";
 import { loadWorkerStatus } from "@/lib/brain/worker-status";
 import { cn } from "@/lib/utils";
 import { loadExecutionPage, type ExecutionPageProps } from "../load";
@@ -37,15 +37,18 @@ import { checkToolHealth } from "../diagnostics/actions";
 
 export const metadata: Metadata = { title: "Activity log" };
 
+const PAGE_SIZE = 40;
+
 const dayLabel = new Intl.DateTimeFormat("en-IN", { dateStyle: "full", timeZone: "Asia/Kolkata" });
 const dayKey = new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeZone: "Asia/Kolkata" });
+const clock = new Intl.DateTimeFormat("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
 const when = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
-const fmt = (iso: string | null) => (iso ? when.format(new Date(iso)) : "—");
 
 const SOURCE_ICON: Record<ActivitySource, LucideIcon> = {
   QuickICP: Search,
   Quickhowl: Phone,
   "Email tool": Mail,
+  "WhatsApp tool": MessageCircle,
   "Saved data": Database,
   Person: UserCheck,
   Brain: BrainCircuit,
@@ -54,102 +57,51 @@ const SOURCE_ICON: Record<ActivitySource, LucideIcon> = {
 
 const FILTERS: { key: ActivityFilter; label: string }[] = [
   { key: "all", label: "Everything" },
-  { key: "tools", label: "Tool steps" },
-  { key: "decisions", label: "Decisions" },
-  { key: "problems", label: "Needs attention" },
+  { key: "tools", label: "Work done" },
+  { key: "decisions", label: "Questions and answers" },
+  { key: "problems", label: "Problems" },
 ];
-
-// Green = healthy, amber = waiting/running, red = failed, grey = not run yet.
-type Tone = "ok" | "attention" | "problem" | "idle";
-const DOT: Record<Tone, string> = {
-  ok: "bg-emerald-500",
-  attention: "bg-amber-500",
-  problem: "bg-destructive",
-  idle: "bg-muted-foreground/40",
-};
-const CARD: Record<Tone, string> = {
-  ok: "border-emerald-500/30",
-  attention: "border-amber-500/40 bg-amber-500/5",
-  problem: "border-destructive/30 bg-destructive/5",
-  idle: "",
-};
 
 const TOOLS: { key: string; label: string; icon: LucideIcon; match: (tool: string) => boolean }[] = [
-  { key: "data", label: "Data (QuickICP)", icon: Search, match: (t) => t.startsWith("quickicp") },
-  { key: "email", label: "Email (Outly)", icon: Mail, match: (t) => t === "email_tool" },
-  { key: "calls", label: "Calls (Quickhowl)", icon: Phone, match: (t) => t === "quickhowl" },
+  { key: "data", label: "Data research", icon: Search, match: (t) => t.startsWith("quickicp") },
+  { key: "email", label: "Email", icon: Mail, match: (t) => t === "email_tool" },
+  { key: "whatsapp", label: "WhatsApp", icon: MessageCircle, match: (t) => t === "whatsapp" },
+  { key: "calls", label: "AI calls", icon: Phone, match: (t) => t === "quickhowl" },
 ];
 
-const PROBLEM_STATUS = new Set(["failed", "error"]);
-const ATTENTION_STATUS = new Set(["blocked", "pending", "running"]);
+/** "Find people · Auto Components in Pune · Version A · Batch 2 — week of 21 Dec" */
+const placeOfCard = (card: TaskCard) =>
+  [card.campaign?.name, card.version && `Version ${card.version}`, card.batch != null ? card.weekLabel : null].filter(Boolean).join(" · ");
+const nameOfCard = (card: TaskCard) => STEPS.find((s) => s.key === card.step)?.does ?? card.title;
 
 export default async function ActivityPage(props: ExecutionPageProps) {
   const [{ data, base, query }, worker] = await Promise.all([loadExecutionPage(props), loadWorkerStatus()]);
   if (data.state !== "ok") return <ExecutionEmpty data={data} />;
   const { view, runs, rows } = data;
 
-  // ---------------------------------------------------------------------------
-  // Live head — "Right now" (folded in from the old Diagnostics tab)
-  // ---------------------------------------------------------------------------
-  const taskIdOf = new Map(rows.tasks.map((t) => [t.id, t.task_id]));
-  const taskById = new Map(rows.tasks.map((t) => [t.id, t]));
-  const cardsIn = (key: string) => view.columns.find((c) => c.key === key)?.cards ?? [];
+  const cards = view.columns.flatMap((c) => c.cards);
+  const cardOf = new Map(cards.map((c) => [c.taskId, c]));
+  // What the Brain is working on this moment: the run's task state, so it shows before a task's first step is recorded.
+  const working = cards.filter((c) => c.column === "running");
+  const failed = cards.filter((c) => c.status === "failed");
 
-  // What the Brain is working on this moment — from the run's task state, so it shows even before
-  // the first tool-call of a task is recorded (the old log only showed a step once it existed).
-  const processing = cardsIn("running");
-
-  // The latest tool call in each external tool's bucket, and how healthy it looks.
+  // The latest step of each tool, and whether it went wrong.
   const tools = TOOLS.map((tool) => {
     const calls = rows.toolCalls.filter((c) => tool.match(c.tool));
     const last = calls.length ? calls.reduce((a, b) => (b.id > a.id ? b : a)) : null;
-    const status = last?.status ?? null;
-    const task = last ? (taskById.get(last.task_row_id) ?? null) : null;
-    const target = task?.target_number ?? null;
-    const achieved = task?.achieved_number ?? null;
-    // "done" but nothing found is a silent blocker: show it as a warning, not a green tick.
-    const emptyDone = !!last && status === "done" && (target ?? 0) > 0 && (achieved ?? 0) === 0;
-    const tone: Tone = !last
-      ? "idle"
-      : last.error || (status != null && PROBLEM_STATUS.has(status))
-        ? "problem"
-        : emptyDone
-          ? "attention"
-          : status === "done"
-            ? "ok"
-            : status != null && ATTENTION_STATUS.has(status)
-              ? "attention"
-              : "attention";
-    return { ...tool, last, status, tone, target, achieved, emptyDone };
+    return { ...tool, last, problem: !!last && (!!last.error || ["failed", "error", "unknown"].includes(last.status)) };
   });
+  const troubled = tools.filter((t) => t.problem);
 
-  const failedTasks = rows.tasks.filter((t) => t.status === "failed" || t.last_error);
-  const waiting = view.openDecisions;
+  const dashboard = `${base}${query.run ? `?run=${encodeURIComponent(query.run)}` : ""}#decisions`;
+  const over = view.status === "done" || view.status === "stopped";
 
-  const workerTone: Tone =
-    worker.state === "online" ? "ok" : worker.state === "several" ? "attention" : worker.state === "offline" ? "problem" : "idle";
-  const workerText =
-    worker.state === "online"
-      ? `Online (seen ${fmt(worker.lastSeen)})`
-      : worker.state === "several"
-        ? `${worker.workers.length} workers running — steps could run twice`
-        : worker.state === "offline"
-          ? worker.lastSeen
-            ? `Offline (last seen ${fmt(worker.lastSeen)})`
-            : "Offline"
-          : "Unknown";
-
-  const runTone: Tone =
-    view.status === "stopped" ? "problem" : view.status === "waiting_human" || view.status === "planning" ? "attention" : "ok";
-  // Open decisions are answered on the Dashboard (#decisions).
-  const decisionsHref = `${base}${query.run ? `?run=${encodeURIComponent(query.run)}` : ""}#decisions`;
-
-  // ---------------------------------------------------------------------------
-  // History — the step-by-step timeline (unchanged)
-  // ---------------------------------------------------------------------------
   const all = buildActivity(rows);
   const filter = FILTERS.some((f) => f.key === query.show) ? (query.show as ActivityFilter) : "all";
-  const events = filterActivity(all, filter);
+  const matching = filterActivity(all, filter);
+  const pageCount = Math.max(1, Math.ceil(matching.length / PAGE_SIZE));
+  const page = Math.min(pageCount, Math.max(1, Math.floor(Number(query.page) || 1)));
+  const events = matching.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   const days: { key: string; label: string; events: ActivityEvent[] }[] = [];
   for (const event of events) {
@@ -159,307 +111,224 @@ export default async function ActivityPage(props: ExecutionPageProps) {
     day.events.push(event);
   }
 
-  const steps = all.filter((e) => e.kind === "tool").reduce((sum, e) => sum + e.times, 0);
-  const answered = all.filter((e) => e.kind === "answer").length;
-  const waitingAnswers = all.filter((e) => e.kind === "question").length;
-  const problems = all.filter((e) => e.tone === "problem").length;
-
-  const href = (show: ActivityFilter) => {
+  const href = (show: ActivityFilter, to = 1) => {
     const params = new URLSearchParams();
     if (query.run) params.set("run", query.run);
     if (show !== "all") params.set("show", show);
+    if (to > 1) params.set("page", String(to));
     const text = params.toString();
-    return `${base}/activity${text ? `?${text}` : ""}`;
+    return `${base}/activity${text ? `?${text}` : ""}#history`;
   };
 
   return (
-    <div className="grid gap-8">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-8">
       <ExecutionHeader title="Activity log" view={view} runs={runs} basePath={`${base}/activity`} />
-      <p className="-mt-4 max-w-2xl text-sm text-muted-foreground">
-        Everything RevenueOS has done for this customer, in plain words — what it is doing right now, anything that needs
-        you, and the full step-by-step history. You only need to act on items marked <span className="font-medium text-amber-700">waiting</span>{" "}
-        or <span className="font-medium text-destructive">failed</span>.
-      </p>
 
-      {/* ===================== Right now (live) ===================== */}
-      <div className="grid gap-4">
-        <div>
-          <h2 className="text-sm font-semibold">Right now</h2>
-          <p className="text-sm text-muted-foreground">
-            Is the Brain running, what it is working on this moment, and anything stuck or waiting.
-          </p>
-        </div>
-
-        {/* System */}
-        <section aria-label="System" className="grid gap-3 sm:grid-cols-2">
-          <HealthCard icon={BrainCircuit} tone={workerTone} label="AI Brain worker" value={workerText} note={null} />
-          <HealthCard
-            icon={BrainCircuit}
-            tone={runTone}
-            label="This run"
-            value={view.testMode ? `${view.status} · TEST MODE` : view.status}
-            note={`Month ${view.month} · ${view.counts.done}/${view.counts.total} tasks done`}
-          />
-        </section>
-
-        {/* Processing now */}
-        <section aria-label="Processing now" className="grid gap-2">
-          <h3 className="text-sm font-semibold">Processing now</h3>
-          {processing.length === 0 ? (
-            <EmptyTool>Nothing is processing right now.</EmptyTool>
-          ) : (
-            <ul className="grid gap-2">
-              {processing.map((card) => {
-                const startedAt = taskById.get(card.rowId)?.started_at ?? null;
-                const lastStep = card.calls.at(-1)?.step ?? null;
-                return (
-                  <li
-                    key={`run-${card.rowId}`}
-                    className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border p-3 text-sm", CARD.attention)}
-                  >
-                    <Loader className="size-4 shrink-0 animate-spin text-amber-700" aria-hidden />
-                    <span className="font-medium">
-                      {card.taskId} — {card.title}
-                    </span>
-                    <Pill className="bg-amber-500/15 text-amber-800">running</Pill>
-                    {startedAt && (
-                      <span className="ml-auto text-xs text-muted-foreground tabular-nums">started {fmt(startedAt)}</span>
-                    )}
-                    <p className="w-full text-muted-foreground">
-                      {lastStep ? `Current step: ${lastStep.replace(/_/g, " ")}` : "Getting started…"}
-                    </p>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-
-        {/* Stuck / waiting / failed */}
-        <section aria-label="Stuck, waiting or failed" className="grid gap-2">
-          <h3 className="text-sm font-semibold">Stuck, waiting or failed</h3>
-          {waiting.length === 0 && failedTasks.length === 0 ? (
-            <EmptyTool>Nothing is waiting for a person and nothing has failed.</EmptyTool>
-          ) : (
-            <ul className="grid gap-2">
-              {waiting.map((d) => (
-                <li
-                  key={`d-${d.id}`}
-                  className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border p-3 text-sm", CARD.attention)}
-                >
-                  <span className={cn("size-2.5 shrink-0 rounded-full", DOT.attention)} aria-hidden />
-                  <span className="font-medium">
-                    {d.taskId ? `${d.taskId} — ` : ""}
-                    {d.title}
-                  </span>
-                  <Pill className="bg-amber-500/15 text-amber-800">{d.kind.replace(/_/g, " ")}</Pill>
-                  <span className="ml-auto text-xs text-muted-foreground tabular-nums">waiting since {fmt(d.askedAt)}</span>
-                  <Link href={decisionsHref} className="w-full text-xs font-medium text-primary hover:underline">
-                    Answer on the Dashboard →
-                  </Link>
-                </li>
-              ))}
-              {failedTasks.map((t) => (
-                <li
-                  key={`t-${t.id}`}
-                  className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border p-3 text-sm", CARD.problem)}
-                >
-                  <TriangleAlert className="size-4 shrink-0 text-destructive" aria-hidden />
-                  <span className="font-medium">
-                    {t.task_id} — {t.agent} ({t.output_type})
-                  </span>
-                  <Pill className="bg-destructive/15 text-destructive">{t.status}</Pill>
-                  {t.last_error ? <p className="w-full text-muted-foreground">{t.last_error}</p> : null}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        {/* Tool health */}
-        <section aria-label="Tool health" className="grid gap-2">
-          <h3 className="text-sm font-semibold">Tool health</h3>
-          <ul className="grid gap-2">
-            {tools.map((tool) => {
-              const Icon = tool.icon;
-              const taskId = tool.last ? taskIdOf.get(tool.last.task_row_id) : null;
-              return (
-                <li
-                  key={tool.key}
-                  className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border p-3 text-sm", CARD[tool.tone])}
-                >
-                  <span className={cn("size-2.5 shrink-0 rounded-full", DOT[tool.tone])} aria-hidden />
-                  <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                  <span className="font-medium">{tool.label}</span>
-                  {tool.target != null ? (
-                    <Pill className={cn(tool.emptyDone ? "bg-amber-500/15 text-amber-800" : "bg-muted text-muted-foreground")}>
-                      {tool.achieved ?? 0}/{tool.target}
-                    </Pill>
-                  ) : null}
-                  <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-                    {tool.last ? fmt(tool.last.finished_at ?? tool.last.started_at) : ""}
-                  </span>
-                  <p className="w-full text-muted-foreground">
-                    {tool.last ? (
-                      <>
-                        last: {taskId ? `${taskId} ` : ""}
-                        {tool.last.step} · {tool.last.status}
-                        {tool.emptyDone ? <span className="text-amber-800"> — finished but found nothing</span> : null}
-                        {tool.last.error ? <span className="text-destructive"> — {tool.last.error}</span> : null}
-                      </>
-                    ) : (
-                      "Has not run yet."
-                    )}
-                  </p>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-
-        {/* Connectivity — on-demand reachability of the tool hosts */}
-        <section aria-label="Connectivity">
-          <ToolHealthPanel check={checkToolHealth} />
-        </section>
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-3 empty:hidden">
+        {!over && worker.state === "offline" && (
+          <Notice tone="problem" title="Work is paused: the Brain is not running">
+            {worker.lastSeen ? `It was last seen ${when.format(new Date(worker.lastSeen))}. ` : ""}
+            Nothing moves until it is started again on its machine.
+          </Notice>
+        )}
+        {worker.state === "several" && (
+          <Notice title={`The Brain is running ${number.format(worker.workers.length)} times at once`}>
+            A step could then be done twice. Ask whoever runs the Brain to stop the extra ones.
+          </Notice>
+        )}
+        <NeedsAnswer questions={openQuestions(view)} href={dashboard} />
+        {failed.map((card) => {
+          const known = card.lastError ? explainFailure(card.lastError, card.step) : null;
+          return (
+            <Notice key={card.rowId} tone="problem" title={stoppedTitle(card.step, known?.short)}>
+              {known?.reason ?? card.lastError}
+              <span className="block text-muted-foreground">{placeOfCard(card)}</span>
+            </Notice>
+          );
+        })}
       </div>
 
-      {/* ===================== History (timeline) ===================== */}
-      <div className="grid gap-4">
-        <div>
-          <h2 className="text-sm font-semibold">History</h2>
-          <p className="text-sm text-muted-foreground">Every step the Brain took and every decision, newest first.</p>
-        </div>
+      <section aria-labelledby="now" className="grid grid-cols-[minmax(0,1fr)] gap-3">
+        <h3 id="now" className="text-base font-semibold">
+          Right now
+        </h3>
+        <ul className="divide-y rounded-xl border text-sm">
+          {working.length === 0 && (
+            <li className="px-4 py-3 text-muted-foreground">
+              {over
+                ? "This plan is over, so nothing is being worked on."
+                : view.openDecisions.length
+                  ? "Nothing is being worked on. Some steps wait for your answer."
+                  : "Nothing is being worked on this minute. The next step starts by itself."}
+            </li>
+          )}
+          {working.map((card) => {
+            const step = card.calls.at(-1);
+            return (
+              <li key={card.rowId} className="flex items-start gap-3 px-4 py-3">
+                <Loader className="mt-0.5 size-4 shrink-0 animate-spin text-primary motion-reduce:animate-none" aria-hidden />
+                <div className="min-w-0">
+                  <p className="font-medium">{nameOfCard(card)}</p>
+                  <p className="text-muted-foreground">{placeOfCard(card)}</p>
+                  {step && <p className="text-muted-foreground">Last step: {stepLabel(step.tool, step.step).toLowerCase()}</p>}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+
+      <section id="history" aria-labelledby="history-title" className="grid scroll-mt-20 grid-cols-[minmax(0,1fr)] gap-3">
+        <h3 id="history-title" className="text-base font-semibold">
+          What has happened
+        </h3>
 
         {all.length === 0 ? (
-          <EmptyTool>Nothing has happened in this month plan yet.</EmptyTool>
+          <EmptyTool>Nothing has happened in this month&apos;s plan yet.</EmptyTool>
         ) : (
           <>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <StatTile label="Steps the Brain took" value={number.format(steps)} />
-              <StatTile
-                label="Decisions"
-                value={number.format(answered + waitingAnswers)}
-                note={waitingAnswers ? `${number.format(waitingAnswers)} still waiting for a person` : "All answered"}
-                attention={waitingAnswers > 0}
-              />
-              <StatTile
-                label="Steps that failed"
-                value={number.format(problems)}
-                note={problems ? undefined : "Nothing failed"}
-                attention={problems > 0}
-              />
-            </div>
-
             <nav aria-label="Show" className="flex flex-wrap gap-1.5">
               {FILTERS.map((option) => {
                 const active = option.key === filter;
-                const count = filterActivity(all, option.key).length;
                 return (
                   <Link
                     key={option.key}
                     href={href(option.key)}
                     aria-current={active ? "page" : undefined}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-                      active ? "border-primary bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                      "rounded-full border px-3 py-1 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+                      active
+                        ? "border-primary bg-primary/10 font-medium text-primary"
+                        : "text-muted-foreground hover:bg-muted hover:text-foreground"
                     )}
                   >
-                    {option.label}
-                    <span className={cn("text-xs tabular-nums", active ? "opacity-80" : "")}>{number.format(count)}</span>
+                    {option.label} <span className="tabular-nums">{number.format(filterActivity(all, option.key).length)}</span>
                   </Link>
                 );
               })}
             </nav>
 
-            {events.length === 0 && <EmptyTool>Nothing matches this filter.</EmptyTool>}
+            {events.length === 0 && <EmptyTool>{filter === "problems" ? "No problems." : "Nothing here yet."}</EmptyTool>}
 
             {days.map((day) => (
-              <section key={day.key} className="grid gap-2">
-                <h3 className="sticky top-14 z-10 -mx-1 flex items-baseline justify-between gap-3 bg-background/95 px-1 py-1.5 backdrop-blur">
-                  <span className="text-sm font-semibold">{day.label}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {number.format(day.events.length)} entr{day.events.length === 1 ? "y" : "ies"}
-                  </span>
-                </h3>
-                <ol className="grid">
-                  {day.events.map((event, index) => (
-                    <EventRow key={event.key} event={event} last={index === day.events.length - 1} />
+              <section key={day.key} aria-label={day.label} className="grid grid-cols-[minmax(0,1fr)] gap-2">
+                <h4 className="text-sm font-medium text-muted-foreground">{day.label}</h4>
+                <ol className="divide-y rounded-xl border">
+                  {day.events.map((event) => (
+                    <EventRow key={event.key} event={event} card={event.taskId ? (cardOf.get(event.taskId) ?? null) : null} />
                   ))}
                 </ol>
               </section>
             ))}
+
+            {pageCount > 1 && (
+              <nav aria-label="Pages of the history" className="flex items-center justify-between gap-3 text-sm">
+                {page > 1 ? (
+                  <Link href={href(filter, page - 1)} className={buttonVariants({ variant: "outline" })}>
+                    Newer
+                  </Link>
+                ) : (
+                  <span />
+                )}
+                <span className="text-muted-foreground tabular-nums">
+                  Page {page} of {pageCount}
+                </span>
+                {page < pageCount ? (
+                  <Link href={href(filter, page + 1)} className={buttonVariants({ variant: "outline" })}>
+                    Older
+                  </Link>
+                ) : (
+                  <span />
+                )}
+              </nav>
+            )}
           </>
         )}
-      </div>
+      </section>
+
+      <FoldList title="Are the tools working?">
+        <Fold
+          icon={BrainCircuit}
+          title="The Brain"
+          hint={
+            worker.state === "online"
+              ? "Running"
+              : worker.state === "several"
+                ? "Running more than once"
+                : worker.state === "offline"
+                  ? "Not running"
+                  : "Could not be checked"
+          }
+        >
+          <p className="text-sm text-muted-foreground">
+            The Brain plans the month and works the tools one after the other.
+            {"lastSeen" in worker && worker.lastSeen ? ` Last seen ${when.format(new Date(worker.lastSeen))}.` : ""}
+          </p>
+        </Fold>
+        <Fold
+          icon={PlugZap}
+          title="The tools"
+          hint={troubled.length ? `Last step went wrong: ${troubled.map((t) => t.label).join(", ")}` : "No problems in their last step"}
+        >
+          <ul className="grid gap-3 text-sm">
+            {tools.map((tool) => (
+              <li key={tool.key} className="flex items-start gap-3">
+                <tool.icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+                <div className="min-w-0">
+                  <p className="font-medium">{tool.label}</p>
+                  <p className="text-muted-foreground">
+                    {tool.last
+                      ? `${stepLabel(tool.last.tool, tool.last.step)}, ${when.format(new Date(tool.last.finished_at ?? tool.last.started_at))}`
+                      : "Has not run yet"}
+                  </p>
+                  {tool.problem && <p className="break-words text-destructive">{tool.last?.error ?? "It is not known whether this went through."}</p>}
+                </div>
+              </li>
+            ))}
+          </ul>
+          <ToolHealthPanel check={checkToolHealth} />
+        </Fold>
+      </FoldList>
     </div>
   );
 }
 
-function HealthCard({
-  icon: Icon,
-  tone,
-  label,
-  value,
-  note,
-}: {
-  icon: LucideIcon;
-  tone: Tone;
-  label: string;
-  value: string;
-  note: string | null;
-}) {
-  return (
-    <div className={cn("flex items-start gap-3 rounded-xl border p-4", CARD[tone])}>
-      <span className={cn("mt-1 size-2.5 shrink-0 rounded-full", DOT[tone])} aria-hidden />
-      <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
-      <div className="min-w-0">
-        <p className="text-xs text-muted-foreground">{label}</p>
-        <p className="font-medium">{value}</p>
-        {note ? <p className="mt-0.5 text-xs text-muted-foreground">{note}</p> : null}
-      </div>
-    </div>
-  );
-}
+const ANSWERED_BY: Partial<Record<ActivitySource, string>> = { Person: "by a person", Brain: "by the Brain", Automatic: "automatically" };
 
-function EventRow({ event, last }: { event: ActivityEvent; last: boolean }) {
+function EventRow({ event, card }: { event: ActivityEvent; card: TaskCard | null }) {
   const Icon = event.kind === "question" ? CircleHelp : SOURCE_ICON[event.source];
+  const place = card ? placeOfCard(card) : "";
+  // A stop reported by a tool is explained; anything else is shown as it was recorded.
+  const detail = event.tone === "problem" ? (explainFailure(event.detail, card?.step ?? null)?.reason ?? event.detail) : event.detail;
   return (
-    <li className="relative flex gap-3 pb-3 last:pb-0">
-      {!last && <span aria-hidden className="absolute top-9 bottom-0 left-[15px] w-px bg-border" />}
-      <span
+    <li className="flex gap-3 px-4 py-2.5 text-sm">
+      <Icon
         className={cn(
-          "relative flex size-8 shrink-0 items-center justify-center rounded-full",
-          event.tone === "problem"
-            ? "bg-destructive/10 text-destructive"
-            : event.tone === "attention"
-              ? "bg-amber-500/20 text-amber-800"
-              : event.kind === "answer"
-                ? "bg-emerald-500/15 text-emerald-800"
-                : "bg-primary/10 text-primary"
+          "mt-0.5 size-4 shrink-0",
+          event.tone === "problem" ? "text-destructive" : event.tone === "attention" ? "text-amber-700" : "text-muted-foreground"
         )}
-      >
-        <Icon className="size-4" aria-hidden />
-      </span>
-
-      <div
-        className={cn(
-          "min-w-0 flex-1 rounded-xl border px-3 py-2 text-sm",
-          event.tone === "problem" && "border-destructive/30 bg-destructive/5",
-          event.tone === "attention" && "border-amber-500/40 bg-amber-500/5"
-        )}
-      >
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <p className="font-medium">{event.title}</p>
-          {event.times > 1 && <span className="text-xs text-muted-foreground">× {event.times}</span>}
-          {event.answer && <Pill className="bg-emerald-500/15 text-emerald-800">{event.answer}</Pill>}
-          <span className="ml-auto text-xs text-muted-foreground tabular-nums">{timeOnly.format(new Date(event.at))}</span>
-        </div>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          {event.kind === "answer" ? `Answered by: ${event.source === "Person" ? "a person" : event.source === "Brain" ? "the Brain" : "automatic rule"}` : event.source}
-          {event.taskId && <> · task {event.taskId}</>}
+        aria-hidden
+      />
+      <div className="min-w-0 flex-1">
+        <p>
+          <span className="font-medium">{event.title}</span>
+          {event.answer && (
+            <span>
+              : {event.answer.toLowerCase()} <span className="text-muted-foreground">{ANSWERED_BY[event.source]}</span>
+            </span>
+          )}
+          {event.times > 1 && <span className="text-muted-foreground"> ({number.format(event.times)} times)</span>}
         </p>
-        {event.detail && <p className="mt-1 leading-relaxed break-words text-muted-foreground">{event.detail}</p>}
+        {place && <p className="text-xs text-muted-foreground">{place}</p>}
+        {detail && (
+          <p className={cn("mt-0.5 line-clamp-3 max-w-[75ch] text-xs break-words", event.tone === "problem" ? "text-destructive" : "text-muted-foreground")}>
+            {detail}
+          </p>
+        )}
       </div>
+      <time dateTime={event.at} className="shrink-0 text-xs text-muted-foreground tabular-nums">
+        {clock.format(new Date(event.at))}
+      </time>
     </li>
   );
 }

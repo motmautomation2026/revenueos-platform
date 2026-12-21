@@ -1,300 +1,295 @@
 import type { Metadata } from "next";
-import { CheckCheck } from "lucide-react";
-import { requireProject } from "@/lib/auth";
-import { loadWaCredentials, loadWhatsApp, loadWhatsAppApproval, type WhatsAppApproval, type WhatsAppView } from "@/lib/brain/whatsapp";
+import { CheckCheck, MessageCircle } from "lucide-react";
+import { loadWaCredentials, loadWhatsApp, type WaCampaign, type WaInbound } from "@/lib/brain/whatsapp";
 import { waEnsureAccount } from "@/lib/brain/whatsapp-tool";
 import { loadCustomerTotals } from "@/lib/brain/read";
-import { EmptyTool, SectionTitle, StatTile, dateTime, number } from "@/components/brain/parts";
+import { loadResults } from "@/lib/brain/results-store";
+import { explainFailure } from "@/lib/brain/decision-words";
+import { channelThisMonth, toolBatches, toolQuestions } from "@/lib/brain/tool-work";
+import { buildWhatsAppReport, type WhatsAppCampaign } from "@/lib/brain/tools";
+import { ExecutionHeader, StepsTimeline, dateTime, number } from "@/components/brain/parts";
+import {
+  ChannelFigures,
+  Facts,
+  Fold,
+  FoldList,
+  More,
+  NeedsAnswer,
+  Notice,
+  ToolHeader,
+  ToolWork,
+} from "@/components/brain/tool-page";
 import { cn } from "@/lib/utils";
+import { loadExecutionPage, type ExecutionPageProps } from "../load";
 import { WhatsAppLinkCard } from "./link-card";
 
 export const metadata: Metadata = { title: "WhatsApp" };
 
 const TOOL_URL = process.env.WHATSAPP_TOOL_URL ?? "https://revenueoswhatsapp.forgegrowth.agency";
 
-export default async function WhatsAppPage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
-  const { project } = await requireProject(id);
+const STATUS: Record<string, string> = { running: "Sending", paused: "Paused", completed: "Finished" };
+const started = (c: WaCampaign) => (c.status ?? "").toLowerCase() in STATUS;
+const plural = (n: number, one: string, many: string) => `${number.format(n)} ${n === 1 ? one : many}`;
+
+export default async function WhatsAppPage(props: ExecutionPageProps) {
+  const { project, data, base, query } = await loadExecutionPage(props);
   const wa = await loadWhatsApp(project.id);
-  // Auto-provision the account from the project's own email + password (like Email/Calls), then read status.
-  const creds = wa.clientReference ? await loadWaCredentials(project.id) : { email: null, password: null };
-  const account = wa.clientReference
-    ? await waEnsureAccount(wa.clientReference, creds.email, creds.password)
-    : { exists: false, known: false, email: null, connected: false, devices: [] };
-  const approval = await loadWhatsAppApproval(project.id);
-  // The same numbers the sidebar and dashboard use (client_reference is the customer key).
-  const totals = wa.clientReference ? await loadCustomerTotals(wa.clientReference) : null;
+  const ref = wa.clientReference;
+  const [account, totals, month] = await Promise.all([
+    // Auto-provision the account from the project's own email + password (like Email/Calls), then read status.
+    ref
+      ? loadWaCredentials(project.id).then((creds) => waEnsureAccount(ref, creds.email, creds.password))
+      : { exists: false, known: false, email: null, connected: false, devices: [] },
+    // The same numbers the sidebar and dashboard use (client_reference is the customer key).
+    ref ? loadCustomerTotals(ref) : null,
+    ref && data.state === "ok" ? loadResults(project.id, data.customer) : null,
+  ]);
+  const ok = data.state === "ok" ? data : null;
+  const dashboard = `${base}${query.run ? `?run=${encodeURIComponent(query.run)}` : ""}#decisions`;
 
-  const intro = (
-    <p className="max-w-3xl text-sm text-muted-foreground">
-      This is your WhatsApp outreach. The account uses this customer&apos;s own email &amp; password — the same
-      credentials as Email and Calls — so there is nothing new to create. The one extra step WhatsApp needs is a{" "}
-      <span className="font-medium text-foreground">one-time QR scan</span> to link the phone that sends the messages.
-      Once a phone is connected, each campaign&apos;s messages and replies appear below.
-    </p>
-  );
+  const report = ok ? buildWhatsAppReport(ok.rows) : [];
+  const batches = ok
+    ? toolBatches(ok.view, "whatsapp", new Map(report.map((c) => [c.rowId, c])), month?.results.tasks ?? null)
+    : [];
+  const sending = new Map(wa.campaigns.filter(started).map((c) => [c.reference, c]));
+  // Started in the WhatsApp tool itself, or by an earlier month: not a row of this plan, so listed on its own.
+  const planned = new Set(report.map((c) => c.reference).filter(Boolean));
+  const others = wa.campaigns.filter((c) => started(c) && !(c.reference && planned.has(c.reference)));
 
-  const header = (
-    <div className="grid gap-2">
-      <h2 className="text-xl font-semibold tracking-tight">WhatsApp</h2>
-      {intro}
-    </div>
-  );
-
-  const nothingYet =
-    wa.totals.sent === 0 && wa.totals.queued === 0 && wa.totals.inbound === 0 && wa.campaigns.length === 0;
+  const sent = totals?.whatsapp.sent ?? wa.totals.sent;
+  const problems = [
+    wa.totals.queued > 0 && `${number.format(wa.totals.queued)} still to send`,
+    wa.totals.failed > 0 && `${number.format(wa.totals.failed)} could not be sent`,
+    wa.totals.optOuts > 0 && `${plural(wa.totals.optOuts, "person", "people")} asked to stop and will not be messaged again`,
+  ].filter(Boolean);
+  const phones = account.devices.filter((d) => d.status === "connected").map((d) => d.phone || d.name).filter(Boolean);
 
   return (
-    <div className="grid gap-6">
-      {header}
-
-      <WhatsAppLinkCard projectId={project.id} account={account} toolUrl={TOOL_URL} />
-
-      {approval.present && <SampleMessages approval={approval} />}
-
-      {nothingYet ? (
-        <EmptyTool>
-          No WhatsApp activity yet. It appears here once a phone is connected and the first campaign is sent from the
-          WhatsApp tool.
-        </EmptyTool>
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-8">
+      {ok ? (
+        <ExecutionHeader title="WhatsApp" view={ok.view} runs={ok.runs} basePath={`${base}/whatsapp`} />
       ) : (
-        <>
-          <SectionTitle>What happened</SectionTitle>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <StatTile
-              label="Messages sent"
-              value={number.format(totals?.whatsapp.sent ?? wa.totals.sent)}
-              note={[
-                totals && `to ${number.format(totals.whatsapp.people)} ${totals.whatsapp.people === 1 ? "person" : "people"}`,
-                wa.totals.queued && `${number.format(wa.totals.queued)} still to send`,
-              ].filter(Boolean).join(" · ") || undefined}
-            />
-            <StatTile
-              label="Delivered"
-              value={number.format(wa.totals.delivered)}
-              percent={rate(wa.totals.delivered, wa.totals.sent)}
-              note="Delivered or read"
-            />
-            <StatTile
-              label="Read"
-              value={number.format(wa.totals.read)}
-              percent={rate(wa.totals.read, wa.totals.sent)}
-            />
-            <StatTile
-              label={totals ? "People who replied" : "Replies"}
-              value={number.format(totals?.whatsapp.replied ?? wa.totals.replied)}
-              note="Replies to our own messages (not other chats on this phone, not STOP)"
-            />
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <StatTile
-              label="Campaigns"
-              value={number.format(wa.totals.campaigns)}
-              note={wa.totals.drafts ? `${number.format(wa.totals.drafts)} draft${wa.totals.drafts === 1 ? "" : "s"} (not started)` : undefined}
-            />
-            <StatTile
-              label="Failed"
-              value={number.format(wa.totals.failed)}
-              attention={wa.totals.failed > 0}
-              note={wa.totals.failed ? undefined : "No failures"}
-            />
-            <StatTile label="Opted out" value={number.format(wa.totals.optOuts)} note="Replied STOP — never messaged again" />
-          </div>
-
-          {wa.campaigns.some((c) => ["running", "paused", "completed"].includes((c.status ?? "").toLowerCase())) && (
-            <div className="grid gap-3">
-              <SectionTitle aside={wa.totals.drafts ? `${number.format(wa.totals.drafts)} drafts hidden` : undefined}>
-                Campaigns
-              </SectionTitle>
-              <CampaignCards campaigns={wa.campaigns} />
-            </div>
-          )}
-
-          {wa.recentInbound.length > 0 && (
-            <div className="grid gap-3">
-              <SectionTitle aside={`${number.format(wa.totals.replied)} total`}>Recent replies</SectionTitle>
-              <ReplyConversations rows={wa.recentInbound} />
-            </div>
-          )}
-        </>
+        <ToolHeader title="WhatsApp">
+          The AI writes a WhatsApp message for each person and sends it from your own phone number. Link the phone once;
+          messages and replies then appear here.
+        </ToolHeader>
       )}
-    </div>
-  );
-}
 
-function rate(n: number, of: number): number | null {
-  return of > 0 ? Math.round((n / of) * 1000) / 10 : null;
-}
-
-function SampleMessages({ approval }: { approval: WhatsAppApproval }) {
-  // Shown before AND after sending (like the Email tab's sample emails). Only the header + wording change.
-  const perContact = (
-    <span className="font-medium text-foreground">personalized message for each contact</span>
-  );
-  const total = approval.recipients ? ` (${number.format(approval.recipients)} in total)` : "";
-  const theme =
-    approval.status === "waiting"
-      ? { frame: "border-amber-500/50 bg-amber-500/5", aside: "Waiting for your approval" }
-      : approval.status === "approved"
-        ? { frame: "border-emerald-500/40 bg-emerald-500/5", aside: "Approved — these were sent" }
-        : { frame: "border-border bg-muted/30", aside: "Not approved" };
-  return (
-    <div className={cn("grid gap-3 rounded-xl border p-4", theme.frame)}>
-      <SectionTitle aside={theme.aside}>Sample messages</SectionTitle>
-      <p className="text-sm text-muted-foreground">
-        {approval.status === "waiting" ? (
-          <>
-            Nothing is sent until you approve. The Brain wrote a {perContact}
-            {total} — here is how a few will look in WhatsApp. Approve the{" "}
-            <span className="font-medium text-foreground">&ldquo;Approve WhatsApp messages&rdquo;</span> decision on the
-            Dashboard to start sending.
-          </>
-        ) : approval.status === "approved" ? (
-          <>
-            You approved these. The Brain wrote a {perContact}
-            {total} — here is how a few looked in WhatsApp when they went out.
-          </>
-        ) : (
-          <>
-            These were not approved, so nothing was sent. The Brain wrote a {perContact}
-            {total} — here is how a few would have looked in WhatsApp.
-          </>
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-3 empty:hidden">
+        {ok && <NeedsAnswer questions={toolQuestions(ok.view, ["whatsapp"])} href={dashboard} />}
+        {ref && !account.connected && (
+          <Notice title={account.known ? "No phone is linked yet" : "The WhatsApp tool could not be reached"}>
+            {account.known
+              ? "Messages wait until you link the phone they go out from. It takes a minute: scan the code at the bottom of this page."
+              : "It is not known whether the phone is still linked. Reload the page in a few minutes; if this stays, tell whoever looks after the tool."}
+          </Notice>
         )}
-      </p>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {approval.samples.map((s, i) => (
-          <WhatsAppChatPreview
-            key={i}
-            name={s.name || s.phone || `Contact ${i + 1}`}
-            phone={s.phone}
-            text={s.text || "—"}
-          />
-        ))}
       </div>
+
+      {ok && (
+        <ChannelFigures
+          channel="whatsapp"
+          row={channelThisMonth("whatsapp", month?.results ?? null, ok.rows.tasks)}
+          footer={
+            sent > 0 || problems.length > 0
+              ? [
+                  sent > 0 &&
+                    `All months together: ${plural(sent, "message", "messages")}${totals ? ` to ${plural(totals.whatsapp.people, "person", "people")}` : ""}.`,
+                  problems.length > 0 && `${problems.join(" · ")}.`,
+                ]
+                  .filter(Boolean)
+                  .join(" ")
+              : undefined
+          }
+        />
+      )}
+
+      {ok && (
+        <ToolWork
+          title="WhatsApp campaigns"
+          everything="All messages"
+          empty="This month's plan has no WhatsApp messages."
+          batches={batches}
+          body={({ item }) => {
+            if (!item) return null;
+            const campaign = item.reference ? (sending.get(item.reference) ?? null) : null;
+            if (!campaign && !item.samples.length && !item.steps.length && !item.lastError) return null;
+            return <Campaign item={item} campaign={campaign} dashboard={dashboard} />;
+          }}
+        />
+      )}
+
+      {others.length > 0 && (
+        <section aria-label="Other WhatsApp campaigns" className="grid grid-cols-[minmax(0,1fr)] gap-3">
+          <h3 className="text-base font-semibold">{ok ? "Sent outside this month's plan" : "WhatsApp campaigns"}</h3>
+          <ul className="divide-y rounded-xl border text-sm">
+            {others.map((c, i) => (
+              <li key={c.reference ?? i} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-3">
+                <span className="min-w-0 flex-1 basis-56 font-medium break-words">{c.name || "Campaign"}</span>
+                <span className="text-muted-foreground tabular-nums">{countsLine(c)}</span>
+                {c.createdAt && <span className="text-xs text-muted-foreground">{dateTime.format(new Date(c.createdAt))}</span>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {wa.recentInbound.length > 0 && (
+        <section aria-label="Latest replies" className="@container grid grid-cols-[minmax(0,1fr)] gap-3">
+          <h3 className="text-base font-semibold">Latest replies</h3>
+          <Replies rows={wa.recentInbound.slice(0, 6)} />
+          {wa.recentInbound.length > 6 && (
+            <More title={`${number.format(wa.recentInbound.length - 6)} older replies`}>
+              <Replies rows={wa.recentInbound.slice(6)} />
+            </More>
+          )}
+        </section>
+      )}
+
+      <FoldList title="Setup">
+        <Fold
+          icon={MessageCircle}
+          title="Sending phone"
+          hint={account.connected ? phones.join(", ") || "Linked" : account.known ? "Needs setup" : "Not known"}
+          open={!account.connected}
+        >
+          <WhatsAppLinkCard projectId={project.id} account={account} toolUrl={TOOL_URL} />
+        </Fold>
+      </FoldList>
     </div>
   );
 }
 
-function initials(name: string): string {
-  return (
-    name
-      .split(/\s+/)
-      .map((w) => w[0])
-      .filter(Boolean)
-      .slice(0, 2)
-      .join("")
-      .toUpperCase() || "?"
-  );
-}
+/** "Sending: 12 of 30 sent, 3 replies, 1 failed" */
+const countsLine = (c: WaCampaign) =>
+  `${STATUS[(c.status ?? "").toLowerCase()] ?? c.status}: ${[
+    `${number.format(c.sent)} of ${number.format(c.total)} sent`,
+    c.replied > 0 && plural(c.replied, "reply", "replies"),
+    c.failed > 0 && `${number.format(c.failed)} failed`,
+  ]
+    .filter(Boolean)
+    .join(", ")}`;
 
-/** A sample rendered to look like an outgoing WhatsApp chat (green header, chat wallpaper, sent bubble). */
-function WhatsAppChatPreview({ name, phone, text }: { name: string; phone: string | null; text: string }) {
+/** One version of one campaign, opened: why it stopped, how far the sending is, the messages, then the fine print. */
+function Campaign({ item, campaign, dashboard }: { item: WhatsAppCampaign; campaign: WaCampaign | null; dashboard: string }) {
+  const refused = item.approval && !item.approval.open && !["yes", "feedback"].includes(item.approval.answer);
   return (
-    <div className="overflow-hidden rounded-xl border shadow-sm">
-      <div className="flex items-center gap-2 bg-[#008069] px-3 py-2 text-white">
-        <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-white/25 text-xs font-semibold">
-          {initials(name)}
-        </div>
-        <div className="min-w-0">
-          <div className="truncate text-sm leading-tight font-medium">{name}</div>
-          {phone && <div className="truncate text-[11px] leading-tight text-white/80">+{phone}</div>}
-        </div>
-      </div>
-      <div className="min-h-28 bg-[#efeae2] px-3 py-3 dark:bg-[#0b141a]">
-        <div className="ml-auto max-w-[88%] rounded-lg rounded-tr-sm bg-[#d9fdd3] px-2.5 py-1.5 text-[13px] leading-snug text-[#111b21] shadow-sm dark:bg-[#005c4b] dark:text-[#e9edef]">
-          <span className="whitespace-pre-wrap">{text}</span>
-          <span className="mt-0.5 flex items-center justify-end gap-0.5 text-[10px] text-[#667781] dark:text-[#8696a0]">
-            now <CheckCheck className="size-3 text-[#53bdeb]" aria-hidden />
-          </span>
-        </div>
-      </div>
-    </div>
-  );
-}
+    <>
+      {item.approval?.open ? (
+        <Notice title="These messages wait for your approval" action={{ href: dashboard, label: "Answer on the Dashboard" }}>
+          Nothing is sent until you approve them.
+        </Notice>
+      ) : (
+        item.lastError && (
+          <p className="max-w-[75ch] leading-relaxed">
+            {refused
+              ? "The messages were not approved, so nothing was sent."
+              : (explainFailure(item.lastError, "whatsapp")?.reason ?? "This step stopped. The exact message is under Technical details.")}
+          </p>
+        )
+      )}
 
-function StatusBadge({ status }: { status: string | null }) {
-  const s = (status ?? "").toLowerCase();
-  const tone =
-    s === "running"
-      ? "bg-emerald-500/15 text-emerald-700"
-      : s === "paused"
-        ? "bg-amber-500/15 text-amber-800"
-        : s === "completed"
-          ? "bg-blue-500/15 text-blue-700"
-          : "bg-muted text-muted-foreground";
-  return <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium capitalize", tone)}>{status || "—"}</span>;
-}
+      {campaign && (
+        <div className="grid gap-1">
+          <h6 className="font-semibold">What happened</h6>
+          <p className="tabular-nums">{countsLine(campaign)}</p>
+          {(campaign.status ?? "").toLowerCase() === "paused" && (
+            <p className="text-muted-foreground">
+              Usually the day&apos;s limit is reached; the rest goes out in the next sending hours.
+            </p>
+          )}
+        </div>
+      )}
 
-/** Real campaigns (drafts hidden) as cards with a status badge and a send-progress bar. */
-function CampaignCards({ campaigns }: { campaigns: WhatsAppView["campaigns"] }) {
-  const shown = campaigns.filter((c) => ["running", "paused", "completed"].includes((c.status ?? "").toLowerCase()));
-  return (
-    <div className="grid gap-2">
-      {shown.map((c, i) => {
-        const pct = c.total ? Math.round((c.sent / c.total) * 100) : 0;
-        const paused = (c.status ?? "").toLowerCase() === "paused";
-        return (
-          <div key={c.reference ?? i} className="grid gap-2 rounded-xl border p-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="truncate font-medium">{c.name || c.reference || "Campaign"}</span>
-              <StatusBadge status={c.status} />
-              {c.createdAt && (
-                <span className="ml-auto text-xs whitespace-nowrap text-muted-foreground">
-                  {dateTime.format(new Date(c.createdAt))}
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-3">
-              <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted" aria-hidden>
-                <div className="h-full rounded-full bg-emerald-600" style={{ width: `${Math.min(100, pct)}%` }} />
-              </div>
-              <span className="text-xs whitespace-nowrap tabular-nums text-muted-foreground">
-                {number.format(c.sent)} / {number.format(c.total)} sent
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-              <span>{number.format(c.replied)} replies</span>
-              {c.failed > 0 && <span className="text-amber-700">{number.format(c.failed)} failed</span>}
-              {paused && <span>Paused at the daily cap — resumes in the next sending window (09:30–17:30 IST)</span>}
-            </div>
+      {item.samples.length > 0 && (
+        <section className="grid grid-cols-[minmax(0,1fr)] gap-3">
+          <div>
+            <h6 className="font-semibold">The messages</h6>
+            <p className="text-muted-foreground">Everyone gets their own message. These are examples.</p>
           </div>
-        );
-      })}
-    </div>
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-3 @xl:grid-cols-2 @4xl:grid-cols-3">
+            {item.samples.map((s, i) => (
+              <Chat key={i} name={s.name || s.phone || "Example"} phone={s.phone}>
+                <Bubble ours>{s.text}</Bubble>
+              </Chat>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <More title="Technical details">
+        <Facts
+          facts={[
+            { label: "Task", value: item.taskId },
+            { label: "Reference", value: item.reference },
+            { label: "Status in the WhatsApp tool", value: campaign?.status },
+          ]}
+        />
+        {item.approval?.reason && <p className="break-words text-muted-foreground">Note with the answer: {item.approval.reason}</p>}
+        {item.lastError && <p className="break-words text-muted-foreground">{item.lastError}</p>}
+        <StepsTimeline steps={item.steps} />
+      </More>
+    </>
   );
 }
 
-/** Each reply shown as a WhatsApp conversation: the message we sent, then the contact's reply. */
-function ReplyConversations({ rows }: { rows: WhatsAppView["recentInbound"] }) {
+/** Each reply as a conversation: the message we sent, then what the person wrote back. */
+function Replies({ rows }: { rows: WaInbound[] }) {
   return (
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-3 @xl:grid-cols-2 @4xl:grid-cols-3">
       {rows.map((r, i) => (
-        <div key={i} className="overflow-hidden rounded-xl border shadow-sm">
-          <div className="flex items-center gap-2 bg-[#008069] px-3 py-2 text-white">
-            <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-white/25 text-xs font-semibold">
-              {initials(r.contactName || r.phone || "?")}
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-sm leading-tight font-medium">{r.contactName || r.phone || "Contact"}</div>
-              {r.phone && <div className="truncate text-[11px] leading-tight text-white/80">+{r.phone}</div>}
-            </div>
-          </div>
-          <div className="grid gap-2 bg-[#efeae2] px-3 py-3 dark:bg-[#0b141a]">
-            {r.sentText && (
-              <div className="ml-auto max-w-[88%] rounded-lg rounded-tr-sm bg-[#d9fdd3] px-2.5 py-1.5 text-[12px] leading-snug text-[#111b21] shadow-sm dark:bg-[#005c4b] dark:text-[#e9edef]">
-                <span className="line-clamp-4 whitespace-pre-wrap">{r.sentText}</span>
-                <span className="mt-0.5 flex items-center justify-end gap-0.5 text-[10px] text-[#667781] dark:text-[#8696a0]">
-                  you <CheckCheck className="size-3 text-[#53bdeb]" aria-hidden />
-                </span>
-              </div>
-            )}
-            <div className="mr-auto max-w-[88%] rounded-lg rounded-tl-sm bg-white px-2.5 py-1.5 text-[13px] leading-snug text-[#111b21] shadow-sm dark:bg-[#202c33] dark:text-[#e9edef]">
-              <span className="whitespace-pre-wrap font-medium">{r.text || "—"}</span>
-              <span className="mt-0.5 block text-[10px] text-[#667781] dark:text-[#8696a0]">their reply</span>
-            </div>
-          </div>
-        </div>
+        <Chat key={i} name={r.contactName || r.phone || "Contact"} phone={r.phone}>
+          {r.sentText && (
+            <Bubble ours>
+              <span className="line-clamp-4">{r.sentText}</span>
+            </Bubble>
+          )}
+          <Bubble>{r.text || "—"}</Bubble>
+        </Chat>
       ))}
+    </div>
+  );
+}
+
+const initials = (name: string) =>
+  name
+    .split(/\s+/)
+    .map((w) => w[0])
+    .filter(Boolean)
+    .slice(0, 2)
+    .join("")
+    .toUpperCase() || "?";
+
+/** Looks like the chat on a phone, so nobody has to imagine how a message arrives. */
+function Chat({ name, phone, children }: { name: string; phone: string | null; children: React.ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border">
+      <div className="flex items-center gap-2 bg-[#008069] px-3 py-2 text-white">
+        <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-white/25 text-xs font-semibold" aria-hidden>
+          {initials(name)}
+        </span>
+        <div className="min-w-0">
+          <p className="truncate text-sm leading-tight font-medium">{name}</p>
+          {phone && phone !== name && <p className="truncate text-xs leading-tight text-white/90">+{phone.replace(/^\+/, "")}</p>}
+        </div>
+      </div>
+      <div className="grid flex-1 content-start gap-2 bg-[#efeae2] p-3 dark:bg-[#0b141a]">{children}</div>
+    </div>
+  );
+}
+
+function Bubble({ ours, children }: { ours?: boolean; children: React.ReactNode }) {
+  return (
+    <div
+      className={cn(
+        "max-w-[88%] rounded-lg px-2.5 py-1.5 text-sm leading-snug break-words whitespace-pre-wrap text-[#111b21] shadow-sm dark:text-[#e9edef]",
+        ours
+          ? "justify-self-end rounded-tr-sm bg-[#d9fdd3] dark:bg-[#005c4b]"
+          : "justify-self-start rounded-tl-sm bg-white dark:bg-[#202c33]"
+      )}
+    >
+      {children}
+      {ours && <CheckCheck className="mt-0.5 ml-auto size-3.5 text-[#53bdeb]" aria-hidden />}
     </div>
   );
 }
