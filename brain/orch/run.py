@@ -137,6 +137,16 @@ def start_human_task(run: dict, task: dict) -> dict:
     return decision
 
 
+def latest_answer(decisions: list[dict], task: dict) -> dict | None:
+    """
+    The answer to what this task is waiting for NOW: its newest question of that kind, once answered. While the
+    newest one is open, an older answer never counts (live, quickicp-main 2026-12-21: a task that failed again
+    after 'retry' was retried on that old answer in every step, so no other task ever ran).
+    """
+    mine = [d for d in decisions if d["task_row_id"] == task["id"] and d["kind"] == task["waiting_for"]]
+    return mine[-1] if mine and mine[-1]["status"] == "answered" else None
+
+
 def apply_answers(run: dict) -> list[str]:
     """Apply every answered decision a waiting task is waiting for. Returns what was applied."""
     applied = []
@@ -144,11 +154,9 @@ def apply_answers(run: dict) -> list[str]:
     for task in get_tasks(run["id"]):
         if task["status"] != "waiting_human" or task["waiting_for"] not in HUMAN_KINDS:
             continue
-        answered = [d for d in decisions if d["task_row_id"] == task["id"] and d["kind"] == task["waiting_for"]
-                    and d["status"] == "answered"]
-        if not answered:
+        d = latest_answer(decisions, task)
+        if not d:
             continue
-        d = answered[-1]
         note = {"answer": d["answer"], "note": d["reason"], "decided_by": d["decided_by"], "decision_id": d["id"]}
         if d["answer"] == "stop":
             update_task(task["id"], status="stopped", waiting_for=None, last_error=f"stopped by {d['decided_by']}: "
@@ -209,11 +217,9 @@ def apply_task_failed(run: dict) -> list[str]:
     for task in get_tasks(run["id"]):
         if task["status"] != "waiting_human" or task["waiting_for"] != "task_failed":
             continue
-        answered = [d for d in decisions if d["task_row_id"] == task["id"] and d["kind"] == "task_failed"
-                    and d["status"] == "answered"]
-        if not answered:
+        d = latest_answer(decisions, task)
+        if not d:
             continue
-        d = answered[-1]
         note = {"answer": d["answer"], "note": d["reason"], "decided_by": d["decided_by"], "decision_id": d["id"]}
         if d["answer"] == "retry":
             update_task(task["id"], status="running", waiting_for=None, attempts=task["attempts"] + 1)
@@ -236,8 +242,7 @@ def tool_task_to_resume(run: dict) -> dict | None:
         if task["status"] == "running":
             return task
         if task["status"] == "waiting_human" and task["waiting_for"] in TOOL_DECISION_KINDS:
-            mine = [d for d in decisions if d["task_row_id"] == task["id"] and d["kind"] == task["waiting_for"]]
-            if mine and mine[-1]["status"] == "answered":
+            if latest_answer(decisions, task):
                 return task
     return None
 
@@ -442,7 +447,9 @@ def until_wait_stop(summary: dict) -> str | None:
         return f"next would buy data ({summary['blocked_paid']}): run it without --until-wait"
     if summary["human_started"]:
         return f"{summary['started']} needs a person (decision opened)"
-    if summary["tool_kind"] in ("waiting", "failed"):
+    if summary["tool_kind"] == "failed":
+        return None                      # its question is open; the tasks that do not depend on it go on
+    if summary["tool_kind"] == "waiting":
         return "a tool task needs a human decision"
     if summary["tool_kind"] == "running":
         return "a tool is still running (run again later)"

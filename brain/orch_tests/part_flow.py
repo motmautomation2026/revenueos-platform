@@ -106,6 +106,7 @@ def selftest_5a() -> bool:
                until_wait_stop({**base, "run_status": "done"}) == "run is done"
                and "buy data" in until_wait_stop({**base, "blocked_paid": "T9"})
                and "a tool task needs a human" in until_wait_stop({**base, "tool_kind": "waiting", "tool": "x"})
+               and until_wait_stop({**base, "tool_kind": "failed", "tool": "x"}) is None
                and "still running" in until_wait_stop({**base, "tool_kind": "running", "tool": "x"})
                and "nothing left" in until_wait_stop(base))
         expect("U8 keep going after progress with no human needed (answer applied / tool done)",

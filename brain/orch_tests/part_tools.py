@@ -186,6 +186,36 @@ def selftest_tools() -> bool:
         cmd_run(customer, "2027-08")
         expect("S8 retry -> new search, done with 4", fake.calls["search"] == 2 and t1(run)["status"] == "done")
 
+        # S8b. it fails AGAIN after 'retry': the old answer is used once, and the other task still runs
+        def wo(task_id):
+            return {"work_order_id": f"WO-{task_id}", "task_id": task_id, "agent": "QuickICP", "output_type": "accounts",
+                    "task_type": "data_build", "week": 1, "depends_on": [], "instructions": ["test"],
+                    "target": "4 accounts"}
+        run, _ = load_run(customer, "2027-12", [wo("T1"), wo("T2")], {"month": "Month 1", "revenue_analysis": {}}, {},
+                          True, {**proof, "work_orders_count": 2})
+        runs.append(run)
+        ran = []
+
+        def failing_first(ctx, tools):
+            ran.append(ctx.task["task_id"])
+            if ctx.task["task_id"] == "T1":
+                raise ToolError("STOPPED: no phone number.")
+            return RunnerResult.done(4, 4, {}, "ok")
+        entry = WIRED_RUNNERS["quickicp_accounts"]
+        WIRED_RUNNERS["quickicp_accounts"] = (failing_first, lambda ctx: None)
+        try:
+            cmd_run(customer, "2027-12")
+            cmd_answer(customer, kinds(run, "task_failed")[0]["id"], "retry", "try again")
+            for _ in range(3):
+                cmd_run(customer, "2027-12")
+            t1_row, t2_row = get_tasks(run["id"])
+            questions = [d["status"] for d in kinds(run, "task_failed")]
+            expect("S8b failed again after 'retry': retried once, a new question is open, the other task ran",
+                   ran == ["T1", "T1", "T2"] and questions == ["answered", "open"]
+                   and t1_row["waiting_for"] == "task_failed" and t2_row["status"] == "done")
+        finally:
+            WIRED_RUNNERS["quickicp_accounts"] = entry
+
         # S9. run lock
         fake = FakeAccountsTools(existing=existing(5))
         run = new_run("2027-09", "5 accounts", fake)
