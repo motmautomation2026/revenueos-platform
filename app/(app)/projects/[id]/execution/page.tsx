@@ -190,7 +190,12 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
         )}
       </div>
 
-      <WhereThingsStand totals={totals} plan={view.plan} />
+      <WhereThingsStand
+        totals={totals}
+        plan={view.plan}
+        waiting={waiting}
+        startNeeded={startNeeded}
+      />
 
       {channelsCard}
 
@@ -259,7 +264,7 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
           value={number.format(view.counts.done)}
           of={number.format(view.counts.total)}
           percent={percentDone}
-          note={`${percentDone}% of this month plan`}
+          note={`${percentDone}% of this month's work`}
         />
         {waiting > 0 ? (
           <a
@@ -438,24 +443,36 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
 }
 
 /**
- * One plain-English line at the top of the Dashboard so a non-technical viewer knows where things
- * stand before any of the detail below. Built only from confirmed tool numbers (lib/brain/totals.ts);
- * renders nothing when there is nothing yet to report.
+ * The Dashboard's hero: one plain-English paragraph so a non-technical viewer knows where things stand
+ * before any of the detail below, and — most important — a clear "something needs you" prompt that jumps
+ * to it. Activity is built only from confirmed tool numbers (lib/brain/totals.ts). Renders nothing when
+ * there is neither anything to report nor anything waiting.
  */
-function WhereThingsStand({ totals, plan }: { totals: CustomerTotals | null; plan: ExecutionView["plan"] }) {
-  if (!totals) return null;
+function WhereThingsStand({
+  totals,
+  plan,
+  waiting,
+  startNeeded,
+}: {
+  totals: CustomerTotals | null;
+  plan: ExecutionView["plan"];
+  waiting: number;
+  startNeeded: boolean;
+}) {
+  if (!totals && waiting === 0) return null;
   const n = (v: number) => number.format(v);
   const join = (parts: string[]) =>
     parts.length <= 1 ? parts[0] ?? "" : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 
   const found: string[] = [];
-  if (totals.leads.companies) found.push(`${n(totals.leads.companies)} ${totals.leads.companies === 1 ? "company" : "companies"}`);
-  if (totals.leads.people) found.push(`${n(totals.leads.people)} ${totals.leads.people === 1 ? "person" : "people"}`);
-
   const sent: string[] = [];
-  if (totals.email.sent) sent.push(`${n(totals.email.sent)} ${totals.email.sent === 1 ? "email" : "emails"}`);
-  if (totals.calls.total) sent.push(`${n(totals.calls.total)} ${totals.calls.total === 1 ? "call" : "calls"}`);
-  if (totals.whatsapp.sent) sent.push(`${n(totals.whatsapp.sent)} WhatsApp ${totals.whatsapp.sent === 1 ? "message" : "messages"}`);
+  if (totals) {
+    if (totals.leads.companies) found.push(`${n(totals.leads.companies)} ${totals.leads.companies === 1 ? "company" : "companies"}`);
+    if (totals.leads.people) found.push(`${n(totals.leads.people)} ${totals.leads.people === 1 ? "person" : "people"}`);
+    if (totals.email.sent) sent.push(`${n(totals.email.sent)} ${totals.email.sent === 1 ? "email" : "emails"}`);
+    if (totals.calls.total) sent.push(`${n(totals.calls.total)} ${totals.calls.total === 1 ? "call" : "calls"}`);
+    if (totals.whatsapp.sent) sent.push(`${n(totals.whatsapp.sent)} WhatsApp ${totals.whatsapp.sent === 1 ? "message" : "messages"}`);
+  }
 
   const clauses: string[] = [];
   if (found.length) clauses.push(`found ${join(found)}`);
@@ -464,21 +481,36 @@ function WhereThingsStand({ totals, plan }: { totals: CustomerTotals | null; pla
   const activity = clauses.length ? `So far your campaign has ${join(clauses)}.` : "Your campaign is getting started.";
 
   return (
-    <section aria-label="Where things stand" className="grid gap-1.5 rounded-xl border bg-muted/30 p-4">
-      <p className="text-sm leading-relaxed">
-        <span className="font-semibold">Where things stand. </span>
-        {activity}
-        {totals.interested > 0 && (
-          <>
-            {" "}
-            {n(totals.interested)} {totals.interested === 1 ? "person is" : "people are"} interested.
-          </>
+    <section aria-label="Where things stand" className="grid gap-3 rounded-xl border bg-muted/30 p-4">
+      <div className="grid gap-1.5">
+        {totals && (
+          <p className="text-sm leading-relaxed">
+            <span className="font-semibold">Where things stand. </span>
+            {activity}
+            {totals.interested > 0 && (
+              <>
+                {" "}
+                {n(totals.interested)} {totals.interested === 1 ? "person is" : "people are"} interested.
+              </>
+            )}
+          </p>
         )}
-      </p>
-      {plan.target != null && (
-        <p className="text-sm text-muted-foreground">
-          This month&apos;s goal: {n(plan.target)} {plan.goalUnit}.
-        </p>
+        {plan.target != null && (
+          <p className="text-sm text-muted-foreground">
+            This month&apos;s goal: {n(plan.target)} {plan.goalUnit}.
+          </p>
+        )}
+      </div>
+
+      {waiting > 0 && (
+        <a
+          href={startNeeded ? "#paid-step" : "#decisions"}
+          className="inline-flex w-fit items-center gap-2 rounded-lg border border-amber-500/60 bg-amber-500/10 px-3 py-2 text-sm font-medium text-amber-900 outline-none hover:bg-amber-500/15 focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          <Hand className="size-4 shrink-0" aria-hidden />
+          {waiting === 1 ? "1 thing needs you" : `${n(waiting)} things need you`} — take a look
+          <ArrowDown className="size-3.5 shrink-0" aria-hidden />
+        </a>
       )}
     </section>
   );
