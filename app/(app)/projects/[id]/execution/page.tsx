@@ -481,7 +481,7 @@ function WhereThingsStand({
   if (found.length) clauses.push(`found ${join(found)}`);
   if (sent.length) clauses.push(`sent ${join(sent)}`);
 
-  const activity = clauses.length ? `So far your campaign has ${join(clauses)}.` : "Your campaign is getting started.";
+  const activity = clauses.length ? `So far your campaign has ${clauses.join(", and ")}.` : "Your campaign is getting started.";
 
   return (
     <section aria-label="Where things stand" className="grid gap-3 rounded-xl border bg-muted/30 p-4">
@@ -569,50 +569,61 @@ function ManagerNoteCard({ note }: { note: NonNullable<ExecutionView["managerNot
         </p>
       )}
 
-      {note.channels.length > 0 && (
-        <ul className="grid gap-1.5 text-sm">
-          {note.channels.map((c) => (
-            <li key={c.channel} className="grid gap-0.5">
-              <span>
-                <span className="font-medium">{c.channel}:</span>{" "}
-                {c.winner ? `keeping version ${c.winner} (works best so far)` : "still testing — no best version yet"}
-                {c.why && <span className="text-muted-foreground"> ({c.why})</span>}
-              </span>
-              {c.nextChange && <span className="text-muted-foreground">Trying this week: {c.nextChange}</span>}
-            </li>
-          ))}
-        </ul>
-      )}
+      {(note.channels.length > 0 || note.campaigns.length > 0 || note.ladder.length > 0 || note.listClean.length > 0) && (
+        <details className="group grid gap-3">
+          <summary className="w-fit cursor-pointer list-none text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
+            <span className="group-open:hidden">Show the per-campaign detail</span>
+            <span className="hidden group-open:inline">Hide the per-campaign detail</span>
+          </summary>
 
-      {note.campaigns.length > 0 && (
-        <ul className="grid gap-1.5 text-sm">
-          {note.campaigns.map((c) => (
-            <li key={c.campaign} className="grid gap-0.5">
-              <span>
-                <span className="font-medium">{c.campaign}:</span> {c.explanation}
-              </span>
-              <span className="text-muted-foreground">
-                Proposed: {c.change}
-                {c.why && ` (${c.why})`}
-                {c.needsPerson ? " · needs your approval" : c.change !== "keep" ? " · the manager does this itself" : ""}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
+          <div className="mt-3 grid gap-3">
+            {note.channels.length > 0 && (
+              <ul className="grid gap-1.5 text-sm">
+                {note.channels.map((c) => (
+                  <li key={c.channel} className="grid gap-0.5">
+                    <span>
+                      <span className="font-medium">{c.channel}:</span>{" "}
+                      {c.winner ? `keeping version ${c.winner} (works best so far)` : "still testing — no best version yet"}
+                      {c.why && <span className="text-muted-foreground"> ({c.why})</span>}
+                    </span>
+                    {c.nextChange && <span className="text-muted-foreground">Trying this week: {c.nextChange}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
 
-      {note.ladder.length > 0 && (
-        <ul className="grid gap-1 text-sm text-muted-foreground">
-          {note.ladder.map((line, i) => (
-            <li key={i}>{line}</li>
-          ))}
-        </ul>
-      )}
+            {note.campaigns.length > 0 && (
+              <ul className="grid gap-1.5 text-sm">
+                {note.campaigns.map((c) => (
+                  <li key={c.campaign} className="grid gap-0.5">
+                    <span>
+                      <span className="font-medium">{c.campaign}:</span> {c.explanation}
+                    </span>
+                    <span className="text-muted-foreground">
+                      Proposed: {c.change}
+                      {c.why && ` (${c.why})`}
+                      {c.needsPerson ? " · needs your approval" : c.change !== "keep" ? " · the manager does this itself" : ""}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
 
-      {note.listClean.length > 0 && (
-        <p className="text-xs text-muted-foreground">
-          Left out of the outreach list: {note.listClean.map((r) => `${number.format(r.count)} ${r.reason}`).join(", ")}.
-        </p>
+            {note.ladder.length > 0 && (
+              <ul className="grid gap-1 text-sm text-muted-foreground">
+                {note.ladder.map((line, i) => (
+                  <li key={i}>{line}</li>
+                ))}
+              </ul>
+            )}
+
+            {note.listClean.length > 0 && (
+              <p className="text-xs text-muted-foreground">
+                Left out of the outreach list: {note.listClean.map((r) => `${number.format(r.count)} ${r.reason}`).join(", ")}.
+              </p>
+            )}
+          </div>
+        </details>
       )}
     </section>
   );
