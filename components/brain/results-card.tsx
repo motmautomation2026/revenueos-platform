@@ -40,7 +40,7 @@ export function ResultsCard({
         />
         {signups && (
           <StatTile
-            label="Sign-ups this month (typed in)"
+            label="Sign-ups this month (you enter these)"
             value={number.format(signups.month)}
             of={target != null ? number.format(target) : undefined}
             percent={target ? Math.round((signups.month / target) * 100) : null}
@@ -66,8 +66,9 @@ export function ResultsCard({
         </>
       )}
       <p className="text-xs text-muted-foreground">
-        Bounced % of sent; open rate (email) and read rate (WhatsApp) and reply rate of delivered. &quot;—&quot; = nothing
-        to count yet. &quot;All campaigns&quot; = weeks sent as one batch before per-campaign batches.
+        How the percentages work: bounced is a share of what was sent; open rate (email), read rate (WhatsApp) and reply
+        rate are shares of what was delivered. &quot;—&quot; means there is nothing to count yet. &quot;All campaigns&quot;
+        covers weeks that were sent as one batch.
       </p>
     </section>
   );

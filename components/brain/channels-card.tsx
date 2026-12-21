@@ -59,6 +59,12 @@ export function ChannelsCard({
         )}
       </div>
 
+      {!editing && (
+        <p className="text-xs text-muted-foreground">
+          The ways your campaign reaches people. A change takes effect from next week&apos;s batch.
+        </p>
+      )}
+
       {planNote && (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm">
           <AlertTriangle className="size-4 shrink-0 text-amber-700" aria-hidden />

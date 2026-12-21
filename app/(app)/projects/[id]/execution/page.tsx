@@ -575,10 +575,10 @@ function ManagerNoteCard({ note }: { note: NonNullable<ExecutionView["managerNot
             <li key={c.channel} className="grid gap-0.5">
               <span>
                 <span className="font-medium">{c.channel}:</span>{" "}
-                {c.winner ? `version ${c.winner} kept` : "no winner yet"}
+                {c.winner ? `keeping version ${c.winner} (works best so far)` : "still testing — no best version yet"}
                 {c.why && <span className="text-muted-foreground"> ({c.why})</span>}
               </span>
-              {c.nextChange && <span className="text-muted-foreground">This week&apos;s test: {c.nextChange}</span>}
+              {c.nextChange && <span className="text-muted-foreground">Trying this week: {c.nextChange}</span>}
             </li>
           ))}
         </ul>
@@ -611,7 +611,7 @@ function ManagerNoteCard({ note }: { note: NonNullable<ExecutionView["managerNot
 
       {note.listClean.length > 0 && (
         <p className="text-xs text-muted-foreground">
-          List clean left out: {note.listClean.map((r) => `${number.format(r.count)} ${r.reason}`).join(", ")}.
+          Left out of the outreach list: {note.listClean.map((r) => `${number.format(r.count)} ${r.reason}`).join(", ")}.
         </p>
       )}
     </section>
