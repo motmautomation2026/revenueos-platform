@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { KeyRound, Mail, MessageCircle, Phone, Globe, FileSearch } from "lucide-react";
+import { CircleCheck, FileSearch, Gauge, Globe, KeyRound, Mail, MessageCircle, Phone } from "lucide-react";
 import { requireProject } from "@/lib/auth";
 import { StepPlaceholder } from "@/components/step-placeholder";
 import { MailboxesCard } from "@/components/brain/mailboxes-card";
@@ -8,7 +8,8 @@ import { CallerCard } from "@/components/brain/caller-card";
 import { AccountStatusCard } from "@/components/brain/account-status-card";
 import { TestCallCard } from "@/components/brain/test-call-card";
 import { EmailTestCard } from "@/components/brain/email-test-card";
-import { ServiceCard, SubSection, type ServiceTone } from "@/components/brain/service-card";
+import { ServiceRow } from "@/components/brain/service-card";
+import { Notice, ToolHeader } from "@/components/brain/tool-page";
 import { ProjectPasswordCard } from "@/components/brain/project-password-card";
 import { LandingCredentialsCard } from "@/components/brain/landing-credentials-card";
 import { PseoCredentialsCard } from "@/components/brain/pseo-credentials-card";
@@ -18,33 +19,20 @@ import { loadChannels } from "@/lib/brain/channels-store";
 import { LANDING_CHANNEL } from "@/lib/checklist-channels";
 import { loadPlanNeeds } from "@/lib/brain/request-store";
 import { loadCaller } from "@/lib/brain/caller-store";
-import { loadAccountStatus, type AccountStatusValue } from "@/lib/brain/account-status";
+import { loadAccountStatus } from "@/lib/brain/account-status";
 import { loadWaCredentials, loadWhatsApp } from "@/lib/brain/whatsapp";
 import { waEnsureAccount } from "@/lib/brain/whatsapp-tool";
 import { loadLandingPage } from "@/lib/brain/landingpage";
 import { loadPseo } from "@/lib/brain/pseo";
-import { brainCustomerFor } from "@/lib/brain/read";
+import { callsReadiness, emailReadiness, whatsappReadiness, type ChannelReadiness } from "@/lib/brain/credentials-view";
+import { effectiveLimit } from "@/lib/sending-limits";
 import { WhatsAppLinkCard } from "../execution/whatsapp/link-card";
 
 export const metadata: Metadata = { title: "Credentials" };
 
 const WA_TOOL_URL = process.env.WHATSAPP_TOOL_URL ?? "https://revenueoswhatsapp.forgegrowth.agency";
 
-/** Account-status value → header pill. */
-function accountPill(status: AccountStatusValue): { label: string; tone: ServiceTone } {
-  switch (status) {
-    case "created":
-      return { label: "Account created", tone: "ok" };
-    case "reused":
-      return { label: "Using existing", tone: "ok" };
-    case "error":
-      return { label: "Error", tone: "error" };
-    default:
-      return { label: "Not created yet", tone: "muted" };
-  }
-}
-
-/** The project's sending credentials, one framed card per TICKED channel. Owner only. */
+/** The project's sending credentials: a row per TICKED channel with how it stands, then the settings. Owner only. */
 export default async function CredentialsPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const { project, user } = await requireProject(id);
@@ -72,170 +60,195 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
   const landingPseo = channels.includes(LANDING_CHANNEL);
 
   const blocked = credentials.reusedReference
-    ? `This project uses an existing email account (${credentials.reusedReference}): add mailboxes on the project that owns it.`
+    ? `This project sends through another project's email account (${credentials.reusedReference}). Add mailboxes there.`
     : !credentials.login
-      ? "Add the client's email on the project's Edit page first: it is the email account's login."
+      ? "Add the customer's email on the project's Edit page first: it is the email account's login."
       : null;
 
-  // Account status (Email + Calls) comes from one read, used by both cards.
-  const accountStatus = email || calls ? await loadAccountStatus(project.id) : null;
-  const caller = calls ? await loadCaller(project.id, project.owner_id) : null;
+  const [accountStatus, caller, wa, lp, ps] = await Promise.all([
+    email || calls ? loadAccountStatus(project.id) : null,
+    calls ? loadCaller(project.id, project.owner_id) : null,
+    // WhatsApp: the same account check + QR flow as the WhatsApp page.
+    whatsapp ? loadWhatsAppAccount(project.id) : null,
+    landingPseo ? loadLandingPage(project.id) : null,
+    landingPseo ? loadPseo(project.id) : null,
+  ]);
+  const sending = email || whatsapp ? await loadSendingLimits(project.id, wa?.reference ?? null) : null;
 
-  // WhatsApp: the same account check + QR flow as the WhatsApp page.
-  const wa = whatsapp ? await loadWhatsApp(project.id) : null;
-  let waCard: React.ReactNode = null;
-  let waTone: { label: string; tone: ServiceTone } = { label: "Not linked", tone: "muted" };
-  if (wa) {
-    const creds = wa.clientReference ? await loadWaCredentials(project.id) : { email: null, password: null };
-    const account = wa.clientReference
-      ? await waEnsureAccount(wa.clientReference, creds.email, creds.password)
-      : { exists: false, known: false, email: null, connected: false, devices: [] };
-    waCard = <WhatsAppLinkCard projectId={project.id} account={account} toolUrl={WA_TOOL_URL} />;
-    waTone = account.connected
-      ? { label: "Phone connected", tone: "ok" }
-      : account.known
-        ? { label: "No phone linked", tone: "warn" }
-        : { label: "Tool unreachable", tone: "muted" };
-  }
+  const emailStatus = emailReadiness({
+    mailboxes: credentials.mailboxes,
+    legacySender: credentials.legacySender,
+    blocked: !!blocked,
+    reused: !!credentials.reusedReference,
+  });
+  const callsStatus = caller?.available ? callsReadiness(caller.view, accountStatus?.calls ?? null) : null;
+  const waStatus = wa ? whatsappReadiness(!!wa.reference, wa.account) : null;
+  const toolStatus = (linked: boolean): ChannelReadiness =>
+    linked ? { state: "ready", line: "Account made" } : { state: "setup", line: "Make the account with one click" };
 
-  // Landing + pSEO (one shared reference + login).
-  const [lp, ps, ref] = landingPseo
-    ? await Promise.all([loadLandingPage(project.id), loadPseo(project.id), brainCustomerFor(project.id)])
-    : [null, null, null];
+  const shown = [
+    email && { name: "Email", ...emailStatus },
+    callsStatus && { name: "AI calls", ...callsStatus },
+    waStatus && { name: "WhatsApp", ...waStatus },
+    lp && { name: "Landing Page", ...toolStatus(lp.linked) },
+    ps && { name: "SEO Pages", ...toolStatus(ps.linked) },
+  ].filter((c) => !!c);
+  const open = shown.filter((c) => c.state === "setup" || c.state === "problem");
 
-  const sending = email || whatsapp ? await loadSendingLimits(project.id, wa?.clientReference ?? null) : null;
-
-  // Email header pill: sending readiness first (a connected mailbox), else the account status.
-  const hasConnectedMailbox = credentials.mailboxes.some((m) => m.status === "connected");
-  const emailTone: { label: string; tone: ServiceTone } = hasConnectedMailbox
-    ? { label: "Ready to send", tone: "ok" }
-    : blocked
-      ? { label: "Needs attention", tone: "warn" }
-      : { label: "No mailbox yet", tone: "muted" };
+  // Whatever is broken, else the first thing to set up: one step at a time on a new project.
+  const startOpen = (name: string) => open.some((c) => c.name === name && c.state === "problem") || open[0]?.name === name;
 
   return (
-    <div className="grid gap-6">
-      <header className="grid gap-1">
-        <h2 className="text-xl font-semibold tracking-tight">Credentials</h2>
-        <p className="max-w-3xl text-sm text-muted-foreground">
-          The accounts your ticked channels send from — one card per service. Passwords are stored encrypted and never
-          shown again. Fewer than the plan needs is fine: the plan uses what is connected.
-        </p>
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-8">
+      <ToolHeader title="Credentials">
+        What your messages and calls are sent from. Passwords are stored encrypted and never shown again.
+      </ToolHeader>
+
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-3 empty:hidden">
+        {open.length > 0 ? (
+          <Notice title={`${list(open.map((c) => c.name))} ${open.length === 1 ? "needs" : "need"} your attention`}>
+            {open.length < shown.length ? "Everything else keeps working in the meantime." : "Finish at least one channel, so that something can be sent."}
+          </Notice>
+        ) : (
+          shown.length > 0 &&
+          shown.every((c) => c.state === "ready") && (
+            <p className="flex items-center gap-2 text-sm font-medium">
+              <CircleCheck className="size-4 text-emerald-700" aria-hidden />
+              Everything is set up.
+            </p>
+          )
+        )}
         {needs && (needs.lines.length > 0 || needs.stale) && (
-          <p role="status" className="max-w-3xl text-sm">
+          <p role="status" className="max-w-[75ch] text-sm">
             {needs.lines.length > 0 && (
               <>
-                <span className="font-medium">Your plan needs</span> {needs.lines.join(", ")}.{" "}
-                <span className="text-muted-foreground">Advice only: the plan runs with what is connected.</span>
+                To reach this month&apos;s target your plan could use{" "}
+                <span className="font-medium">{needs.lines.join(", ")}</span>.{" "}
+                <span className="text-muted-foreground">This is advice: the plan also runs with what is connected.</span>
               </>
             )}
             {needs.stale && <span className="text-muted-foreground"> Updating after your last change…</span>}
           </p>
         )}
-      </header>
+      </div>
 
-      <ProjectPasswordCard projectId={project.id} login={credentials.login || null} />
-
-      {email && (
-        <ServiceCard icon={Mail} name="Email" description="Mailboxes emails are sent from." status={emailTone}>
-          <SubSection step="Details" title="Sending mailboxes" hint="Who emails come from, and the writing style.">
-            <MailboxesCard
-              projectId={project.id}
-              mailboxes={credentials.mailboxes}
-              emailStyle={credentials.emailStyle}
-              login={credentials.login}
-              canConnect={credentials.emailTool}
-              blocked={blocked}
-              legacySender={credentials.legacySender}
-            />
-          </SubSection>
-          {accountStatus?.available && (
-            <SubSection step="Account" title="Tool account" hint="Whether the email account was created on the tool.">
-              <AccountStatusCard projectId={project.id} status={accountStatus} only="email" />
-            </SubSection>
+      <section aria-labelledby="channels" className="grid grid-cols-[minmax(0,1fr)] gap-3">
+        <h3 id="channels" className="text-base font-semibold">
+          Your channels
+        </h3>
+        <div className="divide-y overflow-hidden rounded-xl border">
+          {email && (
+            <ServiceRow icon={<Mail />} name="Email" status={emailStatus} startOpen={startOpen("Email")}>
+              <MailboxesCard
+                projectId={project.id}
+                mailboxes={credentials.mailboxes}
+                emailStyle={credentials.emailStyle}
+                canConnect={credentials.emailTool}
+                blocked={blocked}
+                legacySender={credentials.legacySender}
+              />
+              {emailStatus.state !== "setup" && <EmailTestCard projectId={project.id} />}
+              {accountStatus?.available && (
+                <div className="border-t pt-4">
+                  <AccountStatusCard projectId={project.id} status={accountStatus} only="email" />
+                </div>
+              )}
+            </ServiceRow>
           )}
-          <SubSection step="Test" title="Verify sending" hint="Send a real test email to an address you type.">
-            <EmailTestCard projectId={project.id} />
-          </SubSection>
-        </ServiceCard>
-      )}
 
-      {calls && (
-        <ServiceCard icon={Phone} name="AI calls" description="The calling line and account." status={accountStatus ? accountPill(accountStatus.calls.status) : undefined}>
-          {caller?.available && (
-            <SubSection step="Details" title="Caller line" hint="The number this project's calls come from.">
+          {caller && callsStatus && (
+            <ServiceRow icon={<Phone />} name="AI calls" status={callsStatus} startOpen={startOpen("AI calls")}>
               <CallerCard projectId={project.id} view={caller.view} />
-            </SubSection>
+              {caller.view.ready && (
+                <div className="grid grid-cols-[minmax(0,1fr)] gap-3 border-t pt-4">
+                  <h4 className="text-sm font-medium">Make a test call</h4>
+                  <TestCallCard projectId={project.id} />
+                </div>
+              )}
+              {accountStatus?.available && (
+                <div className="border-t pt-4">
+                  <AccountStatusCard projectId={project.id} status={accountStatus} only="calls" />
+                </div>
+              )}
+            </ServiceRow>
           )}
-          {accountStatus?.available && (
-            <SubSection step="Account" title="Tool account" hint="Whether the calling account was created on the tool.">
-              <AccountStatusCard projectId={project.id} status={accountStatus} only="calls" />
-            </SubSection>
-          )}
-          {caller?.available && (
-            <SubSection step="Test" title="Test call" hint="Dial a number you type to check the line and hear the agent.">
-              <TestCallCard projectId={project.id} />
-            </SubSection>
-          )}
-        </ServiceCard>
-      )}
 
-      {whatsapp && (
-        <ServiceCard icon={MessageCircle} name="WhatsApp" description="The phone messages are sent from." status={waTone}>
-          <SubSection step="Account" title="Connect a phone" hint="Scan the QR with WhatsApp to link this project's number.">
-            {waCard}
-          </SubSection>
-        </ServiceCard>
-      )}
+          {wa && waStatus && (
+            <ServiceRow icon={<MessageCircle />} name="WhatsApp" status={waStatus} startOpen={startOpen("WhatsApp")}>
+              {wa.reference ? (
+                <WhatsAppLinkCard projectId={project.id} account={wa.account} toolUrl={WA_TOOL_URL} />
+              ) : (
+                <p className="text-sm">Start execution on the Dashboard first. Then you can link the phone here.</p>
+              )}
+            </ServiceRow>
+          )}
 
-      {landingPseo && (
-        <>
-          <ServiceCard
-            icon={Globe}
-            name="Landing Page"
-            description="The account that builds and publishes landing pages."
-            status={lp?.linked ? { label: "Account ready", tone: "ok" } : { label: "No account yet", tone: "muted" }}
-          >
-            <SubSection step="Account" title="Tool account" hint="Created from this project's email + password.">
+          {lp && (
+            <ServiceRow icon={<Globe />} name="Landing Page" status={toolStatus(lp.linked)} startOpen={startOpen("Landing Page")}>
               <LandingCredentialsCard
                 projectId={project.id}
-                linked={!!lp?.linked}
-                accountEmail={lp?.accountEmail ?? null}
+                linked={lp.linked}
+                accountEmail={lp.accountEmail}
                 login={credentials.login || null}
-                clientReference={ref}
               />
-            </SubSection>
-          </ServiceCard>
+            </ServiceRow>
+          )}
 
-          <ServiceCard
-            icon={FileSearch}
-            name="pSEO"
-            description="The account that builds programmatic SEO pages."
-            status={ps?.linked ? { label: "Account ready", tone: "ok" } : { label: "No account yet", tone: "muted" }}
-          >
-            <SubSection step="Account" title="Tool account" hint="Created from this project's email + password.">
+          {ps && (
+            <ServiceRow icon={<FileSearch />} name="SEO Pages" status={toolStatus(ps.linked)} startOpen={startOpen("SEO Pages")}>
               <PseoCredentialsCard
                 projectId={project.id}
-                linked={!!ps?.linked}
-                accountEmail={ps?.accountEmail ?? null}
+                linked={ps.linked}
+                accountEmail={ps.accountEmail}
                 login={credentials.login || null}
-                clientReference={ref}
               />
-            </SubSection>
-          </ServiceCard>
-        </>
-      )}
+            </ServiceRow>
+          )}
+        </div>
+      </section>
 
-      {sending?.available && (
-        <SendingLimitsCard
-          projectId={project.id}
-          limits={sending.limits}
-          email={sending.email}
-          whatsapp={sending.whatsapp}
-          showEmail={email}
-          showWhatsApp={whatsapp}
-        />
-      )}
+      <section aria-labelledby="settings" className="grid grid-cols-[minmax(0,1fr)] gap-3">
+        <h3 id="settings" className="text-base font-semibold">
+          Settings
+        </h3>
+        <div className="divide-y overflow-hidden rounded-xl border">
+          {sending?.available && (
+            <ServiceRow
+              icon={<Gauge />}
+              name="Sending limits"
+              line={[
+                email && `${sending.email.perDay} emails per mailbox`,
+                whatsapp && `${effectiveLimit(sending.limits.whatsapp_per_phone_day, sending.whatsapp)} WhatsApp messages per phone`,
+              ]
+                .filter(Boolean)
+                .join(" and ")
+                .concat(" a day")}
+            >
+              <SendingLimitsCard
+                projectId={project.id}
+                limits={sending.limits}
+                email={sending.email}
+                whatsapp={sending.whatsapp}
+                showEmail={email}
+                showWhatsApp={whatsapp}
+              />
+            </ServiceRow>
+          )}
+          <ServiceRow icon={<KeyRound />} name="Login and password" line={credentials.login || "The customer's email is missing"}>
+            <ProjectPasswordCard projectId={project.id} login={credentials.login || null} />
+          </ServiceRow>
+        </div>
+      </section>
     </div>
   );
+}
+
+/** "Email, AI calls and WhatsApp" */
+const list = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]);
+
+async function loadWhatsAppAccount(projectId: string) {
+  const { clientReference: reference } = await loadWhatsApp(projectId);
+  if (!reference) return { reference, account: { exists: false, known: false, email: null, connected: false, devices: [] } };
+  const creds = await loadWaCredentials(projectId);
+  return { reference, account: await waEnsureAccount(reference, creds.email, creds.password) };
 }

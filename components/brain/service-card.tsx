@@ -1,88 +1,62 @@
-import type { LucideIcon } from "lucide-react";
+"use client";
+
+import { useState } from "react";
+import { ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleHelp, type LucideIcon } from "lucide-react";
+import { READINESS_LABEL, type ChannelReadiness, type Readiness } from "@/lib/brain/credentials-view";
 import { cn } from "@/lib/utils";
 
-// Layout-only shell for the Credentials page: one framed card per service (Email, AI calls, WhatsApp,
-// Landing Page, pSEO), each with the SAME labelled rows inside — Details → Account → Test — so every
-// channel reads identically. No hooks: these render on the server and wrap the existing client cards.
+// The Credentials page's rows: one line per channel or setting with how it stands, opened in place. What is inside
+// has no frame of its own.
 
-export type ServiceTone = "ok" | "warn" | "error" | "muted";
-
-const PILL: Record<ServiceTone, string> = {
-  ok: "bg-emerald-500/15 text-emerald-800 dark:text-emerald-400",
-  warn: "bg-amber-500/20 text-amber-900 dark:text-amber-300",
-  error: "bg-destructive/15 text-destructive",
-  muted: "bg-muted text-muted-foreground",
+const STATE: Record<Readiness, { icon: LucideIcon; tone: string }> = {
+  ready: { icon: CircleCheck, tone: "text-emerald-700" },
+  setup: { icon: CircleDashed, tone: "text-amber-800" },
+  problem: { icon: CircleAlert, tone: "text-destructive" },
+  unknown: { icon: CircleHelp, tone: "text-muted-foreground" },
 };
 
-const DOT: Record<ServiceTone, string> = {
-  ok: "bg-emerald-500",
-  warn: "bg-amber-500",
-  error: "bg-destructive",
-  muted: "bg-muted-foreground/50",
-};
-
-export function ServiceCard({
-  icon: Icon,
+export function ServiceRow({
+  icon,
   name,
-  description,
   status,
+  line,
+  startOpen = false,
   children,
 }: {
-  icon: LucideIcon;
+  /** An element, not a component: a component cannot be passed from the server page. */
+  icon: React.ReactNode;
   name: string;
-  description?: string;
-  status?: { label: string; tone: ServiceTone };
+  status?: ChannelReadiness;
+  /** For a setting, which has no status: its present value. */
+  line?: string;
+  startOpen?: boolean;
   children: React.ReactNode;
 }) {
+  // Only what it was at the start: connecting something must not close the row the person is working in.
+  const [open] = useState(startOpen);
+  const state = status && STATE[status.state];
   return (
-    <section aria-label={name} className="min-w-0 overflow-hidden rounded-2xl border bg-card shadow-sm">
-      <header className="flex flex-wrap items-center gap-3 border-b bg-muted/30 px-5 py-4">
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-          <Icon className="size-4" aria-hidden />
+    <details className="group/service" open={open}>
+      <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3.5 outline-none hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset sm:px-5 [&::-webkit-details-marker]:hidden">
+        <span className="shrink-0 text-muted-foreground [&_svg]:size-5" aria-hidden>
+          {icon}
         </span>
-        <div className="min-w-0 flex-1">
-          <h3 className="font-semibold">{name}</h3>
-          {description && <p className="text-sm text-muted-foreground">{description}</p>}
-        </div>
-        {status && (
-          <span
-            className={cn("inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium", PILL[status.tone])}
-          >
-            <span className={cn("size-1.5 rounded-full", DOT[status.tone])} aria-hidden />
-            {status.label}
+        <span className="min-w-0 flex-1">
+          <span className="block font-semibold">{name}</span>
+          <span className="block text-sm break-words text-muted-foreground">{status?.line ?? line}</span>
+        </span>
+        {state && status && (
+          <span className={cn("flex shrink-0 items-center gap-1.5 text-sm font-medium", state.tone)}>
+            <state.icon className="size-4" aria-hidden />
+            {READINESS_LABEL[status.state]}
           </span>
         )}
-      </header>
-      <div className="grid gap-5 p-5">{children}</div>
-    </section>
-  );
-}
-
-/**
- * One labelled step inside a ServiceCard. The `step` is the small chip ("Details" / "Account" / "Test");
- * the child is the existing card/control for that step, which keeps its own border.
- */
-export function SubSection({
-  step,
-  title,
-  hint,
-  children,
-}: {
-  step: string;
-  title: string;
-  hint?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="grid min-w-0 gap-3">
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
-          {step}
-        </span>
-        <span className="text-sm font-semibold">{title}</span>
-        {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
-      </div>
-      {children}
-    </div>
+        <ChevronRight
+          className="size-4 shrink-0 text-muted-foreground transition-transform group-open/service:rotate-90 motion-reduce:transition-none"
+          aria-hidden
+        />
+      </summary>
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-6 border-t bg-muted/15 px-4 py-5 sm:px-5">{children}</div>
+    </details>
   );
 }

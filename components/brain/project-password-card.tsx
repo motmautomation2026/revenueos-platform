@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { KeyRound, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,7 +17,6 @@ import { changeProjectPassword } from "@/app/(app)/projects/[id]/credentials/act
  */
 export function ProjectPasswordCard({ projectId, login }: { projectId: string; login: string | null }) {
   const router = useRouter();
-  const [open, setOpen] = useState(false);
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
@@ -27,7 +26,6 @@ export function ProjectPasswordCard({ projectId, login }: { projectId: string; l
     setPassword("");
     setConfirm("");
     setError(null);
-    setOpen(false);
   };
 
   const submit = async () => {
@@ -58,76 +56,51 @@ export function ProjectPasswordCard({ projectId, login }: { projectId: string; l
   };
 
   return (
-    <section aria-label="Project password" className="grid gap-4 rounded-2xl border bg-card p-5 shadow-sm">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-          <KeyRound className="size-4" aria-hidden />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h3 className="font-semibold">Project password</h3>
-          <p className="text-sm text-muted-foreground">
-            The login every tool uses.{" "}
-            {login ? (
-              <>
-                Account login: <span className="font-medium text-foreground">{login}</span>.
-              </>
-            ) : (
-              <>Add the customer&apos;s email on the Edit page first — it is the login.</>
-            )}
-          </p>
-        </div>
-        {!open && (
-          <Button variant="outline" onClick={() => setOpen(true)}>
-            Change password
-          </Button>
-        )}
+    <section aria-label="Login and password" className="grid grid-cols-[minmax(0,1fr)] gap-4">
+      <p className="max-w-[75ch] text-sm">
+        {login ? (
+          <>
+            One login opens this project in every tool: <span className="font-medium break-all">{login}</span>.
+          </>
+        ) : (
+          "Add the customer's email on the project's Edit page first: it is the login."
+        )}{" "}
+        A new password replaces the old one everywhere. Tell the customer, because it is never shown here again.
+      </p>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <FormField id="new-password" label="New password" hint="At least 8 characters.">
+          <Input
+            id="new-password"
+            type="password"
+            autoComplete="new-password"
+            value={password}
+            disabled={busy}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              setError(null);
+            }}
+          />
+        </FormField>
+        <FormField id="confirm-password" label="Confirm new password" error={error ?? undefined}>
+          <Input
+            id="confirm-password"
+            type="password"
+            autoComplete="new-password"
+            value={confirm}
+            disabled={busy}
+            onChange={(e) => {
+              setConfirm(e.target.value);
+              setError(null);
+            }}
+          />
+        </FormField>
       </div>
-
-      {open && (
-        <div className="grid gap-4 border-t pt-4">
-          <p className="text-sm text-muted-foreground">
-            This resets the platform / Landing Page / pSEO sign-in and re-syncs the Email and WhatsApp tools. Tell the
-            customer their new password — it is never shown here again.
-          </p>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <FormField id="new-password" label="New password" hint="At least 8 characters.">
-              <Input
-                id="new-password"
-                type="password"
-                autoComplete="new-password"
-                value={password}
-                disabled={busy}
-                onChange={(e) => {
-                  setPassword(e.target.value);
-                  setError(null);
-                }}
-              />
-            </FormField>
-            <FormField id="confirm-password" label="Confirm new password" error={error ?? undefined}>
-              <Input
-                id="confirm-password"
-                type="password"
-                autoComplete="new-password"
-                value={confirm}
-                disabled={busy}
-                onChange={(e) => {
-                  setConfirm(e.target.value);
-                  setError(null);
-                }}
-              />
-            </FormField>
-          </div>
-          <div className="flex gap-2">
-            <Button disabled={busy || !password || !confirm} onClick={() => void submit()}>
-              {busy && <Loader2 className="animate-spin" aria-hidden />}
-              Change password
-            </Button>
-            <Button variant="ghost" disabled={busy} onClick={reset}>
-              Cancel
-            </Button>
-          </div>
-        </div>
-      )}
+      <div className="flex gap-2">
+        <Button disabled={busy || !password || !confirm} onClick={() => void submit()}>
+          {busy && <Loader2 className="animate-spin" aria-hidden />}
+          Change password
+        </Button>
+      </div>
     </section>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCircle2, ChevronDown, Loader2, PhoneCall, TriangleAlert } from "lucide-react";
+import { CheckCircle2, Loader2, PhoneCall, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FormField } from "@/components/form-field";
@@ -12,10 +12,9 @@ import { cn } from "@/lib/utils";
 /**
  * Test call to a contact the person types in — their own name and number, with no QuickICP lead and no
  * run. It dials once through this project's calling account; with "real agent" on it talks exactly like
- * the campaign would, so you can hear the agent on your own phone. Collapsed by default; `bare` is only the
- * form, for a page that already has the row that opens it.
+ * the campaign would, so you can hear the agent on your own phone. Only the form: the page has the row around it.
  */
-export function TestCallCard({ projectId, bare }: { projectId: string; bare?: boolean }) {
+export function TestCallCard({ projectId }: { projectId: string }) {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [useRealScript, setUseRealScript] = useState(true);
@@ -42,19 +41,18 @@ export function TestCallCard({ projectId, bare }: { projectId: string; bare?: bo
     }
   };
 
-  const form = (
-    <div className={cn("grid gap-4", !bare && "border-t p-5")}>
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
       <p className="text-sm text-muted-foreground">
-        No lead data and no run — it dials once through this project&apos;s calling account. Use your own number so you
-        can pick up.
+        Your phone rings once and you hear the AI, exactly as a customer would. Nobody else is called.
       </p>
 
       <div className="grid gap-4 sm:grid-cols-2">
-        <FormField id="test-call-name" label="Name" hint="The agent uses it to greet the person.">
+        <FormField id="test-call-name" label="Name" hint="The AI greets you with it.">
           <Input
             id="test-call-name"
             autoComplete="off"
-            placeholder="e.g. Rameshwar"
+            placeholder="Your name"
             value={name}
             disabled={busy}
             onChange={(e) => setName(e.target.value)}
@@ -85,8 +83,8 @@ export function TestCallCard({ projectId, bare }: { projectId: string; bare?: bo
           className="mt-0.5 size-4 shrink-0 rounded border-input"
         />
         <span>
-          <span className="font-medium">Use this campaign&apos;s real agent script</span>
-          <span className="block text-muted-foreground">Talks exactly like a real call. Falls back to a short line test if none is ready.</span>
+          <span className="font-medium">Say what the campaign says</span>
+          <span className="block text-muted-foreground">Without it, or when no script is ready yet, you only hear a short test sentence.</span>
         </span>
       </label>
 
@@ -116,23 +114,5 @@ export function TestCallCard({ projectId, bare }: { projectId: string; bare?: bo
         </p>
       )}
     </div>
-  );
-  if (bare) return form;
-
-  return (
-    <details className="group rounded-xl border bg-background">
-      <summary className="flex cursor-pointer list-none items-center gap-3 p-4 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-          <PhoneCall className="size-4" aria-hidden />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block font-semibold">Test call</span>
-          <span className="block text-sm text-muted-foreground">Dial a number you type in to check the line and hear the agent.</span>
-        </span>
-        <ChevronDown className="size-5 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden />
-      </summary>
-
-      {form}
-    </details>
   );
 }

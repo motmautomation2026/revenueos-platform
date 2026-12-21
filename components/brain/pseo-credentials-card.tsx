@@ -9,22 +9,19 @@ export function PseoCredentialsCard({
   linked,
   accountEmail,
   login,
-  clientReference,
 }: {
   projectId: string;
   linked: boolean;
   accountEmail: string | null;
   login: string | null;
-  clientReference: string | null;
 }) {
   return (
     <ToolAccountCard
       linked={linked}
       accountEmail={accountEmail}
       login={login}
-      clientReference={clientReference}
       builderHref={`/projects/${projectId}/execution/seo-pages`}
-      builderLabel="Open SEO Pages builder"
+      builderLabel="Go to SEO Pages"
       run={() => ensurePseoAccount({ projectId })}
     />
   );

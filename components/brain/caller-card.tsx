@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, Loader2, Phone, TriangleAlert } from "lucide-react";
+import { CheckCircle2, Loader2, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,13 +15,13 @@ import { saveCallerAccount } from "@/app/(app)/projects/[id]/execution/actions";
 const CHOICES = [
   {
     mode: "own" as const,
-    title: "Give this customer its own caller line",
-    note: "Its own calling account and its own phone number that calls are made from.",
+    title: "Its own phone number",
+    note: "Calls come from a number that belongs to this customer. You need a Vobiz account for it.",
   },
   {
     mode: "existing" as const,
-    title: "Use an existing calling account",
-    note: "Calls go out from another project's account and number. Quick, for a trial.",
+    title: "Share another project's number",
+    note: "Quick, for a trial: calls come from the number of the project you choose.",
   },
 ];
 
@@ -73,18 +73,15 @@ export function CallerCard({ projectId, view }: { projectId: string; view: Calle
   const accountLabel = (reference: string, email: string) => (email ? `${reference} · ${email}` : reference);
 
   return (
-    <section aria-label="Calling account" className="grid gap-4 rounded-xl border p-5">
+    <section aria-label="Calling account" className="grid grid-cols-[minmax(0,1fr)] gap-4">
       <div className="flex flex-wrap items-center gap-3">
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-          <Phone className="size-4" aria-hidden />
-        </span>
         <div className="min-w-0 flex-1">
-          <p className="font-semibold">Calling account</p>
+          <p className="text-sm font-medium">Number the calls come from</p>
           {view.mode === "own" && view.ready ? (
             <p className="flex flex-wrap items-center gap-x-2 text-sm">
               <CheckCircle2 className="size-4 text-emerald-700" aria-hidden />
               <span className="font-medium tabular-nums">{view.did}</span>
-              <span className="text-muted-foreground">· this customer&apos;s own caller line</span>
+              <span className="text-muted-foreground">· this customer&apos;s own number</span>
             </p>
           ) : view.mode === "existing" ? (
             <p className="flex flex-wrap items-center gap-x-2 text-sm">
@@ -107,7 +104,7 @@ export function CallerCard({ projectId, view }: { projectId: string; view: Calle
       </div>
 
       {editing && (
-        <div className="grid gap-4 border-t pt-4">
+        <div className="grid gap-4">
           <div role="radiogroup" aria-label="Calling account" className="grid gap-3 md:grid-cols-2">
             {CHOICES.map((choice) => {
               const disabled = choice.mode === "existing" && view.options.length === 0;

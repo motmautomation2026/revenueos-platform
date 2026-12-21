@@ -3,16 +3,15 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRight, CheckCircle2, Loader2, TriangleAlert } from "lucide-react";
+import { ArrowRight, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
 
 type EnsureResult = { ok: true; message: string } | { ok: false; error: string };
 
 /**
  * Presentational account card for a tool that provisions from the project's own email + password
- * (Landing Page, pSEO). Shows the login + reference, the linked state, a "Create / connect account"
+ * (Landing Page, pSEO). Says whether it is ready, with a "Create account"
  * action, and a link to the full builder on the Execution tab. The `run` closure is supplied by a thin
  * client wrapper that imports the right server action (closures can't cross the server→client boundary).
  */
@@ -20,7 +19,6 @@ export function ToolAccountCard({
   linked,
   accountEmail,
   login,
-  clientReference,
   builderHref,
   builderLabel,
   run,
@@ -28,7 +26,6 @@ export function ToolAccountCard({
   linked: boolean;
   accountEmail: string | null;
   login: string | null;
-  clientReference: string | null;
   builderHref: string;
   builderLabel: string;
   run: () => Promise<EnsureResult>;
@@ -54,43 +51,22 @@ export function ToolAccountCard({
   };
 
   return (
-    <div className="grid gap-4 rounded-xl border p-4">
-      <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
-        <dt className="text-muted-foreground">Account login</dt>
-        <dd className="font-medium break-all">{login || "— (add the customer's email on the Edit page)"}</dd>
-        <dt className="text-muted-foreground">Reference</dt>
-        <dd className="font-medium break-all">{clientReference || "—"}</dd>
-      </dl>
-
-      <p
-        className={cn(
-          "flex items-start gap-2 text-sm",
-          linked ? "text-emerald-800 dark:text-emerald-400" : "text-amber-900 dark:text-amber-300"
-        )}
-      >
-        {linked ? (
-          <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden />
-        ) : (
-          <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
-        )}
-        <span>
-          {linked
-            ? `Account connected${accountEmail ? ` (${accountEmail})` : ""}.`
-            : "No account yet. Create it from this project's email + password."}
-        </span>
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-3 text-sm">
+      <p className="break-words">
+        {linked
+          ? `The account is ready${accountEmail || login ? ` (${accountEmail || login})` : ""}. Nothing to do here.`
+          : login
+            ? `One click, once. The account is made with ${login} and this project's password.`
+            : "Add the customer's email on the project's Edit page first: it is the login."}
       </p>
-
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         {!linked && (
-          <Button disabled={busy} onClick={() => void go()}>
+          <Button disabled={busy || !login} onClick={() => void go()}>
             {busy && <Loader2 className="animate-spin" aria-hidden />}
-            Create / connect account
+            Create account
           </Button>
         )}
-        <Link
-          href={builderHref}
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline"
-        >
+        <Link href={builderHref} className="inline-flex items-center gap-1.5 font-medium text-primary hover:underline">
           {builderLabel} <ArrowRight className="size-3.5" aria-hidden />
         </Link>
       </div>

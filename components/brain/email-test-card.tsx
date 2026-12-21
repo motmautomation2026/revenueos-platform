@@ -11,10 +11,10 @@ export function EmailTestCard({ projectId }: { projectId: string }) {
   return (
     <ToolTest
       title="Send a test email"
-      hint="Sends from this project's connected mailbox to an address you type, so you can check it arrives."
+      hint="Type your own address and check that the email arrives."
       inputLabel="Your email address"
       placeholder="you@example.com"
-      buttonLabel="Send a test email"
+      buttonLabel="Send test"
       inputType="email"
       run={(target) => testSenderEmail({ projectId, target })}
     />

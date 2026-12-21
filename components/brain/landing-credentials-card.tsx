@@ -9,22 +9,19 @@ export function LandingCredentialsCard({
   linked,
   accountEmail,
   login,
-  clientReference,
 }: {
   projectId: string;
   linked: boolean;
   accountEmail: string | null;
   login: string | null;
-  clientReference: string | null;
 }) {
   return (
     <ToolAccountCard
       linked={linked}
       accountEmail={accountEmail}
       login={login}
-      clientReference={clientReference}
       builderHref={`/projects/${projectId}/execution/landing-page`}
-      builderLabel="Open Landing Page builder"
+      builderLabel="Go to Landing Page"
       run={() => ensureLandingAccount({ projectId })}
     />
   );

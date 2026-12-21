@@ -178,3 +178,14 @@ repo, no patch sync): edit it directly.
 - **A row must not look better than it is**: `ToolWork flag` ("none connected", "2 bounced").
 - Data research lists 25 rows a page, searched in the database, for people as for companies (`loadResearchRecords`).
 - Landing Page / SEO Pages: the page that is online comes first; building, web address and publishing setup are folded.
+
+## Credentials tab layout (2026-12-21)
+
+- **One row per ticked channel** (`ServiceRow`, `components/brain/service-card.tsx`): name, one line, Ready / Needs setup /
+  Problem / Could not be checked; then "Settings" (sending limits, login and password). A broken channel and the first
+  unfinished one start open; a row never closes by itself. The cards inside have no frame or title of their own (the
+  Email, Calls and WhatsApp pages use the same ones inside a `Fold`).
+- **The states are code, tested** (`lib/brain/credentials-view.ts`): one failed mailbox makes Email a Problem even while
+  another sends; a tool account "not created yet" is not unfinished setup (the first campaign makes it).
+- The mailbox form fills the Gmail / Microsoft 365 server names; a mail server refusal is explained (`mailboxProblem`),
+  with the server's own words under it.

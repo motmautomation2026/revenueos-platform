@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, Loader2, MessageCircle, QrCode, Send, TriangleAlert, XCircle } from "lucide-react";
+import { Loader2, QrCode, Send, TriangleAlert, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ensureWhatsAppAccount, pollWhatsAppDevice, sendTestWhatsApp, startWhatsAppLink } from "./actions";
 
@@ -102,11 +102,6 @@ export function WhatsAppLinkCard({
   }, [account.connected, stopPolling]);
 
   const connected = phase === "connected" || account.connected;
-  const tone = connected
-    ? "border-emerald-500/40 bg-emerald-500/5"
-    : account.known && account.exists
-      ? "border-border"
-      : "border-amber-500/50 bg-amber-500/5";
 
   const connectedDevice = account.devices.find((d) => d.status === "connected");
   const connectedPhones = account.devices
@@ -115,26 +110,20 @@ export function WhatsAppLinkCard({
     .filter(Boolean);
 
   return (
-    <div className={cn("grid gap-3 rounded-xl border p-4", tone)}>
-      <div className="flex flex-wrap items-center gap-2">
-        <MessageCircle className="size-4 text-muted-foreground" aria-hidden />
-        <span className="font-semibold">WhatsApp account</span>
-        <StatusChip account={account} connected={connected} />
-      </div>
-
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
       {/* Account acknowledgement */}
       {!account.known ? (
         <p className="flex items-center gap-2 text-sm text-amber-800">
           <TriangleAlert className="size-4 shrink-0" aria-hidden />
-          Can&apos;t reach the WhatsApp tool right now. Check it&apos;s deployed and the key is set, then reload.
+          The WhatsApp tool did not answer. Reload the page in a few minutes; if this stays, tell whoever looks after the tool.
         </p>
       ) : !account.exists ? (
         <div className="grid gap-2">
           <p className="flex items-start gap-2 text-sm text-amber-800">
             <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
             <span>
-              No WhatsApp account exists for this project yet. It uses the project&apos;s own email &amp; password (same
-              as Email and Calls) — once it&apos;s provisioned, link a phone here.
+              The WhatsApp account for this project could not be made yet. It uses the project&apos;s own email and
+              password. Once it is there, you link the phone here.
               {(retryError ?? account.error) && (
                 <span className="mt-1 block font-medium">{retryError ?? account.error}</span>
               )}
@@ -145,15 +134,7 @@ export function WhatsAppLinkCard({
             Try again
           </button>
         </div>
-      ) : (
-        <p className="flex items-center gap-2 text-sm text-muted-foreground">
-          <CheckCircle2 className="size-4 shrink-0 text-emerald-600" aria-hidden />
-          <span>
-            <span className="font-medium text-foreground">Account created</span> — uses this project&apos;s email &amp;
-            password{account.email ? ` (${account.email})` : ""}.
-          </span>
-        </p>
-      )}
+      ) : null}
 
       {/* Device linking */}
       {account.known && account.exists && (
@@ -161,7 +142,8 @@ export function WhatsAppLinkCard({
           {connected ? (
             <>
               <p className="text-sm text-muted-foreground">
-                Phone connected{connectedPhones.length ? `: ${connectedPhones.join(", ")}` : ""}. Messages send from here.
+                Messages go out from {connectedPhones.length ? connectedPhones.join(", ") : "the linked phone"}. Keep that
+                phone switched on and online.
               </p>
               {connectedDevice && <TestMessage projectId={projectId} deviceId={connectedDevice.id} />}
               {phase !== "waiting" && (
@@ -178,8 +160,7 @@ export function WhatsAppLinkCard({
                 Connect a phone
               </button>
               <p className="text-xs text-muted-foreground">
-                Scanning links the phone that sends messages — the one-time step WhatsApp needs. Once it&apos;s
-                connected, a <span className="font-medium">Send a test message</span> box appears here so you can check it.
+                You scan a code with the phone that will send the messages. It takes a minute and is needed once.
               </p>
             </div>
           ) : null}
@@ -294,11 +275,4 @@ function TestMessage({ projectId, deviceId }: { projectId: string; deviceId: num
       </div>
     </details>
   );
-}
-
-function StatusChip({ account, connected }: { account: Account; connected: boolean }) {
-  if (connected) return <span className="ml-auto text-sm font-medium text-emerald-700">Device connected</span>;
-  if (!account.known) return <span className="ml-auto text-sm font-medium text-amber-800">Tool unreachable</span>;
-  if (!account.exists) return <span className="ml-auto text-sm font-medium text-amber-800">Not set up</span>;
-  return <span className="ml-auto text-sm font-medium text-amber-800">Phone not linked</span>;
 }

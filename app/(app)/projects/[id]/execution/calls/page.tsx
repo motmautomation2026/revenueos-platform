@@ -86,7 +86,7 @@ export default async function CallsPage(props: ExecutionPageProps) {
   );
   const testFold = caller.available && (
     <Fold icon={PhoneOutgoing} title="Test call" hint="Call your own phone to hear the AI">
-      <TestCallCard projectId={project.id} bare />
+      <TestCallCard projectId={project.id} />
     </Fold>
   );
   const syncNotice = callSync.state === "stale" && (

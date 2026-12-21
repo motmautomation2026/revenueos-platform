@@ -218,7 +218,7 @@ export function ProjectSidebar({
                 key: "credentials",
                 href: credentialsHref(projectId),
                 label: "Credentials",
-                hint: "Mailboxes, WhatsApp, calling account",
+                hint: "Accounts you send from",
                 icon: KeyRound,
                 state: "open" as const,
               },
