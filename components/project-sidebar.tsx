@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
   Activity,
+  Check,
   FileSearch,
   FileText,
   FileUp,
@@ -55,8 +56,9 @@ type Item = {
 
 /**
  * The project's left panel: Planning (how the plan is built), then Execution (the Brain's
- * live work) with one entry per tool. On large screens it can be collapsed to a rail of icons;
- * on small screens it is a scrolling strip.
+ * live work) with one entry per tool, one line each so that all of them fit without scrolling (600 px high and up);
+ * what a tool has done so far is its tooltip and its own page. On large screens it can be collapsed to a rail of icons;
+ * on small screens it is a strip that starts at the current page.
  */
 export function ProjectSidebar({
   projectId,
@@ -85,6 +87,11 @@ export function ProjectSidebar({
   const wide = collapsed ? "lg:hidden" : "";
   const pathname = usePathname();
   const run = useSearchParams().get("run");
+  const strip = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const current = strip.current?.querySelector<HTMLElement>("[aria-current]");
+    if (strip.current && current) strip.current.scrollLeft = current.offsetLeft - 16;
+  }, [pathname]);
   const base = `/projects/${projectId}`;
   const runQuery = run ? `?run=${encodeURIComponent(run)}` : "";
   const execution = planReady ? "open" : "locked";
@@ -230,10 +237,11 @@ export function ProjectSidebar({
 
   return (
     <nav
+      ref={strip}
       aria-label="Project sections"
       className={cn(
-        "flex gap-1 overflow-x-auto rounded-xl border bg-background p-2 lg:sticky lg:top-18 lg:grid lg:max-h-[calc(100dvh-5.5rem)] lg:gap-0 lg:overflow-y-auto lg:p-2 lg:transition-[width] print:hidden",
-        collapsed ? "lg:w-[3.75rem]" : "lg:w-[15.5rem] xl:w-[17rem]"
+        "relative flex [scrollbar-width:none] gap-1 overflow-x-auto rounded-xl border bg-background p-1.5 lg:sticky lg:top-18 lg:grid lg:max-h-[calc(100dvh-5rem)] lg:gap-0 lg:overflow-y-auto lg:transition-[width] print:hidden",
+        collapsed ? "lg:w-14" : "lg:w-56 lg:[scrollbar-width:thin]"
       )}
     >
       <button
@@ -242,27 +250,27 @@ export function ProjectSidebar({
         aria-expanded={!collapsed}
         title={collapsed ? "Show the panel" : "Collapse the panel"}
         className={cn(
-          "hidden items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 lg:flex",
-          collapsed ? "justify-center" : "justify-end"
+          "hidden size-7 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 lg:flex",
+          // Open, it shares the first heading's line.
+          collapsed ? "mx-auto" : "absolute top-1.5 right-1.5 z-10"
         )}
       >
         {collapsed ? <PanelLeftOpen className="size-4" aria-hidden /> : <PanelLeftClose className="size-4" aria-hidden />}
-        <span className={wide}>Collapse</span>
-        {collapsed && <span className="sr-only">Show the panel</span>}
+        <span className="sr-only">{collapsed ? "Show the panel" : "Collapse the panel"}</span>
       </button>
       {groups.map((group, index) => (
         <div
           key={group.title}
           className={cn(
-            "flex shrink-0 gap-1 lg:grid lg:min-w-0 lg:gap-0.5 lg:px-1 lg:py-3",
-            index > 0 && "lg:border-t",
-            collapsed && "lg:px-0"
+            "flex shrink-0 gap-1 lg:grid lg:min-w-0 lg:gap-0 lg:py-0.5 lg:[@media(min-height:44rem)]:py-1.5",
+            index > 0 && "lg:border-t"
           )}
         >
           <p
             className={cn(
-              "hidden px-2 pb-1.5 text-[0.6875rem] font-semibold tracking-wider text-muted-foreground uppercase lg:block",
-              collapsed && "lg:hidden"
+              "hidden px-2 py-1 text-xs font-medium text-muted-foreground lg:block",
+              // A group of one (Credentials) needs no heading.
+              (collapsed || group.items.length === 1) && "lg:hidden"
             )}
           >
             {group.title}
@@ -277,14 +285,14 @@ export function ProjectSidebar({
               <>
                 <span
                   className={cn(
-                    "relative flex size-7 shrink-0 items-center justify-center rounded-lg",
-                    active ? "bg-primary text-primary-foreground" : locked ? "bg-muted text-muted-foreground" : "bg-primary/10 text-primary"
+                    "relative flex size-5 shrink-0 items-center justify-center",
+                    active ? "text-primary" : "text-muted-foreground"
                   )}
                 >
                   <Icon className="size-4" aria-hidden />
                   {/* Collapsed: the count and the live dot sit on the icon instead. */}
                   {collapsed && item.badge && (
-                    <span className="absolute -top-1.5 -right-1.5 hidden h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[0.625rem] font-semibold text-white tabular-nums lg:flex">
+                    <span className="absolute -top-2 -right-2.5 hidden h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[0.625rem] font-semibold text-white tabular-nums lg:flex">
                       {item.badge.text}
                     </span>
                   )}
@@ -301,14 +309,11 @@ export function ProjectSidebar({
                   >
                     {item.label}
                   </span>
-                  <span
-                    className="hidden truncate text-xs leading-snug text-muted-foreground lg:block"
-                    title={item.result ? `${item.hint}: ${item.result}` : item.hint}
-                  >
-                    {item.result ?? item.hint}
-                  </span>
                 </span>
-                {item.live && (
+                {item.state === "done" && (
+                  <Check className={cn("hidden size-3.5 shrink-0 text-emerald-700 lg:block", wide)} aria-label="Done" />
+                )}
+                {item.live && !item.badge && (
                   <span className={cn("size-2 shrink-0 animate-pulse rounded-full bg-emerald-600", wide)} title="Running now" />
                 )}
                 {item.badge && (
@@ -324,15 +329,15 @@ export function ProjectSidebar({
                 )}
               </>
             );
-            // Collapsed, the name (and anything waiting) is the tooltip.
-            const tooltip = collapsed
-              ? [item.label, item.result ?? item.hint, item.badge ? `${item.badge.text} waiting` : ""].filter(Boolean).join(" · ")
-              : undefined;
+            // What it is, or what it has done so far; collapsed, the name and anything waiting too.
+            const tooltip = [collapsed ? item.label : "", item.result ?? item.hint, collapsed && item.badge ? `${item.badge.text} waiting` : ""]
+              .filter(Boolean)
+              .join(" · ");
             const className = cn(
-              "relative flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 outline-none",
+              "relative flex h-8.5 min-w-0 items-center gap-2.5 rounded-md px-2 outline-none lg:h-7 lg:[@media(min-height:44rem)]:h-9",
               collapsed && "lg:justify-center",
-              // The current page: tinted, with a bar on the left edge.
-              active && "bg-primary/10 lg:before:absolute lg:before:inset-y-1.5 lg:before:-left-1 lg:before:w-1 lg:before:rounded-full lg:before:bg-primary",
+              // The current page: tinted, its icon and name in the brand colour.
+              active && "bg-primary/10",
               locked ? "cursor-not-allowed opacity-60" : "hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
             );
 

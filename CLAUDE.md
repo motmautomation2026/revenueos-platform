@@ -198,3 +198,11 @@ repo, no patch sync): edit it directly.
 - **The words are code, tested** (`lib/brain/portfolio.ts`, `tests/brain-portfolio.test.ts`): questions via
   `describeDecision`, never a task code. A running month with work left and no movement for a day says so.
 - The Brain worker's name and restart command show only when it is offline or running twice.
+
+## Project bar and side panel (2026-12-21)
+
+- **One slim line on top** (`projects/[id]/layout.tsx`): back, client name, status (a link; left out on the Dashboard,
+  which says it itself), live switch (Execution pages only), Open CRM. Edit, access and archive are in the "…" menu
+  (`components/project-menu.tsx`).
+- **Side panel** (`components/project-sidebar.tsx`): one line per page, no results in it (tooltip only). It must fit a
+  606 px high window without scrolling, open and collapsed: check that when you add an entry.

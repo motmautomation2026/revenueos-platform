@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Archive, ArchiveRestore, Loader2 } from "lucide-react";
+import Link from "next/link";
+import { Archive, ArchiveRestore, Ellipsis, Loader2, Pencil, Users } from "lucide-react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -14,17 +15,27 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { archiveProject, restoreProject } from "@/app/(app)/projects/actions";
 
-/** Archive an active project (after confirming), or restore an archived one. */
-export function ProjectArchiveButton({
+/** The project's rare actions, out of the way in one menu: edit, access, and archive (after confirming) or restore. */
+export function ProjectMenu({
   projectId,
   customerName,
   archived,
+  isOwner,
 }: {
   projectId: string;
   customerName: string;
   archived: boolean;
+  /** Editing and access are the owner's only. */
+  isOwner: boolean;
 }) {
   const router = useRouter();
   const [confirming, setConfirming] = useState(false);
@@ -51,16 +62,33 @@ export function ProjectArchiveButton({
 
   return (
     <>
-      <Button variant="outline" size="sm" disabled={busy} onClick={() => (archived ? void run() : setConfirming(true))}>
-        {busy ? (
-          <Loader2 className="animate-spin" aria-hidden />
-        ) : archived ? (
-          <ArchiveRestore aria-hidden />
-        ) : (
-          <Archive aria-hidden />
-        )}
-        {archived ? "Restore" : "Archive"}
-      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          disabled={busy}
+          render={<Button variant="outline" size="icon" aria-label="More: edit, access, archive" title="More" />}
+        >
+          {busy ? <Loader2 className="animate-spin" aria-hidden /> : <Ellipsis aria-hidden />}
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-48">
+          {isOwner && (
+            <>
+              <DropdownMenuItem className="cursor-pointer py-1.5" render={<Link href={`/projects/${projectId}/edit`} />}>
+                <Pencil aria-hidden />
+                Edit project
+              </DropdownMenuItem>
+              <DropdownMenuItem className="cursor-pointer py-1.5" render={<Link href={`/projects/${projectId}/access`} />}>
+                <Users aria-hidden />
+                Manage access
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
+          <DropdownMenuItem className="cursor-pointer py-1.5" onClick={() => (archived ? void run() : setConfirming(true))}>
+            {archived ? <ArchiveRestore aria-hidden /> : <Archive aria-hidden />}
+            {archived ? "Restore project" : "Archive project"}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
 
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>

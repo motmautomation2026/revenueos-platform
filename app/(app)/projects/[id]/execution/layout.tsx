@@ -1,5 +1,4 @@
 import { redirect } from "next/navigation";
-import { LiveIndicator } from "@/components/brain/live-indicator";
 import { requireProject } from "@/lib/auth";
 
 export default async function ExecutionLayout({
@@ -14,10 +13,6 @@ export default async function ExecutionLayout({
   // Execution opens only once the plan is ready.
   if (project.status !== "plan_ready") redirect(`/projects/${project.id}`);
 
-  return (
-    <div className="grid gap-4">
-      <LiveIndicator />
-      {children}
-    </div>
-  );
+  // The live refresh switch is in the project bar (components/project-status-pill.tsx).
+  return children;
 }

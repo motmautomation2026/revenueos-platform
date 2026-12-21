@@ -26,13 +26,13 @@ export async function executionStatus(projectId: string): Promise<ExecutionStatu
 
   const paid = await loadPaidStep(projectId);
   if (paid?.status === "waiting" || paid?.status === "failed") {
-    return { label: `${paid.taskId} waiting for you to start`, tone: "bg-amber-500/20 text-amber-900" };
+    return { label: "A step is waiting for you to start", tone: "bg-amber-500/20 text-amber-900" };
   }
 
   const waiting = data.view.openDecisions.length;
   if (waiting > 0) {
     return {
-      label: `${waiting} decision${waiting === 1 ? "" : "s"} waiting`,
+      label: waiting === 1 ? "1 question needs your answer" : `${waiting} questions need your answer`,
       tone: "bg-amber-500/20 text-amber-900",
     };
   }
