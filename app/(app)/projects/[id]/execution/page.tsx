@@ -38,7 +38,7 @@ import { loadResults } from "@/lib/brain/results-store";
 import { ResultsCard } from "@/components/brain/results-card";
 import { loadRequest, planChangedSince } from "@/lib/brain/request-store";
 import { buildFunnel, toolsInRun } from "@/lib/brain/tools";
-import { applyTotals, interestedLine } from "@/lib/brain/totals";
+import { applyTotals, interestedLine, type CustomerTotals } from "@/lib/brain/totals";
 import type { ExecutionView } from "@/lib/brain/view";
 import { cn } from "@/lib/utils";
 import { loadExecutionPage, type ExecutionPageProps } from "./load";
@@ -190,6 +190,8 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
         )}
       </div>
 
+      <WhereThingsStand totals={totals} plan={view.plan} />
+
       {channelsCard}
 
       {seoChannelCard}
@@ -308,7 +310,7 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
                   : undefined
               }
             >
-              Pipeline · results across all months, targets from this month plan
+              Progress · results so far, targets for this month
             </SectionTitle>
             <ol className="grid divide-y rounded-xl border px-4">
               {funnel.map((stage) => {
@@ -331,9 +333,7 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
                   >
                     <div className="min-w-0">
                       <p className="text-sm font-medium">{stage.label}</p>
-                      <p className="truncate text-xs text-muted-foreground">
-                        {stage.agent} · {stage.taskId}
-                      </p>
+                      <p className="truncate text-xs text-muted-foreground">{stage.agent}</p>
                     </div>
 
                     <div className="grid gap-1">
@@ -430,11 +430,57 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
       <MonthPlan plan={view.plan} />
 
       <p className="text-xs text-muted-foreground">
-        These pages show what the Brain has recorded. Answers given here are
-        saved for the Brain, which applies them the next time it runs; the app
-        itself never sends an email, makes a call or buys data.
+        This page updates as your campaign runs. Anything you approve here is
+        applied the next time it runs.
       </p>
     </div>
+  );
+}
+
+/**
+ * One plain-English line at the top of the Dashboard so a non-technical viewer knows where things
+ * stand before any of the detail below. Built only from confirmed tool numbers (lib/brain/totals.ts);
+ * renders nothing when there is nothing yet to report.
+ */
+function WhereThingsStand({ totals, plan }: { totals: CustomerTotals | null; plan: ExecutionView["plan"] }) {
+  if (!totals) return null;
+  const n = (v: number) => number.format(v);
+  const join = (parts: string[]) =>
+    parts.length <= 1 ? parts[0] ?? "" : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+
+  const found: string[] = [];
+  if (totals.leads.companies) found.push(`${n(totals.leads.companies)} ${totals.leads.companies === 1 ? "company" : "companies"}`);
+  if (totals.leads.people) found.push(`${n(totals.leads.people)} ${totals.leads.people === 1 ? "person" : "people"}`);
+
+  const sent: string[] = [];
+  if (totals.email.sent) sent.push(`${n(totals.email.sent)} ${totals.email.sent === 1 ? "email" : "emails"}`);
+  if (totals.calls.total) sent.push(`${n(totals.calls.total)} ${totals.calls.total === 1 ? "call" : "calls"}`);
+  if (totals.whatsapp.sent) sent.push(`${n(totals.whatsapp.sent)} WhatsApp ${totals.whatsapp.sent === 1 ? "message" : "messages"}`);
+
+  const clauses: string[] = [];
+  if (found.length) clauses.push(`found ${join(found)}`);
+  if (sent.length) clauses.push(`sent ${join(sent)}`);
+
+  const activity = clauses.length ? `So far your campaign has ${join(clauses)}.` : "Your campaign is getting started.";
+
+  return (
+    <section aria-label="Where things stand" className="grid gap-1.5 rounded-xl border bg-muted/30 p-4">
+      <p className="text-sm leading-relaxed">
+        <span className="font-semibold">Where things stand. </span>
+        {activity}
+        {totals.interested > 0 && (
+          <>
+            {" "}
+            {n(totals.interested)} {totals.interested === 1 ? "person is" : "people are"} interested.
+          </>
+        )}
+      </p>
+      {plan.target != null && (
+        <p className="text-sm text-muted-foreground">
+          This month&apos;s goal: {n(plan.target)} {plan.goalUnit}.
+        </p>
+      )}
+    </section>
   );
 }
 
