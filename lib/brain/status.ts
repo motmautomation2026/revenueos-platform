@@ -1,9 +1,10 @@
 import "server-only";
-import { loadExecution } from "./read";
+import { describeDecision } from "./decision-words";
+import { loadCustomerTotals, loadExecution } from "./read";
 import { loadPaidStep } from "./paid-steps";
 import { loadRequest } from "./request-store";
 import { lastActivityOf } from "./tools";
-import { describeMonth } from "./view";
+import { describeMonth, type RunStatus } from "./view";
 
 export type ExecutionStatus = { label: string; tone: string };
 
@@ -50,14 +51,13 @@ export async function executionStatus(projectId: string): Promise<ExecutionStatu
 }
 
 export type ExecutionSummary = {
-  status: ExecutionStatus;
+  status: RunStatus;
   /** The month plan in plain words, e.g. "October 2026". */
   month: string;
-  done: number;
-  total: number;
-  waiting: number;
-  /** Headline results, e.g. 181 companies found. */
-  results: { label: string; value: number }[];
+  /** Every task planned so far is done (a weekly month then waits for its next Monday). */
+  allDone: boolean;
+  /** Everything so far, the numbers the client's Dashboard and side menu show. Null: could not be read. */
+  totals: { companies: number; people: number; contacted: number; interested: number } | null;
   /** When the Brain last did anything for this client (ISO), or null. */
   lastActivity: string | null;
 };
@@ -65,10 +65,8 @@ export type ExecutionSummary = {
 /** One thing a person has to do on a project in execution, for the overview's "Needs you" list. */
 export type AttentionItem = {
   key: string;
-  /** What to do, e.g. "Approve the sample emails". */
+  /** What to do or decide, in plain words, e.g. "Start calling 6 people?". */
   title: string;
-  /** Which task, e.g. "T14 · Launch email outreach campaigns". */
-  detail: string;
   /** When it started waiting (ISO), for "waiting 2 h". */
   since: string | null;
   /** Page inside the project, e.g. "execution". */
@@ -87,13 +85,17 @@ export async function attentionItems(projectId: string): Promise<AttentionItem[]
   ]);
   const items: AttentionItem[] = [];
   if (request.stage === "needs_approval") {
-    items.push({ key: "month-plan", title: "Approve the month plan", detail: "The Brain planned the month", since: null, path: "execution" });
+    items.push({ key: "month-plan", title: "Approve the month plan", since: null, path: "execution" });
+  }
+  if (request.stage === "failed" && data.state !== "ok") {
+    items.push({ key: "start-failed", title: "Start the month again: the last try failed", since: null, path: "execution" });
   }
   if (paid?.status === "waiting" || paid?.status === "failed") {
+    const step = data.state === "ok" ? data.view.columns.flatMap((c) => c.cards).find((c) => c.taskId === paid.taskId)?.step : null;
+    const what = step === "companies" ? "the company search" : step === "people" ? "the people search" : "the next step";
     items.push({
       key: `paid-${paid.taskId}`,
-      title: paid.status === "failed" ? `Start ${paid.taskId} again` : `Start ${paid.taskId}`,
-      detail: "This step buys data, so it waits for a person",
+      title: `Start ${what}${paid.status === "failed" ? " again" : ""} (it buys data)`,
       since: null,
       path: "execution",
     });
@@ -102,8 +104,7 @@ export async function attentionItems(projectId: string): Promise<AttentionItem[]
     for (const decision of data.view.openDecisions) {
       items.push({
         key: `decision-${decision.id}`,
-        title: decision.title,
-        detail: [decision.taskId, decision.task?.title].filter(Boolean).join(" · "),
+        title: describeDecision(decision).title,
         since: decision.askedAt,
         path: "execution",
       });
@@ -112,24 +113,22 @@ export async function attentionItems(projectId: string): Promise<AttentionItem[]
   return items;
 }
 
-const SHORT_LABELS: Record<string, string> = {
-  "Companies found": "companies",
-  "Contacts found": "contacts",
-  "Emails sent": "emails",
-  "Calls made": "calls",
-};
+/** A month was started from the app and the Brain is still planning it (nothing for a person to do). */
+export async function monthBeingPlanned(projectId: string): Promise<boolean> {
+  const { view } = await loadRequest(projectId);
+  return view.active && view.stage !== "needs_approval";
+}
 
-/** What a project card shows about execution. Null when the Brain has not started for this project. */
+/** What the Projects page shows about execution. Null when the Brain has not started for this project. */
 export async function executionSummary(projectId: string): Promise<ExecutionSummary | null> {
-  const [status, data] = await Promise.all([executionStatus(projectId), loadExecution(projectId)]);
-  if (!status || data.state !== "ok") return null;
+  const data = await loadExecution(projectId);
+  if (data.state !== "ok") return null;
+  const totals = await loadCustomerTotals(data.customer);
   return {
-    status,
+    status: data.view.status,
     month: describeMonth(data.view.month).month,
-    done: data.view.counts.done,
-    total: data.view.counts.total,
-    waiting: data.view.openDecisions.length,
-    results: data.view.kpis.map((kpi) => ({ label: SHORT_LABELS[kpi.label] ?? kpi.label.toLowerCase(), value: kpi.achieved })),
+    allDone: data.view.counts.done >= data.view.counts.total,
+    totals: totals && { ...totals.leads, contacted: totals.reached, interested: totals.interested },
     lastActivity: lastActivityOf(data.rows),
   };
 }

@@ -189,3 +189,12 @@ repo, no patch sync): edit it directly.
   another sends; a tool account "not created yet" is not unfinished setup (the first campaign makes it).
 - The mailbox form fills the Gmail / Microsoft 365 server names; a mail server refusal is explained (`mailboxProblem`),
   with the server's own words under it.
+
+## Projects page layout (2026-12-21)
+
+- **One row per client**: name, what is happening, then Companies / People / Contacted / Interested (all months together,
+  the same totals as the client's Dashboard). "Needs you" first, longest waiting on top; then "Other clients". A row opens
+  the page where the first waiting thing is done.
+- **The words are code, tested** (`lib/brain/portfolio.ts`, `tests/brain-portfolio.test.ts`): questions via
+  `describeDecision`, never a task code. A running month with work left and no movement for a day says so.
+- The Brain worker's name and restart command show only when it is offline or running twice.
