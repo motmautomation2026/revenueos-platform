@@ -38,7 +38,7 @@ import { loadResults } from "@/lib/brain/results-store";
 import { ResultsCard } from "@/components/brain/results-card";
 import { loadRequest, planChangedSince } from "@/lib/brain/request-store";
 import { buildFunnel, toolsInRun } from "@/lib/brain/tools";
-import { applyTotals, interestedLine, type CustomerTotals } from "@/lib/brain/totals";
+import { applyTotals, type CustomerTotals } from "@/lib/brain/totals";
 import type { ExecutionView } from "@/lib/brain/view";
 import { cn } from "@/lib/utils";
 import { loadExecutionPage, type ExecutionPageProps } from "./load";
@@ -77,12 +77,12 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
   const seoChannel = channels.channels.includes(LANDING_CHANNEL) ? await loadSeoChannel(project.id) : null;
   // Owner-only one-approval auto build+publish for this channel (hidden until migration 0025 is applied).
   const seoAutomation = seoChannel && project.owner_id === user.id ? await loadSeoAutomation(project.id) : null;
-  const seoChannelCard = seoChannel && (
-    <div className="grid gap-4">
-      <SeoChannelCard view={seoChannel} />
-      {seoAutomation?.available && <SeoAutomationPanel projectId={project.id} initial={seoAutomation} />}
-    </div>
-  );
+  const seoChannelCard = seoChannel && <SeoChannelCard view={seoChannel} />;
+  // The auto-build toggle is a setting, so on the main board it lives in the grouped "Settings" section
+  // further down (it still shows next to the SEO status in the pre-run view).
+  const autoBuildPanel = seoAutomation?.available ? (
+    <SeoAutomationPanel projectId={project.id} initial={seoAutomation} />
+  ) : null;
   // Never-block (Build 2): only when no ticked channel can send at all; one missing sender only waits.
   const accountsHref = gaps.nothingCanSend ? credentialsHref(project.id) : undefined;
   const saved = readStaging(project);
@@ -97,6 +97,7 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
         <div className="grid gap-6">
           {channelsCard}
           {seoChannelCard}
+          {autoBuildPanel}
           <RequestPanel
             projectId={project.id}
             request={request.view}
@@ -150,6 +151,9 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
   const ownProduct = project.project_type === "own_product";
   const funnel = applyTotals(buildFunnel(rows.tasks), totals);
   const callsStage = funnel.findIndex((stage) => stage.key === "calls");
+  // When the run is still live, "stopped" funnel stages were handed to the weekly batches (not failures);
+  // a footnote under the list says so, so the greyed rows don't worry a non-technical owner.
+  const anyInBatches = view.status !== "stopped" && funnel.some((stage) => stage.status === "stopped");
 
   const percentDone = view.counts.total
     ? Math.round((view.counts.done / view.counts.total) * 100)
@@ -197,8 +201,6 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
         startNeeded={startNeeded}
       />
 
-      {channelsCard}
-
       {seoChannelCard}
 
       {view.managerNote && <ManagerNoteCard note={view.managerNote} />}
@@ -225,14 +227,6 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
           accountsHref={accountsHref}
           staging={staging}
         />
-      )}
-
-      {staging && !latestOver && (
-        <RunModeCard projectId={project.id} saved={staging} />
-      )}
-
-      {autoApproveSaved && !latestOver && (
-        <AutoApproveCard projectId={project.id} saved={autoApproveSaved} />
       )}
 
       {paidStep && (
@@ -298,13 +292,6 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
             </p>
           </div>
         )}
-        {totals && (
-          <StatTile
-            label="Interested (all channels)"
-            value={number.format(totals.interested)}
-            note={totals.interested ? `Unique people · ${interestedLine(totals)}` : "Nobody marked interested yet"}
-          />
-        )}
         </div>
       </section>
 
@@ -322,7 +309,18 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
             </SectionTitle>
             <ol className="grid divide-y rounded-xl border px-4">
               {funnel.map((stage) => {
-                const status = TASK_STATUS[stage.status];
+                // While a run is still going, a month-plan stage reads "stopped" only because the weekly
+                // batches took it over, not because it failed — show the gentler "In weekly batches" so a
+                // non-technical owner doesn't read a normal hand-off as something going wrong. A stage that
+                // reached its target shows "Done"; once the whole run is over, "Stopped" is left as-is.
+                const metTarget =
+                  stage.achieved != null && stage.target != null && stage.target > 0 && stage.achieved >= stage.target;
+                const handedToBatches = stage.status === "stopped" && view.status !== "stopped";
+                const status = metTarget
+                  ? TASK_STATUS.done
+                  : handedToBatches
+                    ? { label: "In weekly batches", tone: "bg-muted text-muted-foreground" }
+                    : TASK_STATUS[stage.status];
                 const started = stage.achieved != null;
                 // "Interested" has no target of its own: it is a share of the calls made.
                 const callsMade = callsStage !== -1 ? funnel[callsStage].achieved : null;
@@ -390,6 +388,12 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
                 );
               })}
             </ol>
+            {anyInBatches && (
+              <p className="text-xs text-muted-foreground">
+                &quot;In weekly batches&quot; means the month&apos;s plan for that step has been handed over to the
+                weekly batches — it carries on there, nothing failed.
+              </p>
+            )}
           </section>
         )}
         {tools.unconnected.length > 0 && (
@@ -434,6 +438,18 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
       {view.review && <Review review={view.review} />}
 
       {view.weeklyReviews.length > 0 && <WeeklyReviews items={view.weeklyReviews} />}
+
+      {/* Settings grouped together and out of the way, so the top of the page stays about progress and
+          what needs the owner. Each still has its own "Change" control. */}
+      {(channelsCard || autoBuildPanel || (staging && !latestOver) || (autoApproveSaved && !latestOver)) && (
+        <section aria-label="Settings" className="grid gap-3">
+          <SectionTitle>Settings</SectionTitle>
+          {channelsCard}
+          {autoBuildPanel}
+          {staging && !latestOver && <RunModeCard projectId={project.id} saved={staging} />}
+          {autoApproveSaved && !latestOver && <AutoApproveCard projectId={project.id} saved={autoApproveSaved} />}
+        </section>
+      )}
 
       <MonthPlan plan={view.plan} />
 
