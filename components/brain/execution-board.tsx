@@ -182,7 +182,10 @@ export function ExecutionBoard({
         }));
 
   return (
-    <section className="grid gap-3">
+    // min-w-0: this section is a grid item (min-width defaults to auto), so without it the wide column strip
+    // would stretch the item to its content width and push the whole page under the sidebar instead of
+    // letting the inner overflow-x-auto scroll.
+    <section className="grid min-w-0 gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-base font-semibold">Tasks</h3>
         <div className="flex rounded-lg border p-0.5 text-sm" role="group" aria-label="Group tasks by">

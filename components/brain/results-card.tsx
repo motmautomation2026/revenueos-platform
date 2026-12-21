@@ -28,7 +28,7 @@ export function ResultsCard({
   const { results, signups } = data;
   const interested = results.month.interested;
   return (
-    <section aria-label="Results" className="grid gap-3">
+    <section aria-label="Results" className="grid min-w-0 gap-3">
       <SectionTitle aside={`Week from Mon ${data.monday} · India time`}>Results · this week and month to date</SectionTitle>
       <p className="text-sm text-muted-foreground">
         The three numbers below are the ones that matter: how many people are interested, your sign-ups, and how much was
