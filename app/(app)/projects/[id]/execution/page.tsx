@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import {
   ArrowDown,
   ArrowRight,
-  CheckCircle2,
   Hand,
   Lightbulb,
 } from "lucide-react";
@@ -13,7 +12,6 @@ import {
   ExecutionHeader,
   Pill,
   SectionTitle,
-  StatTile,
   TASK_STATUS,
   dateTime,
   number,
@@ -158,6 +156,13 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
   const percentDone = view.counts.total
     ? Math.round((view.counts.done / view.counts.total) * 100)
     : 0;
+  // Task progress and the capped-targets caveat ride in the Progress section's title (the old separate
+  // "At a glance" tiles are gone, so this number lives in one place now).
+  const tasksDone = `${number.format(view.counts.done)} of ${number.format(view.counts.total)} tasks done · ${percentDone}%`;
+  const targetsCapped = funnel.some(
+    (stage) => stage.planTarget != null && stage.target != null && stage.planTarget !== stage.target
+  );
+  const progressAside = `${tasksDone}${targetsCapped ? " · plan targets capped, shown in brackets" : ""}`;
 
   return (
     <div className="grid gap-8">
@@ -199,6 +204,7 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
         plan={view.plan}
         waiting={waiting}
         startNeeded={startNeeded}
+        showCounts={funnel.length === 0}
       />
 
       {seoChannelCard}
@@ -251,62 +257,15 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
         </div>
       )}
 
-      {/* Progress and what needs you. Each tool's result is in the pipeline below (not repeated here). */}
-      <section aria-label="At a glance" className="grid gap-3">
-        <SectionTitle>At a glance</SectionTitle>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:max-w-3xl">
-        <StatTile
-          label="Tasks done"
-          value={number.format(view.counts.done)}
-          of={number.format(view.counts.total)}
-          percent={percentDone}
-          note={`${percentDone}% of this month's work`}
-        />
-        {waiting > 0 ? (
-          <a
-            href={startNeeded ? "#paid-step" : "#decisions"}
-            className="grid content-start gap-2 rounded-xl border border-amber-500/60 bg-amber-500/10 p-4 outline-none hover:bg-amber-500/15 focus-visible:ring-3 focus-visible:ring-ring/50"
-          >
-            <p className="text-sm text-amber-900">Waiting for you</p>
-            <p className="text-3xl leading-none font-semibold tabular-nums">
-              {number.format(waiting)}
-            </p>
-            <p className="flex items-center gap-1 text-xs font-medium text-amber-900">
-              {startNeeded
-                ? `Start ${paidStep?.taskId}`
-                : `Review decision${waiting === 1 ? "" : "s"}`}
-              <ArrowDown className="size-3" aria-hidden />
-            </p>
-          </a>
-        ) : (
-          <div className="grid content-start gap-2 rounded-xl border p-4">
-            <p className="text-sm text-muted-foreground">Waiting for you</p>
-            <p className="flex items-center gap-2 text-3xl leading-none font-semibold tabular-nums">
-              0
-              <CheckCircle2 className="size-6 text-emerald-700" aria-hidden />
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {view.status === "done"
-                ? "Every task is finished"
-                : "The Brain will ask when it needs you"}
-            </p>
-          </div>
-        )}
-        </div>
-      </section>
-
+      {/* This month's progress — the one place the counts live. The old "At a glance" tiles are gone:
+          task progress rides in this title, and "waiting for you" is the hero prompt + the decisions banner. */}
       <div className="grid gap-3">
-        {funnel.length > 0 && (
-          <section className="grid content-start gap-3">
-            <SectionTitle
-              aside={
-                funnel.some((stage) => stage.planTarget != null && stage.target != null && stage.planTarget !== stage.target)
-                  ? "Targets capped (Staging (real prospects, small), or test mode): plan targets in brackets"
-                  : undefined
-              }
-            >
+        {(funnel.length > 0 || view.counts.total > 0) && (
+          <section aria-label="This month's progress" className="grid content-start gap-3">
+            <SectionTitle aside={progressAside}>
               Progress · results so far, targets for this month
             </SectionTitle>
+            {funnel.length > 0 && (
             <ol className="grid divide-y rounded-xl border px-4">
               {funnel.map((stage) => {
                 // While a run is still going, a month-plan stage reads "stopped" only because the weekly
@@ -388,6 +347,7 @@ export default async function ExecutionPage(props: ExecutionPageProps) {
                 );
               })}
             </ol>
+            )}
             {anyInBatches && (
               <p className="text-xs text-muted-foreground">
                 &quot;In weekly batches&quot; means the month&apos;s plan for that step has been handed over to the
@@ -472,32 +432,42 @@ function WhereThingsStand({
   plan,
   waiting,
   startNeeded,
+  showCounts,
 }: {
   totals: CustomerTotals | null;
   plan: ExecutionView["plan"];
   waiting: number;
   startNeeded: boolean;
+  /** Spell out the found/sent counts here only when the Progress bars below won't (no funnel). */
+  showCounts: boolean;
 }) {
   if (!totals && waiting === 0) return null;
   const n = (v: number) => number.format(v);
   const join = (parts: string[]) =>
     parts.length <= 1 ? parts[0] ?? "" : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 
-  const found: string[] = [];
-  const sent: string[] = [];
-  if (totals) {
+  const anyActivity =
+    !!totals &&
+    (totals.leads.companies || totals.leads.people || totals.email.sent || totals.calls.total || totals.whatsapp.sent) > 0;
+
+  // The Progress bars below already list every count, so spell them out here only when there are no bars
+  // (showCounts). Otherwise keep the hero to a short headline + the interested line + the goal.
+  let activity = "Your campaign is getting started.";
+  if (totals && showCounts) {
+    const found: string[] = [];
+    const sent: string[] = [];
     if (totals.leads.companies) found.push(`${n(totals.leads.companies)} ${totals.leads.companies === 1 ? "company" : "companies"}`);
     if (totals.leads.people) found.push(`${n(totals.leads.people)} ${totals.leads.people === 1 ? "person" : "people"}`);
     if (totals.email.sent) sent.push(`${n(totals.email.sent)} ${totals.email.sent === 1 ? "email" : "emails"}`);
     if (totals.calls.total) sent.push(`${n(totals.calls.total)} ${totals.calls.total === 1 ? "call" : "calls"}`);
     if (totals.whatsapp.sent) sent.push(`${n(totals.whatsapp.sent)} WhatsApp ${totals.whatsapp.sent === 1 ? "message" : "messages"}`);
+    const clauses: string[] = [];
+    if (found.length) clauses.push(`found ${join(found)}`);
+    if (sent.length) clauses.push(`sent ${join(sent)}`);
+    if (clauses.length) activity = `So far your campaign has ${clauses.join(", and ")}.`;
+  } else if (anyActivity) {
+    activity = "Your campaign is underway.";
   }
-
-  const clauses: string[] = [];
-  if (found.length) clauses.push(`found ${join(found)}`);
-  if (sent.length) clauses.push(`sent ${join(sent)}`);
-
-  const activity = clauses.length ? `So far your campaign has ${clauses.join(", and ")}.` : "Your campaign is getting started.";
 
   return (
     <section aria-label="Where things stand" className="grid gap-3 rounded-xl border bg-muted/30 p-4">
@@ -552,30 +522,8 @@ function ManagerNoteCard({ note }: { note: NonNullable<ExecutionView["managerNot
         </div>
       </div>
 
-      {note.target != null && (
-        <div className="grid gap-1.5">
-          <p className="text-sm tabular-nums">
-            <span className="text-lg font-semibold">{number.format(note.soFar)}</span>
-            <span className="text-muted-foreground">
-              {" "}of {number.format(note.target)} interested leads this month
-              {note.expectedByNow != null && ` · ${number.format(note.expectedByNow)} expected by now`}
-            </span>
-          </p>
-          <div
-            className="h-2 overflow-hidden rounded-full bg-muted"
-            role="progressbar"
-            aria-label="Interested leads against the month's target"
-            aria-valuemin={0}
-            aria-valuemax={note.target}
-            aria-valuenow={note.soFar}
-          >
-            <div
-              className={cn("h-full rounded-full", note.onTrack === false ? "bg-amber-500" : "bg-emerald-600")}
-              style={{ width: `${note.percent ?? 0}%` }}
-            />
-          </div>
-        </div>
-      )}
+      {/* The interested-vs-target number + bar lives once, in the Results card above. The Manager's note is
+          the narrative only (status, behind/cause/next, and the collapsed per-campaign detail). */}
 
       {(note.behind || note.cause) && (
         <p className="text-sm leading-relaxed">
