@@ -1,17 +1,20 @@
 import "server-only";
 import { notFound, redirect } from "next/navigation";
+import { checkUser } from "@/lib/auth-check";
 import { createClient } from "@/lib/supabase/server";
 import type { Project } from "@/lib/projects";
 import { TABLES } from "@/lib/supabase/tables";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-/** Session check for pages and server actions. Redirects to /login when signed out. */
+/**
+ * Session check for pages and server actions. Redirects to /login when signed out; when Supabase Auth does not answer
+ * it stops with an error ("Try again") instead: that is not being signed out.
+ */
 export async function requireUser() {
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { user, unreachable } = await checkUser(supabase);
+  if (unreachable) throw new Error("Could not check the sign-in: Supabase Auth did not answer.");
   if (!user) redirect("/login");
   return { supabase, user };
 }

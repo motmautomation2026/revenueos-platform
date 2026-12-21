@@ -17,16 +17,17 @@ import {
 } from "@/lib/validation";
 import { logIn, requestPasswordReset } from "../actions";
 
-export function LoginForm({ linkError }: { linkError: boolean }) {
+/** next: the page the person was on when they were signed out (checked on the server). */
+export function LoginForm({ linkError, next }: { linkError: boolean; next?: string }) {
   const [mode, setMode] = useState<"login" | "forgot">("login");
   return mode === "login" ? (
-    <PasswordLogin linkError={linkError} onForgot={() => setMode("forgot")} />
+    <PasswordLogin linkError={linkError} next={next} onForgot={() => setMode("forgot")} />
   ) : (
     <ForgotPassword onBack={() => setMode("login")} />
   );
 }
 
-function PasswordLogin({ linkError, onForgot }: { linkError: boolean; onForgot: () => void }) {
+function PasswordLogin({ linkError, next, onForgot }: { linkError: boolean; next?: string; onForgot: () => void }) {
   const {
     register,
     handleSubmit,
@@ -35,7 +36,7 @@ function PasswordLogin({ linkError, onForgot }: { linkError: boolean; onForgot: 
   } = useForm<LoginInput>({ resolver: zodResolver(loginSchema) });
 
   const onSubmit = handleSubmit(async (values) => {
-    const result = await logIn(values);
+    const result = await logIn(values, next);
     if (result && !result.ok) setError("root", { message: result.error });
   });
 

@@ -6,8 +6,8 @@ export const metadata: Metadata = { title: "Log in" };
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; next?: string }>;
 }) {
-  const { error } = await searchParams;
-  return <LoginForm linkError={error === "link"} />;
+  const { error, next } = await searchParams;
+  return <LoginForm linkError={error === "link"} next={next} />;
 }

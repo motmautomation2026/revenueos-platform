@@ -2,6 +2,7 @@
 
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { safeNext } from "@/lib/auth-check";
 import { createClient } from "@/lib/supabase/server";
 import {
   forgotPasswordSchema,
@@ -48,7 +49,7 @@ export async function signUp(input: unknown): Promise<ActionResult> {
   };
 }
 
-export async function logIn(input: unknown): Promise<ActionResult> {
+export async function logIn(input: unknown, next?: unknown): Promise<ActionResult> {
   const parsed = loginSchema.safeParse(input);
   if (!parsed.success) return INVALID;
 
@@ -63,7 +64,7 @@ export async function logIn(input: unknown): Promise<ActionResult> {
           : "Wrong email or password.",
     };
   }
-  redirect("/projects");
+  redirect(safeNext(next));
 }
 
 export async function requestPasswordReset(input: unknown): Promise<ActionResult> {

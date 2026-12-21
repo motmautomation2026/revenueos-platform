@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { checkUser, safeNext } from "@/lib/auth-check";
 import { supabaseEnv } from "./env";
 
 const PUBLIC_PATHS = ["/login", "/signup", "/reset-password", "/auth/callback"];
@@ -29,16 +30,12 @@ export async function updateSession(request: NextRequest) {
   });
 
   // getUser() revalidates the token with Supabase Auth and refreshes it if needed.
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { user, unreachable } = await checkUser(supabase);
 
   const { pathname } = request.nextUrl;
 
   const redirectTo = (path: string) => {
-    const target = request.nextUrl.clone();
-    target.pathname = path;
-    target.search = "";
+    const target = new URL(path, request.nextUrl);
     const redirect = NextResponse.redirect(target);
     // Keep any refreshed session cookies on the redirect.
     response.cookies.getAll().forEach((cookie) => redirect.cookies.set(cookie));
@@ -47,13 +44,20 @@ export async function updateSession(request: NextRequest) {
 
   if (!user && !matches(pathname, PUBLIC_PATHS)) {
     if (pathname.startsWith("/api/")) {
-      return NextResponse.json({ error: "Not signed in" }, { status: 401 });
+      return unreachable
+        ? NextResponse.json({ error: "Could not check your sign-in. Try again in a moment." }, { status: 503 })
+        : NextResponse.json({ error: "Not signed in" }, { status: 401 });
     }
-    return redirectTo("/login");
+    // Nobody knows yet: the page asks again itself (requireUser) and shows nothing without a user.
+    if (unreachable) return response;
+    const search = new URLSearchParams(request.nextUrl.search);
+    search.delete("_rsc");
+    const here = pathname + (search.size ? `?${search}` : "");
+    return redirectTo(here === "/" || here === "/projects" ? "/login" : `/login?next=${encodeURIComponent(here)}`);
   }
 
   if (user && matches(pathname, SIGNED_OUT_ONLY_PATHS)) {
-    return redirectTo("/projects");
+    return redirectTo(safeNext(request.nextUrl.searchParams.get("next")));
   }
 
   return response;

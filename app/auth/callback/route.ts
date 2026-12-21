@@ -1,5 +1,6 @@
 import type { EmailOtpType } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
+import { safeNext } from "@/lib/auth-check";
 import { createClient } from "@/lib/supabase/server";
 
 /** Landing point for the links in Supabase's confirmation and password-reset emails. */
@@ -10,8 +11,7 @@ export async function GET(request: NextRequest) {
   const type = searchParams.get("type") as EmailOtpType | null;
 
   // Only allow same-site relative redirects.
-  const nextParam = searchParams.get("next") ?? "/projects";
-  const next = nextParam.startsWith("/") && !nextParam.startsWith("//") ? nextParam : "/projects";
+  const next = safeNext(searchParams.get("next"));
 
   const supabase = await createClient();
   let ok = false;
