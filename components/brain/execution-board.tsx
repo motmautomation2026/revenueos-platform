@@ -21,6 +21,9 @@ const dateTime = new Intl.DateTimeFormat("en-IN", {
   timeZone: "Asia/Kolkata",
 });
 
+// How many cards a column shows before a "Show all N" expander; keeps the board compact by default.
+const COLLAPSED_COUNT = 6;
+
 const STATUS_LABEL: Record<TaskStatus, string> = {
   pending: "Up next",
   running: "Running",
@@ -148,6 +151,16 @@ export function ExecutionBoard({
   const active = columns.some((c) => ["next", "running", "person"].includes(c.key) && c.cards.length > 0);
   const [mode, setMode] = useState<"status" | "week">(active ? "status" : "week");
   const [open, setOpen] = useState<TaskCard | null>(null);
+  // A long "Done"/"Stopped" column would run down the whole page. Rather than cap-and-scroll each column
+  // (which left every column with its own scrollbars), show the first few cards and let the person expand.
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const toggleLane = (key: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
 
   // An empty "Stopped" column is noise; the other four always show so the flow stays readable.
   const shownColumns = columns.filter((column) => column.key !== "stopped" || column.cards.length > 0);
@@ -198,29 +211,42 @@ export function ExecutionBoard({
 
       <div className="overflow-x-auto pb-1">
         <div className="grid auto-cols-[minmax(15rem,1fr)] grid-flow-col items-start gap-3">
-          {lanes.map((lane) => (
-            // Each column is capped and scrolls on its own, so a long "Done"/"Stopped" column no longer makes
-            // the whole board tower down the page. The header stays put; only the cards scroll.
-            <div key={lane.key} className={cn("flex max-h-[32rem] flex-col gap-2 rounded-xl p-2", lane.tone)}>
-              <div className="flex items-baseline justify-between gap-2 px-1 pt-1">
-                <h4 className="text-sm font-semibold" title={lane.hint || undefined}>
-                  {lane.title}
-                </h4>
-                <span className="text-xs font-medium text-muted-foreground tabular-nums">{lane.cards.length}</span>
-              </div>
-              {lane.cards.length === 0 ? (
-                <p className="rounded-lg border border-dashed px-3 py-6 text-center text-xs text-muted-foreground">
-                  Nothing here
-                </p>
-              ) : (
-                <div className="grid min-h-0 flex-1 gap-2 overflow-y-auto pr-0.5">
-                  {lane.cards.map((card) => (
-                    <Card key={card.rowId} card={card} showStatus={mode === "week"} onOpen={() => setOpen(card)} />
-                  ))}
+          {lanes.map((lane) => {
+            const isExpanded = expanded.has(lane.key);
+            const shown = isExpanded ? lane.cards : lane.cards.slice(0, COLLAPSED_COUNT);
+            const hidden = lane.cards.length - shown.length;
+            const hasMore = lane.cards.length > COLLAPSED_COUNT;
+            return (
+              <div key={lane.key} className={cn("grid content-start gap-2 rounded-xl p-2", lane.tone)}>
+                <div className="flex items-baseline justify-between gap-2 px-1 pt-1">
+                  <h4 className="text-sm font-semibold" title={lane.hint || undefined}>
+                    {lane.title}
+                  </h4>
+                  <span className="text-xs font-medium text-muted-foreground tabular-nums">{lane.cards.length}</span>
                 </div>
-              )}
-            </div>
-          ))}
+                {lane.cards.length === 0 ? (
+                  <p className="rounded-lg border border-dashed px-3 py-6 text-center text-xs text-muted-foreground">
+                    Nothing here
+                  </p>
+                ) : (
+                  <>
+                    {shown.map((card) => (
+                      <Card key={card.rowId} card={card} showStatus={mode === "week"} onOpen={() => setOpen(card)} />
+                    ))}
+                    {hasMore && (
+                      <button
+                        type="button"
+                        onClick={() => toggleLane(lane.key)}
+                        className="rounded-lg border border-dashed px-3 py-2 text-xs font-medium text-muted-foreground outline-none hover:bg-background/60 focus-visible:ring-3 focus-visible:ring-ring/50"
+                      >
+                        {hidden > 0 ? `Show all ${number.format(lane.cards.length)}` : "Show fewer"}
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            );
+          })}
         </div>
       </div>
 
