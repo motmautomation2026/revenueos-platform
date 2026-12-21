@@ -107,10 +107,11 @@ function Card({ card, showStatus, onOpen }: { card: TaskCard; showStatus: boolea
     >
       <div className="flex items-center justify-between gap-2">
         <ActorTag card={card} />
-        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-          {card.taskId}
-          {!showStatus && card.weekLabel && <> · {card.weekLabel}</>}
-        </span>
+        {/* The technical task code (e.g. W1-C3-EMAIL-A) stays in the detail dialog; the card face shows the
+            friendly batch label instead, and in "By week" mode nothing (the lane already is the week). */}
+        {!showStatus && card.weekLabel && (
+          <span className="min-w-0 shrink truncate text-right text-xs text-muted-foreground">{card.weekLabel}</span>
+        )}
       </div>
       <p className="line-clamp-3 text-sm leading-snug font-medium">{card.title}</p>
       <Progress card={card} />
@@ -198,7 +199,9 @@ export function ExecutionBoard({
       <div className="overflow-x-auto pb-1">
         <div className="grid auto-cols-[minmax(15rem,1fr)] grid-flow-col items-start gap-3">
           {lanes.map((lane) => (
-            <div key={lane.key} className={cn("grid gap-2 rounded-xl p-2", lane.tone)}>
+            // Each column is capped and scrolls on its own, so a long "Done"/"Stopped" column no longer makes
+            // the whole board tower down the page. The header stays put; only the cards scroll.
+            <div key={lane.key} className={cn("flex max-h-[32rem] flex-col gap-2 rounded-xl p-2", lane.tone)}>
               <div className="flex items-baseline justify-between gap-2 px-1 pt-1">
                 <h4 className="text-sm font-semibold" title={lane.hint || undefined}>
                   {lane.title}
@@ -210,9 +213,11 @@ export function ExecutionBoard({
                   Nothing here
                 </p>
               ) : (
-                lane.cards.map((card) => (
-                  <Card key={card.rowId} card={card} showStatus={mode === "week"} onOpen={() => setOpen(card)} />
-                ))
+                <div className="grid min-h-0 flex-1 gap-2 overflow-y-auto pr-0.5">
+                  {lane.cards.map((card) => (
+                    <Card key={card.rowId} card={card} showStatus={mode === "week"} onOpen={() => setOpen(card)} />
+                  ))}
+                </div>
               )}
             </div>
           ))}
