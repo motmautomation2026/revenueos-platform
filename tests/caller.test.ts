@@ -4,6 +4,7 @@ import {
   buildCallerView,
   callerOptionLabel,
   callerOptions,
+  callerSchema,
   normaliseDid,
   projectWithNumber,
   sharedAccountColumns,
@@ -162,4 +163,10 @@ test("a project sharing an own line shows that number and project as its source"
   assert.deepEqual([view.mode, view.ready, view.sourceProjectId, view.existingNumber, view.existingName],
     ["existing", true, "anv", "+917965861049", "Anvixa Ai Version2"]);
   assert.ok(!JSON.stringify(view).includes("pw-secret"));
+});
+
+test("the same number on a second project needs the owner's yes; it is never assumed", () => {
+  const own = { mode: "own", authId: "MA_1", authToken: "tok", did: "+917965861049", sourceProjectId: "", tokenSaved: false };
+  assert.equal(callerSchema.parse(own).sameNumberOk, false, "no answer = not confirmed: the server warns first");
+  assert.equal(callerSchema.parse({ ...own, sameNumberOk: true }).sameNumberOk, true);
 });

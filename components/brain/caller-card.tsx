@@ -31,8 +31,8 @@ export function CallerCard({ projectId, view }: { projectId: string; view: Calle
   const [editing, setEditing] = useState(!view.ready);
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  // The project that already calls from the number typed in, offered to share instead (set by a refused save).
-  const [taken, setTaken] = useState<{ projectId: string; message: string } | null>(null);
+  // Another project already calls from the number typed in (set by the first save): save anyway, or share it.
+  const [taken, setTaken] = useState<{ projectName: string; shareFrom?: string; message: string } | null>(null);
   const [value, setValue] = useState<CallerInput>({
     mode: view.mode === "existing" ? "existing" : "own",
     authId: view.authId,
@@ -40,6 +40,7 @@ export function CallerCard({ projectId, view }: { projectId: string; view: Calle
     did: view.did,
     sourceProjectId: view.sourceProjectId || view.options[0]?.projectId || "",
     tokenSaved: view.tokenSaved,
+    sameNumberOk: false,
   });
   const set = (change: Partial<CallerInput>) => {
     setErrors({});
@@ -47,20 +48,21 @@ export function CallerCard({ projectId, view }: { projectId: string; view: Calle
     setValue((current) => ({ ...current, ...change }));
   };
 
-  const save = async () => {
-    const parsed = callerSchema.safeParse(value);
+  const save = async (sameNumberOk = false) => {
+    const parsed = callerSchema.safeParse({ ...value, sameNumberOk });
     if (!parsed.success) {
       setErrors(Object.fromEntries(parsed.error.issues.map((issue) => [String(issue.path[0]), issue.message])));
       return;
     }
     setBusy(true);
     try {
-      const result = await saveCallerAccount({ projectId, caller: value });
+      const result = await saveCallerAccount({ projectId, caller: { ...value, sameNumberOk } });
       if (!result.ok) {
-        if (result.shareFrom) setTaken({ projectId: result.shareFrom, message: result.error });
+        if (result.sameNumber) setTaken({ ...result.sameNumber, message: result.error });
         else toast.error(result.error);
         return;
       }
+      setTaken(null);
       toast.success(result.message);
       setValue((current) => ({ ...current, authToken: "", tokenSaved: current.tokenSaved || !!current.authToken }));
       setEditing(false);
@@ -72,7 +74,6 @@ export function CallerCard({ projectId, view }: { projectId: string; view: Calle
     }
   };
 
-  const takenBy = taken ? view.options.find((option) => option.projectId === taken.projectId) : undefined;
 
   return (
     <section aria-label="Calling account" className="grid grid-cols-[minmax(0,1fr)] gap-4">
@@ -193,19 +194,24 @@ export function CallerCard({ projectId, view }: { projectId: string; view: Calle
             <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
               <TriangleAlert className="size-4 shrink-0" aria-hidden />
               <span className="min-w-0 flex-1">{taken.message}</span>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => set({ mode: "existing", sourceProjectId: taken.projectId })}
-              >
-                Share {takenBy?.name ?? "that project"}&apos;s number
+              <Button size="sm" disabled={busy} onClick={() => void save(true)}>
+                Use it anyway
               </Button>
+              {taken.shareFrom && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => set({ mode: "existing", sourceProjectId: taken.shareFrom })}
+                >
+                  Share {taken.projectName}&apos;s account instead
+                </Button>
+              )}
             </div>
           )}
 
           <div className="flex gap-2">
-            <Button disabled={busy} onClick={() => void save()}>
+            <Button disabled={busy || !!taken} onClick={() => void save()}>
               {busy && <Loader2 className="animate-spin" aria-hidden />}
               Save
             </Button>

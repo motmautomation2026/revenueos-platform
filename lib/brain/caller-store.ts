@@ -111,16 +111,18 @@ export async function saveCaller(projectId: string, ownerId: string, input: Call
   }
 
   // Own account: opened with the customer email, so no existing account is named. A number another project of this
-  // owner already calls from is never saved twice: that project's account is shared instead.
+  // owner already calls from is allowed (each project keeps its own calling account, both show the same caller number),
+  // but only after the owner saw a warning and said so (owner's decision, 2026-12-22, QuickICP Main + Anvixa).
   const did = normaliseDid(input.did);
   const holder = did ? projectWithNumber(did, projectId, projects, rows) : undefined;
-  if (holder) {
+  if (holder && !input.sameNumberOk) {
     const shareable = callerOptions(projectId, projects, rows).some((option) => option.projectId === holder.id);
     return {
       ok: false,
-      error: `${did} is already the caller number of ${holder.customer_name}. ` +
-        (shareable ? "Share that project's number instead." : "Use another number, or change it there first."),
-      ...(shareable ? { shareFrom: holder.id } : {}),
+      error:
+        `${holder.customer_name} also calls from ${did}. Both projects will show this number to the people they call; ` +
+        "each keeps its own calling account and results.",
+      sameNumber: { projectName: holder.customer_name, ...(shareable ? { shareFrom: holder.id } : {}) },
     };
   }
   const cleared = Object.fromEntries(CALLS_ACCOUNT_COLUMNS.map((column) => [column, null]));

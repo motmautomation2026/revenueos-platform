@@ -120,9 +120,13 @@ repo, no patch sync): edit it directly.
 - **Sharing an own line** writes the account the Brain opens for it (`brain/run_for.py`): reference = its
   `brain_customer_key`, email = its `customer_email` (lower case), password = its `workspace_password` or else that
   email, name + company = its customer name (`sharedAccountColumns`). Secrets stay on the server.
-- **One number, one project**: saving "Its own phone number" with a number another active project of the owner already
-  has is refused, naming it, with a "Share <project>'s number" button (`projectWithNumber`, `shareFrom`). A project
-  re-saving the number it already has is allowed (Anvixa Ai Version2 + QuickICP Main had the same number before this).
+- **Same number, own accounts (owner's decision 2026-12-22, was refused earlier that day)**: saving "Its own phone
+  number" with a number another active project of the owner already has first WARNS, naming it (`projectWithNumber`,
+  `sameNumber`); "Use it anyway" saves (`sameNumberOk`), each project keeping its own calling account (the voice platform
+  makes one trunk per account for the same Vobiz number; both show that caller number). "Share <project>'s account
+  instead" is offered when it can be shared. Sharing puts the project's calls in the other client's account: QuickICP
+  Main on Anvixa's was refused by the tool (the account's original email differs from Anvixa's current customer email).
+  Re-saving the number a project already has never warns.
 
 ## Checklist secrets
 

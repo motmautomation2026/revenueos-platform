@@ -47,6 +47,8 @@ export const callerSchema = z
     sourceProjectId: z.string(),
     /** True when a token is already saved, so an empty one is allowed. */
     tokenSaved: z.boolean().default(false),
+    /** The owner saw that another project already calls from this number and wants it anyway (each keeps its own account). */
+    sameNumberOk: z.boolean().default(false),
   })
   .superRefine((value, context) => {
     if (value.mode === "existing") {
@@ -237,5 +239,10 @@ export function projectWithNumber(did: string, currentId: string, projects: Owne
   return row ? owners.get(row.project_id) : undefined;
 }
 
-/** What saving the calling account answers. `shareFrom`: the project that already has this number, to share instead. */
-export type CallerSaveResult = { ok: true; message: string } | { ok: false; error: string; shareFrom?: string };
+/**
+ * What saving the calling account answers. `sameNumber`: another project already calls from this number; nothing was
+ * saved, the owner may save anyway (`sameNumberOk`) or share that project's account (`shareFrom`, when it can be shared).
+ */
+export type CallerSaveResult =
+  | { ok: true; message: string }
+  | { ok: false; error: string; sameNumber?: { projectName: string; shareFrom?: string } };
