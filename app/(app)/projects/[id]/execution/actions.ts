@@ -6,7 +6,7 @@ import { requireProject } from "@/lib/auth";
 import { MAX_NOTE_LENGTH } from "@/lib/brain/answers";
 import { saveAccounts } from "@/lib/brain/account-store";
 import { refreshAccountStatus } from "@/lib/brain/account-status";
-import { callerSchema } from "@/lib/brain/caller";
+import { callerSchema, type CallerSaveResult } from "@/lib/brain/caller";
 import { saveCaller } from "@/lib/brain/caller-store";
 import { loadVoice, saveVoice } from "@/lib/brain/voice-store";
 import { resetScript, saveScript } from "@/lib/brain/script-store";
@@ -347,11 +347,13 @@ export async function updateContact(input: unknown): Promise<{ ok: true } | { ok
 }
 
 /** Which calling account and caller line this customer's AI calls go out from. Secrets are never sent back. */
-export async function saveCallerAccount(input: unknown): Promise<RequestResult> {
+export async function saveCallerAccount(input: unknown): Promise<CallerSaveResult> {
   const parsed = z.object({ projectId: z.uuid(), caller: callerSchema }).safeParse(input);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the form and try again." };
   const { user, project } = await requireProject(parsed.data.projectId);
-  return finish(project.id, await saveCaller(project.id, user.id, parsed.data.caller));
+  const result = await saveCaller(project.id, user.id, parsed.data.caller);
+  await finish(project.id, result);
+  return result; // shareFrom included: the project that already has this number
 }
 
 /**

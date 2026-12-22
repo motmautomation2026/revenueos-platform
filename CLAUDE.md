@@ -111,6 +111,19 @@ repo, no patch sync): edit it directly.
 - The approval screen shows a campaign's waiting channels; the Execution page's setup link goes to Credentials only when
   nothing can send.
 
+## Sharing a calling account (2026-12-22)
+
+- **"Share another project's number"** (`CallerCard`, pure rules in `lib/brain/caller.ts`, tested in `tests/caller.test.ts`)
+  lists the owner's other ACTIVE (not archived) projects that name an account (`calls_client_reference`) OR have their
+  own complete line (`calls_did` + Vobiz ID + token, and a customer email + brain key). One option per account
+  (reference); "+91… · Project" when the number is known, else "reference · email". Never the project's own account.
+- **Sharing an own line** writes the account the Brain opens for it (`brain/run_for.py`): reference = its
+  `brain_customer_key`, email = its `customer_email` (lower case), password = its `workspace_password` or else that
+  email, name + company = its customer name (`sharedAccountColumns`). Secrets stay on the server.
+- **One number, one project**: saving "Its own phone number" with a number another active project of the owner already
+  has is refused, naming it, with a "Share <project>'s number" button (`projectWithNumber`, `shareFrom`). A project
+  re-saving the number it already has is allowed (Anvixa Ai Version2 + QuickICP Main had the same number before this).
+
 ## Checklist secrets
 
 - `SENDER-SMTP-PASSWORD` is stored as plain text in `revenueos_checklist_items.answer` (the Brain and the SMTP test

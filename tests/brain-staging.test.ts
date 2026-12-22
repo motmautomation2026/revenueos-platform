@@ -89,7 +89,7 @@ test("both calling-account options are checked, and the app and the worker agree
   assert.match(callerSchema.safeParse({ ...own, mode: "existing" }).error!.issues[0].message, /Choose which calling account/);
   assert.ok(callerSchema.safeParse({ ...own, mode: "existing", sourceProjectId: "22222222-2222-4222-8222-222222222222" }).success);
 
-  const options = [{ projectId: "p-1", name: "Anvika Ai", reference: "motm-tech", email: "revenueosplatform@gmail.com" }];
+  const options = [{ projectId: "p-1", name: "Anvika Ai", reference: "motm-tech", email: "revenueosplatform@gmail.com", number: "" }];
   assert.deepEqual(
     (({ mode, ready }) => ({ mode, ready }))(buildCallerView(null, true, options)),
     { mode: "none", ready: false },
@@ -108,9 +108,9 @@ test("both calling-account options are checked, and the app and the worker agree
 
   // Many projects share one calling account: the dropdown lists the account once, by its own data.
   const shared = [
-    { projectId: "p-1", name: "Anvika Ai", reference: "motm-tech", email: "revenueosplatform@gmail.com" },
-    { projectId: "p-2", name: "Durel Company", reference: "motm-tech", email: "revenueosplatform@gmail.com" },
-    { projectId: "p-3", name: "Quickhowl", reference: "motm-tech", email: "revenueosplatform@gmail.com" },
+    { projectId: "p-1", name: "Anvika Ai", reference: "motm-tech", email: "revenueosplatform@gmail.com", number: "" },
+    { projectId: "p-2", name: "Durel Company", reference: "motm-tech", email: "revenueosplatform@gmail.com", number: "" },
+    { projectId: "p-3", name: "Quickhowl", reference: "motm-tech", email: "revenueosplatform@gmail.com", number: "" },
   ];
   const deduped = buildCallerView(null, true, shared).options;
   assert.equal(deduped.length, 1, "projects sharing one account collapse to a single option");

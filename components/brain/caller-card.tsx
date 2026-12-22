@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FormField } from "@/components/form-field";
-import { callerSchema, type CallerInput, type CallerView } from "@/lib/brain/caller";
+import { callerOptionLabel, callerSchema, type CallerInput, type CallerView } from "@/lib/brain/caller";
 import { cn } from "@/lib/utils";
 import { saveCallerAccount } from "@/app/(app)/projects/[id]/execution/actions";
 
@@ -31,6 +31,8 @@ export function CallerCard({ projectId, view }: { projectId: string; view: Calle
   const [editing, setEditing] = useState(!view.ready);
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  // The project that already calls from the number typed in, offered to share instead (set by a refused save).
+  const [taken, setTaken] = useState<{ projectId: string; message: string } | null>(null);
   const [value, setValue] = useState<CallerInput>({
     mode: view.mode === "existing" ? "existing" : "own",
     authId: view.authId,
@@ -41,6 +43,7 @@ export function CallerCard({ projectId, view }: { projectId: string; view: Calle
   });
   const set = (change: Partial<CallerInput>) => {
     setErrors({});
+    setTaken(null);
     setValue((current) => ({ ...current, ...change }));
   };
 
@@ -54,7 +57,8 @@ export function CallerCard({ projectId, view }: { projectId: string; view: Calle
     try {
       const result = await saveCallerAccount({ projectId, caller: value });
       if (!result.ok) {
-        toast.error(result.error);
+        if (result.shareFrom) setTaken({ projectId: result.shareFrom, message: result.error });
+        else toast.error(result.error);
         return;
       }
       toast.success(result.message);
@@ -68,9 +72,7 @@ export function CallerCard({ projectId, view }: { projectId: string; view: Calle
     }
   };
 
-  // The label for a calling account is the account's own data — its reference and login email —
-  // not the project it happens to belong to (several projects share one account).
-  const accountLabel = (reference: string, email: string) => (email ? `${reference} · ${email}` : reference);
+  const takenBy = taken ? view.options.find((option) => option.projectId === taken.projectId) : undefined;
 
   return (
     <section aria-label="Calling account" className="grid grid-cols-[minmax(0,1fr)] gap-4">
@@ -86,8 +88,17 @@ export function CallerCard({ projectId, view }: { projectId: string; view: Calle
           ) : view.mode === "existing" ? (
             <p className="flex flex-wrap items-center gap-x-2 text-sm">
               <CheckCircle2 className="size-4 text-emerald-700" aria-hidden />
-              <span className="font-medium">{view.existingReference || "An existing calling account"}</span>
-              {view.existingEmail && <span className="text-muted-foreground">· {view.existingEmail}</span>}
+              {view.existingNumber ? (
+                <>
+                  <span className="font-medium tabular-nums">{view.existingNumber}</span>
+                  <span className="text-muted-foreground">· shared from {view.existingName}</span>
+                </>
+              ) : (
+                <>
+                  <span className="font-medium">{view.existingReference || "An existing calling account"}</span>
+                  {view.existingEmail && <span className="text-muted-foreground">· {view.existingEmail}</span>}
+                </>
+              )}
             </p>
           ) : (
             <p className="flex flex-wrap items-center gap-x-2 text-sm text-amber-900">
@@ -171,11 +182,26 @@ export function CallerCard({ projectId, view }: { projectId: string; view: Calle
               >
                 {view.options.map((option) => (
                   <option key={option.projectId} value={option.projectId}>
-                    {accountLabel(option.reference, option.email)}
+                    {callerOptionLabel(option)}
                   </option>
                 ))}
               </select>
             </FormField>
+          )}
+
+          {taken && value.mode === "own" && (
+            <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+              <TriangleAlert className="size-4 shrink-0" aria-hidden />
+              <span className="min-w-0 flex-1">{taken.message}</span>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => set({ mode: "existing", sourceProjectId: taken.projectId })}
+              >
+                Share {takenBy?.name ?? "that project"}&apos;s number
+              </Button>
+            </div>
           )}
 
           <div className="flex gap-2">

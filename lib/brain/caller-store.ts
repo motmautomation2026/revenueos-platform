@@ -6,9 +6,15 @@ import {
   CALLER_LINE_SETTINGS,
   CALLS_ACCOUNT_COLUMNS,
   buildCallerView,
+  callerOptions,
   normaliseDid,
+  projectWithNumber,
+  sharedAccountColumns,
+  type AccountRow,
   type CallerInput,
+  type CallerSaveResult,
   type CallerView,
+  type OwnerProject,
 } from "./caller";
 import { withCallSecrets, writeCallSecrets } from "./credentials-store";
 
@@ -24,6 +30,39 @@ const COLUMNS = [...CALLS_ACCOUNT_COLUMNS, ...LINE_COLUMNS].join(", ");
 
 export type CallerState = { available: boolean; view: CallerView };
 
+const PROJECT_COLUMNS = "id, customer_name, customer_email, brain_customer_key, archived_at";
+const ROW_COLUMNS = ["project_id", ...CALLS_ACCOUNT_COLUMNS, ...LINE_COLUMNS];
+
+/**
+ * Every project of the owner and its account row, call secrets merged in (store first) for the rows whose own line is
+ * otherwise complete. Server only: the rows hold secrets and never leave this file except as the account columns copied
+ * to another project of the same owner. workspace_password (0013) is read when the column exists.
+ */
+async function ownerAccounts(ownerId: string): Promise<{ projects: OwnerProject[]; rows: AccountRow[] }> {
+  const admin = createAdminClient();
+  const { data: projects, error } = await admin
+    .from(TABLES.projects)
+    .select(PROJECT_COLUMNS)
+    .eq("owner_id", ownerId)
+    .returns<OwnerProject[]>();
+  if (error) throw error;
+  const ids = (projects ?? []).map((project) => project.id);
+  if (!ids.length) return { projects: [], rows: [] };
+  const read = (columns: string[]) =>
+    admin.from(TABLE).select(columns.join(", ")).in("project_id", ids).returns<AccountRow[]>();
+  let { data: rows, error: rowsError } = await read([...ROW_COLUMNS, "workspace_password"]);
+  if (rowsError) ({ data: rows, error: rowsError } = await read(ROW_COLUMNS));
+  if (rowsError) throw rowsError;
+  const merged = await Promise.all(
+    (rows ?? []).map((row) =>
+      !row.calls_client_reference?.trim() && row.calls_did?.trim() && row.calls_vobiz_auth_id?.trim()
+        ? withCallSecrets(row.project_id, row)
+        : row
+    )
+  );
+  return { projects: projects ?? [], rows: merged };
+}
+
 /** `available` is false until supabase/migrations/0009_caller_line.sql is applied. */
 export const loadCaller = cache(async (projectId: string, ownerId: string): Promise<CallerState> => {
   const admin = createAdminClient();
@@ -31,37 +70,14 @@ export const loadCaller = cache(async (projectId: string, ownerId: string): Prom
   try {
     const { data: row, error } = await admin.from(TABLE).select(COLUMNS).eq("project_id", projectId).maybeSingle();
     if (error) return empty;
-
-    // Other projects of the same person that already have a calling account.
-    const { data: projects } = await admin
-      .from(TABLES.projects)
-      .select("id, customer_name, customer_email")
-      .eq("owner_id", ownerId)
-      .returns<{ id: string; customer_name: string; customer_email: string | null }[]>();
-    const others = (projects ?? []).filter((project) => project.id !== projectId);
-    const { data: accounts } = others.length
-      ? await admin
-          .from(TABLE)
-          .select("project_id, calls_client_reference, calls_user_email")
-          .in("project_id", others.map((project) => project.id))
-          .returns<{ project_id: string; calls_client_reference: string | null; calls_user_email: string | null }[]>()
-      : { data: [] };
-    const options = (accounts ?? [])
-      .filter((account) => account.calls_client_reference?.trim())
-      .map((account) => ({
-        projectId: account.project_id,
-        name: others.find((project) => project.id === account.project_id)?.customer_name ?? "Another project",
-        reference: account.calls_client_reference!.trim(),
-        email: (account.calls_user_email ?? "").trim(),
-      }));
-
-    const own = (projects ?? []).find((project) => project.id === projectId);
+    const { projects, rows } = await ownerAccounts(ownerId);
+    const own = projects.find((project) => project.id === projectId);
     return {
       available: true,
       view: buildCallerView(
         await withCallSecrets(projectId, row as Record<string, string | null> | null),
         !!own?.customer_email?.trim(),
-        options
+        callerOptions(projectId, projects, rows)
       ),
     };
   } catch {
@@ -69,44 +85,48 @@ export const loadCaller = cache(async (projectId: string, ownerId: string): Prom
   }
 });
 
-export async function saveCaller(
-  projectId: string,
-  ownerId: string,
-  input: CallerInput
-): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
-  const admin = createAdminClient();
+export async function saveCaller(projectId: string, ownerId: string, input: CallerInput): Promise<CallerSaveResult> {
   const failed = { ok: false as const, error: "The calling account could not be saved. Try again." };
+  let owner: Awaited<ReturnType<typeof ownerAccounts>>;
+  try {
+    owner = await ownerAccounts(ownerId);
+  } catch {
+    return failed;
+  }
+  const { projects, rows } = owner;
+  const rowOf = (id: string) => rows.find((row) => row.project_id === id);
 
   if (input.mode === "existing") {
-    // The source must be another project of the same person.
-    const { data: source } = await admin
-      .from(TABLES.projects)
-      .select("id, customer_name")
-      .eq("id", input.sourceProjectId)
-      .eq("owner_id", ownerId)
-      .neq("id", projectId)
-      .maybeSingle<{ id: string; customer_name: string }>();
-    if (!source) return { ok: false, error: "That calling account is not available." };
-    const { data: account } = await admin
-      .from(TABLE)
-      .select(CALLS_ACCOUNT_COLUMNS.join(", "))
-      .eq("project_id", source.id)
-      .maybeSingle<Record<string, string | null>>();
-    if (!account?.calls_client_reference?.trim()) return { ok: false, error: "That project has no calling account to use." };
-    const sourceAccount = await withCallSecrets(source.id, account);
+    // The source must be one of the accounts offered: another active project of the same person.
+    const offered = callerOptions(projectId, projects, rows).find((option) => option.projectId === input.sourceProjectId);
+    const source = projects.find((project) => project.id === offered?.projectId);
+    const copied = source ? sharedAccountColumns(source, rowOf(source.id)) : null;
+    if (!source || !copied) return { ok: false, error: "That calling account is not available." };
 
-    const copied = Object.fromEntries(CALLS_ACCOUNT_COLUMNS.map((column) => [column, sourceAccount[column] ?? null]));
     const cleared = Object.fromEntries(LINE_COLUMNS.map((column) => [column, null]));
     const { error } = await writeRow(projectId, ownerId, { ...copied, ...cleared });
     if (error) return failed;
-    return { ok: true, message: `Calls will go out from ${source.customer_name}'s calling account.` };
+    const from = offered?.number ? `${source.customer_name}'s number (${offered.number})` : `${source.customer_name}'s calling account`;
+    return { ok: true, message: `Calls will go out from ${from}.` };
   }
 
-  // Own account: opened with the customer email, so no existing account is named.
+  // Own account: opened with the customer email, so no existing account is named. A number another project of this
+  // owner already calls from is never saved twice: that project's account is shared instead.
+  const did = normaliseDid(input.did);
+  const holder = did ? projectWithNumber(did, projectId, projects, rows) : undefined;
+  if (holder) {
+    const shareable = callerOptions(projectId, projects, rows).some((option) => option.projectId === holder.id);
+    return {
+      ok: false,
+      error: `${did} is already the caller number of ${holder.customer_name}. ` +
+        (shareable ? "Share that project's number instead." : "Use another number, or change it there first."),
+      ...(shareable ? { shareFrom: holder.id } : {}),
+    };
+  }
   const cleared = Object.fromEntries(CALLS_ACCOUNT_COLUMNS.map((column) => [column, null]));
   const line: Record<string, string | null> = {
     calls_vobiz_auth_id: input.authId.trim(),
-    calls_did: normaliseDid(input.did),
+    calls_did: did,
   };
   if (input.authToken) line.calls_vobiz_auth_token = input.authToken; // empty keeps the saved one
   const { error } = await writeRow(projectId, ownerId, { ...cleared, ...line });
