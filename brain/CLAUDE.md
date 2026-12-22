@@ -529,3 +529,31 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   shows "RATE FIRST" + the AI calls / tokens / estimated cost; `--rate` makes that rating (LLM, "run it") into the
   same map file, after which keep / DROP equals the real run; `--apply` writes, needs 006 and "run it"), from
   `brain_tool_calls.response.items` of the `people` steps. `python company_match.py selftest`.
+
+## Fresh search each week (2026-12-22)
+
+- Live (QuickICP Main, quickicp-main-1b482e-2026-12, week 2): every W2 accounts task ran week 1's exact search
+  (143 back, 142 already seen), reused week 1's companies, so the W2 people were mostly week 1's people (cooldown) ->
+  12 open task_failed questions "no phone number among T4's N people". The "wider" search's note named new cities
+  that never reached the payload; later adjust rounds failed "no valid industries or locations".
+- **No repeat of a used-up search** (`runner_quickicp_accounts.earlier_searches` / `used_up`): a campaign's accounts
+  task reads the done `search` steps of the SAME campaign's earlier-week accounts tasks in this run. Its initial search
+  is skipped (log entry `strategy: "skipped"`, `repeat_of`, received 0, no `payload` key, so crash-replay counting is
+  unchanged) when an earlier week searched the same industries + locations + company size (`same_filters`; count and
+  page ignored) and got FEWER companies than it asked (every company there is). The extra rounds then go straight to
+  a wider search. A full earlier page = searched again as before.
+- **The wider search knows every earlier search**: `LedgeredTools.adjust` gives the brain earlier weeks' searches
+  (`week_task`) + this task's, and refuses (ToolError, the round counts as failed) one with the same filters as any of
+  them ("repeats one already done (by Wn-...)"). Test fakes must vary their adjust filters.
+- **Widening really widens** (`company_loop.resolve_payload`): every new city keyword keeps its first Prospeo name
+  (`exact_names(every_keyword=True)`); an empty half (no valid industries OR no locations) falls back to the previous
+  search's (`previous_payload`) before failing; the round's note always ends "Searching: cities | industries."
+  (`described`), so it can never claim cities that are not searched.
+- **Plain question when a campaign has run out** (`goal_text`): a later week with earlier searches and 0 new companies
+  asks "no new companies found for <campaign>. This campaign's search has run out: ..." with `used_up: true` on the
+  goal_check question (same answers continue / more / stop). Otherwise the old words exactly.
+- **Nobody to contact is not a failure** (`runner_kit.NothingToSend`, `nothing_to_send`): calls / WhatsApp with nobody
+  left (all reached in the CRM, no phone, no Indian mobile) finish done with 0 and the reason as the note
+  ("Nobody new to contact on this channel this week; nothing was sent."); no task_failed question. Email unchanged.
+- `orch_tests/part_fresh.py` (`selftest_fresh_search`): the pure rules, a two-week campaign (skip, guarded repeat, the
+  plain question, a new search after "more"), calls + WhatsApp with nobody to reach.

@@ -33,7 +33,9 @@ PLAN DATA
 
 DEBUGGING
 ---------
-    "STOPPED: no phone number among T4's people"    -> none of T4's people has a phone; see 'skipped'
+    "no phone number among T4's people" (done, 0)   -> none of T4's people has a phone; see 'skipped'. Like "all
+                                                       reached in 90 days" / "all worked in the CRM": done with 0
+                                                       and that note (runner_kit.nothing_to_send), never a question
     "STOPPED: Real calls are off"                   -> by design until go-live (REAL_CALLS_ENABLED)
     "STOPPED: QUICKHOWL_DND_HANDLED is not true"    -> add QUICKHOWL_DND_HANDLED=true to .env (DND by Quickhowl)
     contacts_rejected                               -> numbers Quickhowl refused (bad, duplicate, do-not-call);
@@ -48,8 +50,8 @@ import uuid
 
 from quickicp import TEST_MODE, ToolError
 from runner_kit import (
-    RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate, list_clean, reuse_approval, version_hash,
-    winner_output,
+    NothingToSend, RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate, list_clean, nothing_to_send,
+    reuse_approval, version_hash, winner_output,
 )
 from state_store import owned_rows_output
 
@@ -200,21 +202,24 @@ def run_calls(ctx: RunnerContext, tools) -> RunnerResult:
     def pick():
         kept, crm_skipped, cooled = contacts_split(ctx)   # drop leads the CRM is working / reached in 90 days
         if not kept and crm_skipped:
-            raise ToolError(f"STOPPED: all {len(crm_skipped)} of T4's contacts are already being worked in "
+            raise NothingToSend(f"STOPPED: all {len(crm_skipped)} of T4's contacts are already being worked in "
                             "the CRM; nothing to call.")
         people, cleaned = list_clean(ctx, "call", tools.people(customer, kept))   # duplicates, no contact, title
         callable_people, dnc_skipped = dnc_filter(ctx, "call", [p for p in people if (p.get("phone_number") or "").strip()])
         skipped = [{"person_id": p["id"], "name": p.get("full_name"), "phone_type": "no_number"}
                    for p in people if not (p.get("phone_number") or "").strip()]
         if not callable_people:
-            raise ToolError(f"STOPPED: no phone number among T4's {len(people)} people"
+            raise NothingToSend(f"STOPPED: no phone number among T4's {len(people)} people"
                             + (f" that is not do-not-contact in the CRM ({len(dnc_skipped)} blocked)." if dnc_skipped else "."))
         if TEST_MODE:
             callable_people = callable_people[:tools.test_cap()]   # each one gets one of OUR test numbers
         return {"contacts": tools.contacts(callable_people), "person_ids": [p["id"] for p in callable_people],
                 "skipped": skipped, "crm_skipped": crm_skipped, "dnc_skipped": dnc_skipped, "cooldown_skipped": cooled,
                 "list_clean": cleaned}
-    picked = ctx.free_call("contacts", pick, tool="supabase")
+    try:
+        picked = ctx.free_call("contacts", pick, tool="supabase")
+    except NothingToSend as nobody:          # nobody to call is not a fault: done with 0, no question
+        return nothing_to_send(ctx, str(nobody))
 
     # 2. the request (profile by the LLM), made ONCE. The project's chosen voice (platform) shapes the
     #    agent; None keeps the default agent.

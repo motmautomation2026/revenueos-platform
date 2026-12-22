@@ -73,6 +73,9 @@ test("questions in plain words; an unknown error is quoted, never swallowed", ()
   assert.match(failed.reason, /None of the 4 people/);
   assert.match(ask("task_failed", "W2-C1-CALL-A failed: odd thing. retry = again").reason, /“odd thing\.?”/);
   assert.equal(ask("goal_check", "W2-C3-ACC companies: 134 of 225 (short by 91). continue = go on", "companies").title, "Found 134 of 225 companies");
+  const out = ask("goal_check", "W2-C1-ACC: no new companies found for Auto Components. This campaign's search has run out: the 95 companies are from earlier weeks, and most of their people were already contacted, so little will be sent from them. continue = go on with those 95, more = 2 more rounds with a wider search, stop = no companies this week.", "companies");
+  assert.equal(out.title, "No new companies left for Auto Components");
+  assert.match(out.reason, /The 95 companies/);
   assert.equal(ask("call_start", "W1-CALL-B: START calling 4 contact(s)? Calls run 09:00-19:00 Mon-Sat. yes = go").title, "Start calling 4 people?");
   assert.match(ask("call_start", "START calling 1 contact(s) (TEST MODE: only ours)? Calls run 09:00-19:00").reason, /9 am to 7 pm.*test mode/);
   assert.equal(withoutAnswers("Something new happened. keep = go on, stop = end"), "Something new happened.");

@@ -31,7 +31,8 @@ PLAN DATA
 DEBUGGING
 ---------
     "waiting: no WhatsApp phone is linked"      -> connect one on the project's WhatsApp tab; the next run starts it
-    "STOPPED: no phone number among ... people" -> none of T4's people has a phone
+    "no Indian mobile number among ..." (done, 0) -> none of T4's people has one; done with 0 and that note
+                                                 (runner_kit.nothing_to_send), never a question
     "STOPPED: TEST_MODE but WHATSAPP_TEST_NUMBERS is not set" -> add it to the Brain env (safety)
     Every call: Supabase brain_tool_calls where idempotency_key like '<run_key>:T*:%' (tool 'whatsapp').
 """
@@ -41,8 +42,8 @@ import re
 
 from quickicp import TEST_MODE, ToolError
 from runner_kit import (
-    RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate, list_clean, reuse_approval, version_hash,
-    winner_feedback,
+    NothingToSend, RunnerContext, RunnerResult, contacts_split, dnc_filter, dnc_gate, list_clean, nothing_to_send,
+    reuse_approval, version_hash, winner_feedback,
 )
 from state_store import owned_rows_output
 
@@ -237,7 +238,7 @@ def _pick(ctx: RunnerContext, tools, customer: str) -> dict:
     import whatsapp_tool
     kept, crm_skipped, cooled = contacts_split(ctx)
     if not kept and crm_skipped:
-        raise ToolError(f"STOPPED: all {len(crm_skipped)} contact(s) are already being worked in the CRM; "
+        raise NothingToSend(f"STOPPED: all {len(crm_skipped)} contact(s) are already being worked in the CRM; "
                         "nothing to message on WhatsApp.")
     from supabase_store import indian_mobile
     people, cleaned = list_clean(ctx, "whatsapp", tools.people(customer, kept))   # duplicates, no contact, title
@@ -246,7 +247,7 @@ def _pick(ctx: RunnerContext, tools, customer: str) -> dict:
     with_phone, dnc_skipped = dnc_filter(ctx, "whatsapp", [p for p in people if p["phone_number"]])
     skipped = [{"person_id": p["id"], "name": p.get("full_name")} for p in people if not p["phone_number"]]
     if not with_phone:
-        raise ToolError(f"STOPPED: no Indian mobile number among the {len(people)} contact(s) for WhatsApp"
+        raise NothingToSend(f"STOPPED: no Indian mobile number among the {len(people)} contact(s) for WhatsApp"
                         + (f" that is not do-not-contact in the CRM ({len(dnc_skipped)} blocked)." if dnc_skipped else "."))
     recipients = [whatsapp_tool.to_recipient(p) for p in with_phone]
     person_ids = [p["id"] for p in with_phone]
@@ -277,7 +278,10 @@ def run_whatsapp(ctx: RunnerContext, tools) -> RunnerResult:
     device = next((d.get("id") for d in (account.get("devices") or []) if d.get("status") == "connected"), None)
 
     # 1. recipients (FREE)
-    picked = ctx.free_call("contacts", lambda: _pick(ctx, tools, customer), tool="supabase")
+    try:
+        picked = ctx.free_call("contacts", lambda: _pick(ctx, tools, customer), tool="supabase")
+    except NothingToSend as nobody:          # nobody to message is not a fault: done with 0, no question
+        return nothing_to_send(ctx, str(nobody))
 
     # 2. messages (FREE, LLM) — a STRUCTURED message per recipient (personalized hook + the company profile
     #    sections + a contact block from the checklist). + 3. request (FREE). Regenerated each "Improve" round.

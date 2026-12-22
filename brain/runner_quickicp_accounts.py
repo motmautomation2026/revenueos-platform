@@ -65,11 +65,14 @@ DEBUGGING
 
 import os
 
+import re
+
 from company_loop import (MAX_EXTRA_ROUNDS, MAX_USER_RETRIES, TEST_TARGET, LoopState, LoopTools,
-                          count_passed, rejection_summary, request_size, run_extra_rounds, run_round)
+                          count_passed, described, previous_payload, rejection_summary, request_size,
+                          run_extra_rounds, run_round)
 from quickicp import PAGE_SIZE, TEST_MODE, CompanyPayload, ToolError, clean_domain, save_json
 from runner_kit import RunnerContext, RunnerResult, target_for
-from state_store import finish_step, get_tasks, mark_unknown, owned_rows_output
+from state_store import finish_step, get_steps, get_tasks, mark_unknown, owned_rows_output
 from validator import industry_key
 
 GOAL_KINDS = ("goal_check", "goal_check_final")
@@ -132,7 +135,8 @@ class RealAccountsTools(LoopTools):
         """New filters from the brain (LLM, with the run's context) + Prospeo exact names."""
         from company_loop import brain_adjust, resolve_payload
         adjust = brain_adjust(work_order, log, summary, shortfall, context=self.context())
-        return adjust.explanation, resolve_payload(adjust, work_order, shortfall)
+        payload = resolve_payload(adjust, work_order, shortfall, previous_payload(log))
+        return described(adjust.explanation, payload), payload
 
     def save_log(self, log: list[dict]) -> None:
         """Round log as a backup file for this run and task."""
@@ -205,8 +209,8 @@ class FakeAccountsTools(LoopTools):
                                      "reason": "fake", "checked_by": "llm"}} for c in companies]
 
     def adjust(self, work_order, log, summary, shortfall):
-        self.calls["adjust"] += 1
-        return "fake adjust", CompanyPayload(industries=["adjusted"], locations=["Delhi, India"],
+        self.calls["adjust"] += 1   # a new industry each time: a repeated search is refused (LedgeredTools.adjust)
+        return "fake adjust", CompanyPayload(industries=[f"adjusted{self.calls['adjust']}"], locations=["Delhi, India"],
                                              company_size=["201-500"], company_count=request_size(shortfall),
                                              coveredpages=0)
 
@@ -229,9 +233,10 @@ class LedgeredTools(LoopTools):
     after every round -> state snapshot (FREE row 'state'). A saved reply can be replayed once.
     """
 
-    def __init__(self, inner, ctx: RunnerContext, progress: dict):
+    def __init__(self, inner, ctx: RunnerContext, progress: dict, earlier: list[dict] = ()):
         self.inner, self.ctx, self.progress = inner, ctx, progress
         self.replay: list[dict] | None = None
+        self.earlier = list(earlier)          # this campaign's searches in earlier weeks (earlier_searches)
 
     def search(self, payload: CompanyPayload) -> list[dict]:
         if self.replay is not None:
@@ -244,8 +249,19 @@ class LedgeredTools(LoopTools):
         return self.inner.judge(companies)
 
     def adjust(self, work_order, log, summary, shortfall):
+        # The brain sees the earlier weeks' searches too (they are 'Searches already done'), and a widened search
+        # that only repeats one of them is never sent: it would return the same companies again.
+        # Earlier weeks first, so "the previous search" (company_loop.previous_payload) stays this task's latest.
+        done = [{"payload": e["payload"], "week_task": e["week_task"]} for e in self.earlier] + [
+            e for e in log if e.get("payload") or e.get("repeat_of")]
+
         def call():
-            explanation, payload = self.inner.adjust(work_order, log, summary, shortfall)
+            explanation, payload = self.inner.adjust(work_order, done, summary, shortfall)
+            twin = next((e for e in done if same_filters(e.get("payload") or e.get("repeat_of"), payload.model_dump())), None)
+            if twin:
+                raise ToolError("The wider search the brain designed repeats one already done"
+                                + (f" by {twin['week_task']}" if twin.get("week_task") else "")
+                                + ": it would only return the same companies.")
             return {"explanation": explanation, "payload": payload.model_dump()}
         out = self.ctx.free_call("adjust", call, seq=self.ctx.next_seq("adjust"))
         return out["explanation"], CompanyPayload.model_validate(out["payload"])
@@ -301,6 +317,68 @@ def other_campaign_ids(ctx: RunnerContext) -> set[int]:
             for i in ((t.get("result") or {}).get("company_ids") or [])}
 
 
+# ================= EARLIER WEEKS OF THIS CAMPAIGN (2026-12-22) =================
+
+def same_filters(a: dict | None, b: dict | None) -> bool:
+    """Two company searches with the same industries, cities and sizes (order, count and page do not matter)."""
+    key = lambda p: tuple(frozenset((p or {}).get(k) or []) for k in ("industries", "locations", "company_size"))
+    return bool(a and b) and key(a) == key(b)
+
+
+def week_of(task_id: str) -> int | None:
+    """3 for 'W3-C1-ACC'; None for a task that is not a weekly batch."""
+    m = re.match(r"W(\d+)-", task_id or "")
+    return int(m.group(1)) if m else None
+
+
+def earlier_searches(ctx: RunnerContext) -> list[dict]:
+    """
+    The company searches THIS campaign's accounts tasks of earlier weeks made in this run (done 'search' steps):
+    [{'week_task', 'payload', 'received'}]. Empty for week 1, a task-list plan or a task without a campaign.
+    """
+    mine, week = (ctx.task["work_order"].get("campaign") or {}).get("id"), week_of(ctx.task["task_id"])
+    if not mine or not week:
+        return []
+    found = []
+    for t in get_tasks(ctx.run["id"]):
+        if (t["output_type"] == "accounts" and (week_of(t["task_id"]) or week) < week
+                and (t["work_order"].get("campaign") or {}).get("id") == mine):
+            for s in get_steps(t["id"]):
+                if s["step"] == "search" and s["status"] == "done" and (s.get("request") or {}).get("payload"):
+                    found.append({"week_task": t["task_id"], "payload": s["request"]["payload"],
+                                  "received": len((s.get("response") or {}).get("items") or [])})
+    return found
+
+
+def used_up(payload: dict, earlier: list[dict]) -> dict | None:
+    """
+    An earlier week's search with these exact filters that got fewer companies than it asked for: it already had
+    every company those filters find, so the same search now would only return them again (live 2026-12-21:
+    W2-C1-ACC got 143, 142 of them W1's). None = worth searching.
+    """
+    return next((e for e in earlier if same_filters(e["payload"], payload)
+                 and e["received"] < (e["payload"].get("company_count") or 0)), None)
+
+
+def goal_text(task: dict, achieved: int, target: int, rounds: int, new: int, earlier: list[dict],
+              final: bool) -> tuple[str, bool]:
+    """
+    The goal_check question. When a later week found NO new company, it says so plainly: the campaign's search has
+    run out and what it has are earlier weeks' companies, whose people were mostly contacted already (live
+    2026-12-21: "95 of 675 ... continue" was answered without knowing the 95 were week 1's). Returns (text, used_up).
+    """
+    if earlier and new == 0:
+        more = "" if final else ", more = 2 more rounds with a wider search"
+        name = (task["work_order"].get("campaign") or {}).get("name") or (task["work_order"].get("campaign") or {}).get("id")
+        return (f"{task['task_id']}: no new companies found for {name}. This campaign's search has run out: the "
+                f"{achieved} companies are from earlier weeks, and most of their people were already contacted, so "
+                f"little will be sent from them. continue = go on with those {achieved}{more}, stop = no companies "
+                "this week.", True)
+    return (f"{task['task_id']} companies: {achieved} of {target} (short by {target - achieved}) after {rounds} round(s). "
+            f"continue = go on with {achieved}" + ("" if final else ", more = 2 more rounds") + ", stop = stop this task.",
+            False)
+
+
 def run_quickicp_accounts(ctx: RunnerContext, tools) -> RunnerResult:
     """One call of the accounts runner. Returns done / waiting / stopped / failed (or dry)."""
     task, customer = ctx.task, ctx.run["customer"]
@@ -346,7 +424,8 @@ def run_quickicp_accounts(ctx: RunnerContext, tools) -> RunnerResult:
     last = snapshots[-1]["output"] if snapshots else {}
     progress = {"consumed": list(last.get("consumed", [])), "mores": last.get("mores", 0)}
     state = LoopState.from_json(last["loop"]) if last.get("loop") else None
-    ledgered = LedgeredTools(tools, ctx, progress)
+    earlier = earlier_searches(ctx)
+    ledgered = LedgeredTools(tools, ctx, progress, earlier)
 
     def new_state() -> LoopState:
         return LoopState(work_order=task["work_order"], target=shortfall, seen=set(reuse["existing_domains"]))
@@ -384,6 +463,15 @@ def run_quickicp_accounts(ctx: RunnerContext, tools) -> RunnerResult:
             run_round(state.rounds + 1 if state.log else 0, "replay",
                       CompanyPayload.model_validate(done_searches[-1]["request"]["payload"]), state,
                       "saved reply judged after a crash", ledgered)
+        repeat = used_up(payload.model_dump(), earlier) if not state.log else None
+        if repeat:
+            # Not bought again: straight to a wider search (the extra rounds below see received = 0 -> adjust).
+            state.log.append({"round": 0, "strategy": "skipped", "repeat_of": payload.model_dump(), "received": 0,
+                              "new": 0, "passed": 0,
+                              "explanation": f"Not searched again: {repeat['week_task']} searched these exact filters "
+                                             f"and got every company there is ({repeat['received']}); a wider "
+                                             "search follows."})
+            ledgered.save_snapshot(state)
         if not state.log:
             try:
                 run_round(0, "initial", payload.model_copy(update={"company_count": request_size(shortfall),
@@ -407,11 +495,12 @@ def run_quickicp_accounts(ctx: RunnerContext, tools) -> RunnerResult:
                 achieved = reuse["passed"] + count_passed(state.all_judged)
                 kind = "goal_check_final" if progress["mores"] >= MAX_USER_RETRIES else "goal_check"
                 ledgered.save_snapshot(state)
+                text, ran_out = goal_text(task, achieved, target, state.rounds + 1, count_passed(state.all_judged),
+                                          earlier, kind == "goal_check_final")
                 return RunnerResult.waiting(kind, {
-                    "text": f"{task['task_id']} companies: {achieved} of {target} (short by {target - achieved}) after "
-                            f"{state.rounds + 1} round(s). continue = go on with {achieved}"
-                            + (", more = 2 more rounds" if kind == "goal_check" else "") + ", stop = stop this task.",
-                    "achieved": achieved, "target": target, "details": rejection_summary(state.all_judged)})
+                    "text": text,
+                    "achieved": achieved, "target": target, "used_up": ran_out,
+                    "details": rejection_summary(state.all_judged)})
             progress["consumed"].append(decision["id"])
             ledgered.save_snapshot(state)
             if decision["answer"] == "more":

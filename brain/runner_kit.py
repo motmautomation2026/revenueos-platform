@@ -55,6 +55,16 @@ from state_store import finish_step, get_decisions, get_steps, renew_run_lock, s
 # Ledger keys of paid calls sent but not yet saved, in this process (read by quickicp.network_stop_line).
 PAID_IN_FLIGHT: list[str] = []
 
+
+class NothingToSend(ToolError):
+    """
+    A batch with nobody this channel can reach (no phone, all reached in the last 90 days, all worked in the CRM,
+    all do-not-contact). Not a fault: the calls and WhatsApp runners finish the task with 0 and this note, so no
+    person is asked (live 2026-12-22: QuickICP Main week 2 opened 12 task_failed questions that Retry cannot fix).
+    Other runners still treat it as a ToolError (it is one), as before.
+    """
+
+
 @dataclass
 class RunnerResult:
     """What a runner tells the orchestrator. Code decides which one."""
@@ -334,7 +344,7 @@ def contacts_split(ctx: RunnerContext, read=None, points=None) -> tuple[list[int
     cooled_out = cooled_people(ctx, batch, read=read, points=points)
     people_ids = [pid for pid in batch if pid not in cooled_out]
     if batch and not people_ids:
-        raise ToolError(f"STOPPED: all {len(batch)} of {ctx.task['task_id']}'s contacts were reached on some channel "
+        raise NothingToSend(f"STOPPED: all {len(batch)} of {ctx.task['task_id']}'s contacts were reached on some channel "
                         f"in the last {COOLDOWN_DAYS} days; nothing to send. A new batch of contacts is needed.")
     from orch import brain_log
     if cooled_out:
@@ -350,6 +360,19 @@ def contacts_split(ctx: RunnerContext, read=None, points=None) -> tuple[list[int
         brain_log.write("INFO", f"crm feedback: {ctx.task['task_id']} left out {len(skipped)} of "
                                 f"{len(people_ids)} contact(s) already being worked in the CRM.")
     return kept, skipped, cooled_out
+
+
+def nothing_to_send(ctx: "RunnerContext", reason: str) -> RunnerResult:
+    """
+    The task's batch has nobody this channel can reach (NothingToSend): done with 0, the reason as its note, and no
+    question for a person. --dry says what would happen.
+    """
+    note = reason.removeprefix("STOPPED: ").rstrip(".") + ". Nobody new to contact on this channel this week; nothing was sent."
+    if ctx.dry:
+        return RunnerResult("dry", achieved=0, target=ctx.task.get("target_number"), note=note,
+                            output={"lines": [f"Would do:               nothing ({note})"]})
+    return RunnerResult.done(0, ctx.task.get("target_number") or 0,
+                             {"nothing_to_send": reason, "launched": 0, "person_ids": []}, note)
 
 
 def budget_over(ctx, target: int) -> dict | None:

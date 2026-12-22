@@ -29,6 +29,7 @@ from orch_tests.part_email import *  # noqa: F401,F403
 from orch_tests.part_calls import *  # noqa: F401,F403
 from orch_tests.part_flow import *  # noqa: F401,F403
 from orch_tests.part_manual import *  # noqa: F401,F403
+from orch_tests.part_fresh import *  # noqa: F401,F403
 
 
 def selftest_rerun() -> bool:
@@ -97,7 +98,7 @@ def selftest() -> bool:
     try:
         with network_guard() as blocked:
             print("\nList clean selftest (list_clean.py)")
-            results = [list_clean.selftest(), selftest_load(), selftest_replace_older(), selftest_weekly_live(), selftest_weekly_gates(), selftest_weekly_anvixa_dec(), selftest_run(), selftest_tools(), selftest_contacts(),
+            results = [list_clean.selftest(), selftest_load(), selftest_replace_older(), selftest_weekly_live(), selftest_weekly_gates(), selftest_weekly_anvixa_dec(), selftest_run(), selftest_tools(), selftest_fresh_search(), selftest_contacts(),
                        selftest_email(), selftest_email_e2e(), selftest_calls(), selftest_5a(), selftest_5b(), selftest_close(),
                        selftest_rerun(), selftest_run_data(), selftest_percent(), selftest_network(),
                        selftest_manual_tools(), selftest_imports()]

@@ -125,6 +125,17 @@ export function describeDecision(d: Pick<DecisionCard, "kind" | "title" | "text"
   }
 
   if (d.kind === "goal_check" || d.kind === "goal_check_final") {
+    // A later week whose campaign search found nothing new (the Brain's `goal_text`, `used_up`).
+    const out = /no new companies found for (.+?)\. This campaign's search has run out: the (\d[\d,]*) companies/i.exec(text);
+    if (out) {
+      return {
+        title: `No new companies left for ${out[1]}`,
+        reason:
+          `Earlier weeks already found every company this search can find. The ${number.format(digits(out[2]))} ` +
+          "companies we have were mostly contacted already, so little will be sent from them. Try a wider search, " +
+          "go on with what we have, or skip this week.",
+      };
+    }
     const m = /(\d[\d,]*) of (\d[\d,]*)/.exec(text);
     const what = d.place.step === "companies" || /\bcompanies\b/i.test(text) ? "companies" : "people";
     if (m) {

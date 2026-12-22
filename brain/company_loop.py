@@ -146,7 +146,8 @@ class LoopTools:
     def adjust(self, work_order: dict, log: list[dict], summary: dict, shortfall: int) -> tuple[str, CompanyPayload]:
         """New filters from the brain (LLM) + Prospeo exact names -> (explanation, payload)."""
         adjust = brain_adjust(work_order, log, summary, shortfall)
-        return adjust.explanation, resolve_payload(adjust, work_order, shortfall)
+        payload = resolve_payload(adjust, work_order, shortfall, previous_payload(log))
+        return described(adjust.explanation, payload), payload
 
     def save_payload(self, payload: CompanyPayload) -> None:
         """The judge reads target cities and minimum size from this file, so it is saved first."""
@@ -232,16 +233,48 @@ def brain_adjust(work_order: dict, log: list[dict], summary: dict, shortfall: in
     return ask_llm(SearchAdjustment, prompt, "Brain adjustment")
 
 
-def resolve_payload(adjust: SearchAdjustment, work_order: dict, shortfall: int) -> CompanyPayload:
-    """New filters -> Prospeo exact names -> payload for a NEW search (coveredpages = 0)."""
+def exact_names(picked: list[str], found: dict[str, list[str]], every_keyword: bool = False) -> list[str]:
+    """
+    The picked names Prospeo really returned (the exact-name check). every_keyword: a keyword with Prospeo names of
+    which none was picked keeps its first name, so a widened search really contains every new city it names (live
+    2026-12-21, W2-C1-ACC: "expanded to Noida, Faridabad" searched only Pune, Delhi and Gurugram again).
+    """
+    valid = {name for names in found.values() for name in names}
+    kept = [name for name in picked if name in valid]
+    if every_keyword:
+        kept += [names[0] for names in found.values() if names and not any(name in kept for name in names)]
+    return list(dict.fromkeys(kept))
+
+
+def previous_payload(log: list[dict]) -> dict | None:
+    """The last search of these rounds (a round's payload, or the repeat a week skipped), None before any."""
+    for entry in reversed(log):
+        if entry.get("payload") or entry.get("repeat_of"):
+            return entry.get("payload") or entry.get("repeat_of")
+    return None
+
+
+def described(explanation: str, payload: CompanyPayload) -> str:
+    """The brain's explanation + what is really searched, so a note never names a city the search does not have."""
+    return f"{explanation.strip()} Searching: {', '.join(payload.locations)} | {', '.join(payload.industries)}."
+
+
+def resolve_payload(adjust: SearchAdjustment, work_order: dict, shortfall: int,
+                    previous: dict | None = None) -> CompanyPayload:
+    """
+    New filters -> Prospeo exact names -> payload for a NEW search (coveredpages = 0). Every new city keyword is kept
+    (exact_names every_keyword); when the industries or the cities resolve to nothing, the previous search's are
+    used for that half (a new city with the old industries is still a new search).
+    """
     industries_found = industry_options(adjust.industry_keywords)   # synonyms once if a keyword finds nothing
     locations_found = location_options(adjust.location_keywords)    # word fallback so 'Pan-India' -> 'India'
 
     picked = pick_exact_names(work_order, industries_found, locations_found)
-    valid_industries = {name for names in industries_found.values() for name in names}
-    valid_locations = {name for names in locations_found.values() for name in names}
-    industries = [name for name in picked.industries if name in valid_industries]
-    locations = [name for name in picked.locations if name in valid_locations]
+    industries = exact_names(picked.industries, industries_found)
+    locations = exact_names(picked.locations, locations_found, every_keyword=True)
+    if previous and not (industries and locations):
+        industries = industries or list(previous.get("industries") or [])
+        locations = locations or list(previous.get("locations") or [])
     if not industries or not locations:
         raise ToolError("Brain adjustment produced no valid industries or locations.")
 
