@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Archive, ArrowDownUp, ChevronRight, FolderPlus, Plus, Search, TriangleAlert } from "lucide-react";
+import { Archive, ArrowDownUp, ArrowRight, Hand, FolderPlus, Plus, Search, TriangleAlert } from "lucide-react";
 import { LiveIndicator } from "@/components/brain/live-indicator";
 import { StateIcon } from "@/components/brain/work-state";
 import { buttonVariants } from "@/components/ui/button";
@@ -35,7 +35,7 @@ const SORTS = [
 type SortKey = (typeof SORTS)[number]["key"];
 
 /** How many clients one page of the list shows. */
-const PAGE_SIZE = 25;
+const PAGE_SIZE = 24;
 
 function initials(name: string) {
   const words = name.trim().split(/\s+/).filter(Boolean);
@@ -288,18 +288,11 @@ export default async function ProjectsPage({
               {groups.map((group) => (
                 <section key={group.title} aria-label={group.title || "Clients"} className="@container grid grid-cols-[minmax(0,1fr)] gap-3">
                   {group.title && <h2 className="text-base font-semibold">{group.title}</h2>}
-                  <div className="overflow-hidden rounded-xl border bg-background">
-                    <div aria-hidden className={cn(COLUMNS, "hidden border-b bg-muted/40 py-2 text-xs text-muted-foreground @4xl:grid")}>
-                      <span className="col-start-2">Client</span>
-                      <span>{showArchived ? "" : "What is happening"}</span>
-                      {!showArchived && TOTALS.map((t) => <span key={t.key} className="text-right">{t.label}</span>)}
-                    </div>
-                    <ul className="divide-y">
-                      {group.rows.map((row) => (
-                        <ProjectRow key={row.project.id} row={row} archived={showArchived} myUserId={user.id} />
-                      ))}
-                    </ul>
-                  </div>
+                  <ul className="grid gap-4 @2xl:grid-cols-2 @6xl:grid-cols-3">
+                    {group.rows.map((row) => (
+                      <ProjectCard key={row.project.id} row={row} archived={showArchived} myUserId={user.id} />
+                    ))}
+                  </ul>
                 </section>
               ))}
               {pageCount > 1 && (
@@ -413,108 +406,112 @@ const TOTALS = [
   { key: "interested", label: "Interested" },
 ] as const;
 
-/** One grid for the headings and every row, so the numbers line up from client to client. */
-const COLUMNS =
-  "items-center gap-x-4 px-4 sm:px-5 @4xl:grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1.35fr)_repeat(4,5rem)_1rem]";
-
-function ProjectRow({ row, archived, myUserId }: { row: Row; archived: boolean; myUserId: string }) {
+function ProjectCard({ row, archived, myUserId }: { row: Row; archived: boolean; myUserId: string }) {
   const { project, summary, needs, planningMonth } = row;
   const shared = project.owner_id !== myUserId; // assigned to this user (full access), not created by them
   const now = standing({ status: project.status, needs, planningMonth, run: summary });
   const planning = planningStep(project.status);
+  const waiting = now.state === "person";
   const tag = "rounded px-1.5 py-px text-[0.6875rem] font-semibold";
 
   return (
-    <li>
+    <li className="min-w-0">
       <Link
         // Straight to the page where the first waiting thing is done.
         href={`/projects/${project.id}${needs[0] ? `/${needs[0].path}` : ""}`}
         className={cn(
-          COLUMNS,
-          "group grid grid-cols-[2.25rem_minmax(0,1fr)_1rem] gap-y-3 py-3.5 outline-none hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+          "group flex h-full flex-col gap-4 rounded-xl border bg-background p-4 outline-none transition-[box-shadow,border-color] hover:border-primary/40 hover:shadow-md focus-visible:ring-3 focus-visible:ring-ring/50 sm:p-5",
+          waiting && "border-amber-500/50"
         )}
       >
-        <span
-          aria-hidden
-          className={cn(
-            "flex size-9 items-center justify-center rounded-lg text-sm font-semibold",
-            archived ? "bg-muted text-muted-foreground" : "bg-primary/10 text-primary"
-          )}
-        >
-          {archived ? <Archive className="size-4" /> : initials(project.customer_name)}
-        </span>
-
-        <span className="min-w-0">
-          <span className="block truncate font-semibold" title={project.customer_name}>
-            {project.customer_name}
-          </span>
-          <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-            {archived && project.archived_at
-              ? `Archived ${dateFormat.format(new Date(project.archived_at))}`
-              : summary
-                ? summary.month
-                : `Created ${dateFormat.format(new Date(project.created_at))}`}
-            {project.run_mode === "staging" && (
-              <span className={cn(tag, "bg-violet-500/10 text-violet-700")} title="A small trial: only a few real people are contacted">
-                Staging
-              </span>
+        <div className="flex items-center gap-3">
+          <span
+            aria-hidden
+            className={cn(
+              "flex size-11 shrink-0 items-center justify-center rounded-xl text-base font-semibold",
+              archived ? "bg-muted text-muted-foreground" : waiting ? "bg-amber-500/15 text-amber-900" : "bg-primary/10 text-primary"
             )}
-            {shared && <span className={cn(tag, "bg-sky-500/10 text-sky-700")}>Shared</span>}
+          >
+            {archived ? <Archive className="size-5" /> : initials(project.customer_name)}
           </span>
-        </span>
-
-        <ChevronRight
-          className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5 @4xl:col-start-8 @4xl:row-start-1"
-          aria-hidden
-        />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-base font-semibold" title={project.customer_name}>
+              {project.customer_name}
+            </p>
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+              {archived && project.archived_at
+                ? `Archived ${dateFormat.format(new Date(project.archived_at))}`
+                : summary
+                  ? `${summary.month} plan`
+                  : `Created ${dateFormat.format(new Date(project.created_at))}`}
+              {project.run_mode === "staging" && (
+                <span className={cn(tag, "bg-violet-500/10 text-violet-700")} title="A small trial: only a few real people are contacted">
+                  Staging
+                </span>
+              )}
+              {shared && <span className={cn(tag, "bg-sky-500/10 text-sky-700")}>Shared</span>}
+            </p>
+          </div>
+        </div>
 
         {!archived && (
           <>
-            <span className="col-span-3 flex min-w-0 items-start gap-2 text-sm @4xl:col-span-1 @4xl:col-start-3 @4xl:row-start-1">
-              <StateIcon state={now.state} className="mt-0.5" />
-              <span className="min-w-0">
-                <span className={cn("line-clamp-2", now.state === "person" && "font-medium")}>{now.label}</span>
+            {/* What is happening; when it is a question for the person, it stands out. */}
+            <div className={cn("flex min-w-0 items-start gap-2.5 rounded-lg p-3 text-sm", waiting ? "bg-amber-500/10" : "bg-muted/50")}>
+              {waiting ? <Hand className="mt-0.5 size-4 shrink-0 text-amber-700" aria-hidden /> : <StateIcon state={now.state} className="mt-0.5" />}
+              <div className="min-w-0">
+                {waiting && <p className="text-xs font-semibold text-amber-900">Needs you</p>}
+                <p className={cn("line-clamp-2", waiting && "font-medium")}>{now.label}</p>
                 {now.line && (
-                  <span className={cn("block text-xs", now.quiet ? "font-medium text-amber-800" : "text-muted-foreground")}>{now.line}</span>
+                  <p className={cn("mt-0.5 text-xs", now.quiet ? "font-medium text-amber-800" : "text-muted-foreground")}>{now.line}</p>
                 )}
-              </span>
-            </span>
+              </div>
+            </div>
 
-            {summary ? (
-              <span className="col-span-3 grid grid-cols-4 gap-x-4 @4xl:col-span-4 @4xl:col-start-4 @4xl:row-start-1">
-                {TOTALS.map((t) => {
-                  const value = summary.totals?.[t.key];
-                  return (
-                    <span key={t.key} className="grid @4xl:text-right">
-                      <span className={cn("font-semibold tabular-nums", !value && "font-normal text-muted-foreground")}>
-                        {value == null ? "—" : number.format(value)}
-                      </span>
-                      <span className="text-xs text-muted-foreground @4xl:sr-only">{t.label}</span>
-                    </span>
-                  );
-                })}
-              </span>
-            ) : (
-              <span className="col-span-3 grid gap-1.5 text-xs text-muted-foreground @4xl:col-span-4 @4xl:col-start-4 @4xl:row-start-1">
-                {project.status === "plan_ready" ? (
-                  "No numbers yet"
-                ) : (
-                  <>
-                    {planning.text}
-                    <span className="flex gap-1" aria-hidden>
-                      {[0, 1, 2].map((i) => (
-                        <span
-                          key={i}
-                          className={cn("h-1.5 flex-1 rounded-full", i < planning.done ? "bg-primary" : i === planning.done ? "bg-primary/40" : "bg-muted")}
-                        />
-                      ))}
-                    </span>
-                  </>
-                )}
-              </span>
-            )}
+            <div className="mt-auto">
+              {summary ? (
+                <dl className="grid grid-cols-4 gap-2">
+                  {TOTALS.map((t) => {
+                    const value = summary.totals?.[t.key];
+                    return (
+                      <div key={t.key} className="min-w-0">
+                        <dd className={cn("text-lg leading-tight font-semibold tabular-nums", !value && "text-muted-foreground")}>
+                          {value == null ? "—" : number.format(value)}
+                        </dd>
+                        <dt className="truncate text-xs text-muted-foreground">{t.label}</dt>
+                      </div>
+                    );
+                  })}
+                </dl>
+              ) : project.status === "plan_ready" ? (
+                <p className="text-xs text-muted-foreground">No numbers yet: they appear once the first month starts.</p>
+              ) : (
+                <div className="grid gap-1.5 text-xs text-muted-foreground">
+                  {planning.text}
+                  <span className="flex gap-1" aria-hidden>
+                    {[0, 1, 2].map((i) => (
+                      <span
+                        key={i}
+                        className={cn("h-1.5 flex-1 rounded-full", i < planning.done ? "bg-primary" : i === planning.done ? "bg-primary/40" : "bg-muted")}
+                      />
+                    ))}
+                  </span>
+                </div>
+              )}
+            </div>
           </>
         )}
+
+        <p
+          className={cn(
+            "flex items-center gap-1 border-t pt-3 text-sm font-medium",
+            waiting ? "text-amber-900" : "text-primary",
+            archived && "mt-auto"
+          )}
+        >
+          {waiting ? "Open and answer" : archived ? "Open" : "Open project"}
+          <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" aria-hidden />
+        </p>
       </Link>
     </li>
   );

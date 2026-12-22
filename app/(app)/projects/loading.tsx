@@ -11,7 +11,11 @@ export default function ProjectsLoading() {
         <Skeleton className="h-9 w-32" />
       </div>
       <Skeleton className="h-9 w-full max-w-lg rounded-full" />
-      <Skeleton className="h-112 rounded-xl" />
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        {Array.from({ length: 6 }, (_, i) => (
+          <Skeleton key={i} className="h-56 rounded-xl" />
+        ))}
+      </div>
     </div>
   );
 }

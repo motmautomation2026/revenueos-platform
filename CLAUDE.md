@@ -192,8 +192,9 @@ repo, no patch sync): edit it directly.
 
 ## Projects page layout (2026-12-21)
 
-- **One row per client**: name, what is happening, then Companies / People / Contacted / Interested (all months together,
-  the same totals as the client's Dashboard). "Needs you" first, longest waiting on top; then "Other clients". A row opens
+- **One card per client** (the owner chose cards over rows, 2026-12-22): name, what is happening (amber "Needs you" box
+  when it is a question), then Companies / People / Contacted / Interested (all months together, the same totals as the
+  client's Dashboard). "Needs you" first, longest waiting on top; then "Other clients". A row opens
   the page where the first waiting thing is done.
 - **The words are code, tested** (`lib/brain/portfolio.ts`, `tests/brain-portfolio.test.ts`): questions via
   `describeDecision`, never a task code. A running month with work left and no movement for a day says so.
