@@ -208,6 +208,11 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   titles or a title with no key word = kept). Email only (the person stays for calls / WhatsApp): role inbox (info@,
   sales@ ...), email domain not the company website's (subdomains match), no MX (the system's DNS resolver via dnspython; a
   lookup with no answer blocks nobody). Counts per reason on the task: `result.list_clean`.
+  **Rank-only targets (2026-12-23):** a target title that is only a rank word ("Director", "Head") has no key word, so
+  it used to match nothing and every "Managing Director" / "Co-Founder and Director" was dropped as `title_mismatch`
+  (QuickICP Main batch 2: ~35 never-contacted mobiles lost). `rank_words` now makes such a target fit any title with that
+  word as a whole word. NOTE: the worker's `.venv` had no `dnspython` (requirements.txt has it), so `mx_lookup` always
+  answered None and the MX check blocked nobody; the selftest needs it too.
 - **Lead budget enforced before any paid contacts buy** (`runner_kit.budget_over`, contacts runner step 4): other
   contacts tasks counted as the planner counts them + this task's target > the run's `targets.lead_budget` -> an open
   `budget_over` (trim = buy only what is left | allow | stop) before anything is bought. A buy already started before

@@ -65,10 +65,25 @@ def key_words(title) -> set[str]:
     return keys
 
 
-def title_fits(title, targets: set[str]) -> bool:
-    """No target words or a title with no key word = cannot judge = fits."""
+STOP = {"of", "and", "the", "for", "in", "at", "to", "&"}
+
+
+def rank_words(target_titles) -> set[str]:
+    """
+    The rank words of target titles that are ONLY a rank ('Director', 'Head'): such a title has no key word, so on its
+    own it would match nothing and every 'Managing Director' was dropped as a title mismatch (QuickICP Main, Dec 2026).
+    A person's title that contains one of these words (as a whole word) fits.
+    """
+    return {w for t in target_titles or () if not key_words(t) for w in words(t) if w in GENERIC and w not in STOP}
+
+
+def title_fits(title, targets: set[str], ranks: set[str] = frozenset()) -> bool:
+    """No target words or a title with no key word = cannot judge = fits; a rank-only target ('Director') fits any
+    title with that word ('Managing Director')."""
     mine = key_words(title)
-    return not targets or not mine or bool(mine & targets)
+    if not targets and not ranks:
+        return True
+    return not mine or bool(mine & targets) or bool(set(words(title)) & ranks)
 
 
 def mx_lookup(domain: str) -> bool | None:
@@ -92,6 +107,7 @@ def clean(people: list[dict], channel: str, target_titles=(), mx=None, channels=
     channels: the customer's chosen channels (None = all three)."""
     mx = mx or mx_lookup
     targets = set().union(*(key_words(t) for t in target_titles)) if target_titles else set()
+    ranks = rank_words(target_titles)
     seen_ids, seen_emails, seen_phones, cache = set(), set(), set(), {}
     kept, counts = [], dict.fromkeys(REASONS, 0)
 
@@ -110,7 +126,7 @@ def clean(people: list[dict], channel: str, target_titles=(), mx=None, channels=
         if not reachable(email, phone, channels):
             drop("no_contact")
             continue
-        if not title_fits(p.get("job_position") or p.get("title"), targets):
+        if not title_fits(p.get("job_position") or p.get("title"), targets, ranks):
             drop("title_mismatch")
             continue
         if channel == "email":
@@ -172,6 +188,21 @@ def selftest() -> bool:
     expect("domain_of", [domain_of(x) for x in ("https://www.Cipla.com/a?b", "x@Sub.Cipla.com", "cipla.com:443")],
            ["cipla.com", "sub.cipla.com", "cipla.com"])
     expect("CEO fits 'Chief Executive Officer'", title_fits("CEO", key_words("Chief Executive Officer")), True)
+
+    # A rank-only target ('Director') used to add no key word, so every Managing Director was dropped (QuickICP Main).
+    plan = ["Director", "Owner", "Sales Head", "Head of Marketing", "Business Development Manager", "Territory Manager"]
+    keys = set().union(*(key_words(t) for t in plan))
+    expect("rank words: only the rank-only targets", (rank_words(plan), rank_words(["Head of Sales"])), ({"director"}, set()))
+    fits = lambda title: title_fits(title, keys, rank_words(plan))                    # noqa: E731
+    expect("'Director' target: Managing / Executive Director and founders who are directors fit",
+           [fits(t) for t in ("Managing Director", "Chairman and Managing Director", "Co-Founder and Director",
+                              "Group CEO & Managing Director", "Executive Director & COO")], [True] * 5)
+    expect("the other targets still decide: Owner, Head of Marketing fit; Finance Manager, Accountant do not",
+           [fits(t) for t in ("Business Owner", "Head of Marketing", "Finance Manager", "Accountant")],
+           [True, True, False, False])
+    expect("a rank word is a whole word: 'Directorate Clerk' does not fit", fits("Directorate Clerk"), False)
+    expect("no 'Director' target: a Managing Director is judged as before (dropped)",
+           title_fits("Managing Director", key_words("Head of Sales")), False)
 
     import dns.exception
     import dns.resolver
