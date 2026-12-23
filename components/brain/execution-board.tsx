@@ -25,7 +25,7 @@ const LANES: { key: string; title: string; states: WorkState[]; tone: string }[]
   { key: "running", title: "In progress", states: ["running"], tone: "bg-primary/5" },
   { key: "person", title: "Needs you", states: ["person"], tone: "bg-amber-500/10" },
   { key: "done", title: "Done", states: ["done"], tone: "bg-muted/60" },
-  { key: "stopped", title: "Stopped", states: ["stopped", "failed"], tone: "bg-muted/60" },
+  { key: "stopped", title: "Stopped", states: ["stopped", "failed", "empty"], tone: "bg-muted/60" },
 ];
 
 type Mode = "campaigns" | "board" | "weeks";
@@ -288,7 +288,7 @@ function Board({ cards, onOpen }: { cards: BoardCard[]; onOpen: (tasks: TaskCard
               <span className="font-normal text-muted-foreground tabular-nums">{lane.cards.length}</span>
             </h4>
             {shown.map((card) => (
-              <Card key={card.key} card={card} showState={card.state === "failed"} onOpen={() => onOpen(card.tasks)} />
+              <Card key={card.key} card={card} showState={card.state === "failed" || card.state === "empty"} onOpen={() => onOpen(card.tasks)} />
             ))}
             {!lane.cards.length && <p className="px-1.5 pb-2 text-xs text-muted-foreground">Nothing here</p>}
             {lane.cards.length > COLLAPSED && (
@@ -325,7 +325,7 @@ function Card({ card, showState, onOpen }: { card: BoardCard; showState: boolean
       {showState && (
         <span className="mt-0.5 flex items-center gap-1.5 text-xs font-medium">
           <StateIcon state={card.state} className="size-3.5" />
-          {card.state === "failed" ? "Failed" : task.status === "pending" ? "Up next" : LANES.find((l) => l.states.includes(card.state))!.title}
+          {card.state === "failed" ? "Failed" : card.state === "empty" ? "Nothing to send" : task.status === "pending" ? "Up next" : LANES.find((l) => l.states.includes(card.state))!.title}
         </span>
       )}
     </button>

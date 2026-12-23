@@ -12,8 +12,11 @@ export const STEPS: { key: Step; title: string; does: string }[] = [
   { key: "calls", title: "AI calls", does: "Make AI calls" },
 ];
 
-/** What a step is doing now. "failed" is a stopped step that broke, as opposed to one closed on purpose. */
-export type WorkState = ColumnKey | "failed";
+/**
+ * What a step is doing now. "failed" is a stopped step that broke, as opposed to one closed on purpose; "empty" is an
+ * outreach campaign that closed without sending anything (nobody to contact), never shown as "Done".
+ */
+export type WorkState = ColumnKey | "failed" | "empty";
 
 export type WorkCell = { step: Step; state: WorkState; label: string; line: string; tasks: TaskCard[] };
 export type WorkRow = { key: string; campaign: { id: string; name: string } | null; cells: (WorkCell | null)[] };
@@ -59,22 +62,30 @@ const isOutreach = (task: TaskCard) => task.step != null && OUTREACH.includes(ta
 /** The state people see. The Brain calls a campaign "done" once it is launched; until everything is out it is still sending. */
 export function stateOf(task: TaskCard, sent: SentByTask = null): WorkState {
   if (task.status === "failed") return "failed";
+  if (task.nothingSent) return "empty";
   if (task.status === "done" && task.tracking && isOutreach(task) && sentOf(task, sent) < (task.achieved ?? 0)) return "running";
   return task.column;
 }
 
 /** Several tasks in one cell show the state that matters most: what needs someone, then what broke, then what moves. */
-const PRIORITY: WorkState[] = ["person", "failed", "running", "next", "done", "stopped"];
+const PRIORITY: WorkState[] = ["person", "failed", "running", "next", "done", "empty", "stopped"];
 
 export function stateLabel(state: WorkState, step: Step | null): string {
   if (state === "running") return step ? WORKING[step] : "Working";
-  return { next: "Up next", person: "Needs you", done: "Done", stopped: "Stopped", failed: "Failed" }[state];
+  return { next: "Up next", person: "Needs you", done: "Done", stopped: "Stopped", failed: "Failed", empty: "Nothing to send" }[state];
 }
 
 const sum = (values: (number | null)[]) => values.reduce<number>((total, v) => total + (v ?? 0), 0);
 
 /** "95 of 150 found", "20 of 37 sent", "354 calls planned". */
-export function lineOf(step: Step, tasks: TaskCard[], sent: SentByTask = null): string {
+export function lineOf(step: Step, all: TaskCard[], sent: SentByTask = null): string {
+  // Closed with nobody to contact: say why and that nothing went out, never the plan's number as if it were done.
+  const empty = all.filter((t) => t.nothingSent);
+  if (empty.length && empty.length === all.length) {
+    const reasons = [...new Set(empty.map((t) => t.nothingSent!))];
+    return `${reasons.length === 1 ? reasons[0] : "Nobody to contact"} · 0 ${SENT_WORD[step] ?? "sent"}`;
+  }
+  const tasks = all.filter((t) => !t.nothingSent);
   const counted = tasks.filter((t) => t.achieved != null);
   if (counted.length && OUTREACH.includes(step)) {
     const queued = sum(counted.map((t) => t.achieved));

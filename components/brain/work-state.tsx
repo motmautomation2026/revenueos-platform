@@ -1,4 +1,4 @@
-import { CircleCheck, CircleDashed, CircleDot, CircleSlash, CircleX, Hand, type LucideIcon } from "lucide-react";
+import { CircleCheck, CircleDashed, CircleDot, CircleMinus, CircleSlash, CircleX, Hand, type LucideIcon } from "lucide-react";
 import type { WorkState } from "@/lib/brain/work";
 import { cn } from "@/lib/utils";
 
@@ -10,6 +10,7 @@ const LOOK: Record<WorkState, { icon: LucideIcon; tone: string }> = {
   next: { icon: CircleDashed, tone: "text-muted-foreground" },
   done: { icon: CircleCheck, tone: "text-emerald-700" },
   stopped: { icon: CircleSlash, tone: "text-muted-foreground" },
+  empty: { icon: CircleMinus, tone: "text-muted-foreground" },
 };
 
 export function StateIcon({ state, className }: { state: WorkState; className?: string }) {

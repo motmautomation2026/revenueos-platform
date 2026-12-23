@@ -129,6 +129,8 @@ export type TaskCard = {
   results: Stat[];
   /** The Brain is still counting results for this launched campaign. */
   tracking: boolean;
+  /** An outreach campaign that closed without sending anything: why, in plain words (nothingSentOf). */
+  nothingSent: string | null;
   calls: ToolCallView[];
 };
 
@@ -377,6 +379,34 @@ export function stepOf(task: Pick<BrainTaskRow, "agent" | "output_type">): Step 
   if (!isToolAgent(task.agent)) return null;
   if (task.output_type === "messages") return /whatsapp/i.test(task.agent) ? "whatsapp" : null;
   return ({ accounts: "companies", contacts: "people", emails: "email", calls: "calls" } as Record<string, Step>)[task.output_type] ?? null;
+}
+
+/**
+ * Why an outreach campaign closed without sending anything, in plain words; null when it sent (or is not closed).
+ * The Brain finishes such a task "done" with 0 (result.nothing_to_send), or a person answered "skip" on its question
+ * (result.skipped, the reason in last_error). Either way nothing went out, so it must never look like finished work.
+ */
+export function nothingSentOf(
+  task: Pick<BrainTaskRow, "agent" | "output_type" | "status" | "last_error" | "achieved_number">,
+  result: Record<string, unknown>
+): string | null {
+  const step = stepOf(task);
+  if (task.status !== "done" || !step || !["email", "whatsapp", "calls"].includes(step)) return null;
+  const reason = typeof result.nothing_to_send === "string" ? result.nothing_to_send : "";
+  const skipped = result.skipped === true;
+  if (!reason && !skipped && !(task.achieved_number === 0 && result.tracking !== true)) return null;
+  return nothingSentWords(reason || (/^STOPPED:/i.test(task.last_error ?? "") ? task.last_error! : ""), skipped);
+}
+
+/** The Brain's "STOPPED: …" reason as one short line. An unknown reason is shown as written. */
+export function nothingSentWords(raw: string, skipped = false): string {
+  const text = raw.replace(/^STOPPED:\s*/i, "").trim();
+  if (/no indian mobile|no phone number/i.test(text)) return "No one new with a mobile number";
+  if (/reached on some channel|last \d+ days/i.test(text)) return "Everyone here was already contacted lately";
+  if (/being worked in the CRM/i.test(text)) return "Everyone here is already handled in the CRM";
+  if (/do-not-contact/i.test(text)) return "Everyone left is on the do-not-contact list";
+  if (text) return text.replace(/\.$/, "");
+  return skipped ? "Skipped" : "Nobody to contact";
 }
 
 /** Keeps the last four digits: the board is for tracking work, not for reading numbers off. */
@@ -658,6 +688,7 @@ export function buildExecutionView(input: {
       stats: statsOf(result),
       results: resultsOf(result),
       tracking: result.tracking === true,
+      nothingSent: nothingSentOf(task, result),
       calls: callsOf.get(task.id) ?? [],
     };
   });

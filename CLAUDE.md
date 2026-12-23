@@ -182,6 +182,9 @@ repo, no patch sync): edit it directly.
 - **Targets are the sum over all `C{k}-…` tasks** (`buildFunnel`), never the first campaign's. Month-plan tasks
   "replaced by weekly batches" are not in `view.counts`.
 - A launched campaign is `done` to the Brain but shows "Sending" / "Calling" until everything queued is sent.
+- A campaign that closed with nobody to contact (`result.nothing_to_send`, or a "skip" answer: `result.skipped`) shows
+  **"Nothing to send"** + the reason + "0 sent" (`nothingSentOf` in `view.ts`, state `empty`), never "Done" with the
+  plan's number. Same on every channel page, the Dashboard grid and the board (Stopped lane).
 - Layout uses container queries (`@container`), because the side menu changes the width. The board never scrolls sideways.
 
 ## Tools pages layout (2026-12-21)

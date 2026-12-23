@@ -118,3 +118,35 @@ test("an old campaign nobody counted never claims 0 sent", () => {
   const card = buildExecutionView({ run, tasks: [old], decisions: [], toolCalls: [] }).columns.flatMap((c) => c.cards);
   assert.equal(lineOf("email", card), "240 people in it");
 });
+
+test("a campaign that closed with nobody to contact says so and 0 sent, never Done with the plan's number", () => {
+  const rows = [
+    // The Brain's own finish (done with 0, result.nothing_to_send) and a person's "skip" on its question.
+    task("W2-C1-WA-A", "WhatsApp Agent", "messages", {
+      status: "done", target_number: 25, achieved_number: 0,
+      result: { nothing_to_send: "STOPPED: no Indian mobile number among the 4 contact(s) for WhatsApp.", launched: 0, person_ids: [] },
+    }),
+    task("W2-C1-WA-B", "WhatsApp Agent", "messages", {
+      status: "done", target_number: 25, last_error: "STOPPED: no Indian mobile number among the 2 contact(s) for WhatsApp.",
+      result: { note: "Nobody new with a phone this week; nothing to send", answer: "skip", skipped: true },
+    }),
+    task("W2-C1-CALL-A", "Quickhowl", "calls", {
+      status: "done", target_number: 177, last_error: "STOPPED: all 9 of W2-C1-CALL-A's contacts were reached on some channel in the last 90 days.",
+      result: { skipped: true },
+    }),
+    task("W2-C1-EMAIL-A", "Email Agent", "emails", { status: "done", target_number: 75, achieved_number: 12, result: { tracking: true } }),
+  ];
+  const v = buildExecutionView({ run, tasks: rows, decisions: [], toolCalls: [] });
+  const [week] = workBatches(v);
+  const cell = (step: string) => week.rows[0].cells[week.steps.indexOf(step as never)]!;
+  assert.deepEqual([cell("whatsapp").label, cell("whatsapp").line], ["Nothing to send", "No one new with a mobile number · 0 sent"]);
+  assert.deepEqual([cell("calls").label, cell("calls").line], ["Nothing to send", "Everyone here was already contacted lately · 0 called"]);
+  assert.equal(cell("email").label, "Sending");
+  const cards = boardCards(week).filter((c) => c.state === "empty");
+  assert.deepEqual(cards.map((c) => c.title).sort(), ["Make AI calls", "Send WhatsApp messages"]);
+  // One version sent, the other had nobody: the cell keeps the real count of the one that sent.
+  const mixed = buildExecutionView({ run, tasks: [rows[0], task("W2-C1-WA-B", "WhatsApp Agent", "messages", { status: "done", achieved_number: 6, result: { tracking: true } })], decisions: [], toolCalls: [] });
+  const both = workBatches(mixed)[0].rows[0].cells[0]!;
+  assert.equal(both.line, "0 of 6 sent");
+  assert.equal(lineOf("whatsapp", mixed.columns.flatMap((c) => c.cards).filter((c) => c.nothingSent)), "No one new with a mobile number · 0 sent");
+});
