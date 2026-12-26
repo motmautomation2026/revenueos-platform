@@ -199,3 +199,16 @@ export function followUpsLine(stats: { sent: number; waiting: number; lastSentAt
   const when = last ? new Date(last).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" }) : null;
   return `Follow-up emails are going out: ${fmt.format(sent)} emails sent in all${when ? ` (latest ${when})` : ""}, ${fmt.format(waiting)} more scheduled.`;
 }
+
+/**
+ * People in the email campaigns who have not had a first email (the email tool's recipients minus the CRM's people
+ * emailed), so "18 of 19 people emailed" is explained once. emailed null = not counted this month: left out, never
+ * read as nobody. null when everyone had one.
+ */
+export function notEmailedLine(campaigns: { recipients: number; emailed: number | null }[]): string | null {
+  const counted = campaigns.filter((c) => c.emailed != null);
+  const people = counted.reduce((n, c) => n + c.recipients, 0);
+  const missing = counted.reduce((n, c) => n + Math.max(0, c.recipients - c.emailed!), 0);
+  if (!missing) return null;
+  return `${fmt.format(missing)} of the ${fmt.format(people)} people in these campaigns have not had a first email yet (still queued, held back by the email tool, or not confirmed as sent).`;
+}

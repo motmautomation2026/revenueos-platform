@@ -109,6 +109,8 @@ export type TaskCard = {
   /** The target as the plan words it, e.g. "150 to 200 accounts". */
   targetText: string;
   achieved: number | null;
+  /** Companies / people search: how many of `achieved` were new (the rest were found by an earlier batch); null = not said. */
+  fresh: number | null;
   /** The target this run was actually held to (smaller than the plan target in test mode). */
   target: number | null;
   planTarget: number | null;
@@ -681,6 +683,7 @@ export function buildExecutionView(input: {
       column: COLUMN_OF[task.status] ?? "next",
       targetText: str(order.target),
       achieved,
+      fresh: num(result.bought),
       target,
       planTarget: task.target_number,
       percent: achieved != null && target ? Math.min(100, Math.round((achieved / target) * 100)) : null,

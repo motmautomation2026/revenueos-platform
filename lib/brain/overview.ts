@@ -38,6 +38,8 @@ export function monthSteps(input: {
   };
   const all = totals?.leads.people ?? null;
   const contacted = people?.contacted ?? null;
+  // Contacted and replied are this month's; companies and people are every month's. Compared only while they are the same.
+  const ofFound = onlyMonth && contacted != null && all != null && all > 0 && contacted <= all;
   return [
     found("accounts", "Companies found", totals?.leads.companies ?? null),
     found("contacts", "People found", all),
@@ -45,8 +47,8 @@ export function monthSteps(input: {
       key: "contacted",
       label: "People contacted",
       value: contacted,
-      note: contacted == null ? "Could not be read just now" : all != null && contacted <= all && all > 0 ? `of ${number.format(all)} found` : "this month",
-      percent: contacted != null && all != null && contacted <= all ? share(contacted, all) : null,
+      note: contacted == null ? "Could not be read just now" : ofFound ? `of ${number.format(all!)} found` : "this month",
+      percent: ofFound ? share(contacted!, all) : null,
     },
     {
       key: "replied",
@@ -108,7 +110,8 @@ export function channelRows(input: {
     if (key === "call" && input.calls) {
       const failed = input.calls.byStatus.find((s) => s.status.toLowerCase() === "failed")?.count ?? 0;
       if (failed >= 3 && failed / input.calls.total > FAILED_CALLS_LIMIT) {
-        warning = `${number.format(failed)} of ${number.format(input.calls.total)} calls failed before they reached anyone. This is a calling problem, not people saying no.`;
+        // Attempts, not people: a number may be dialled more than once, so this total is not the "called" count.
+        warning = `${number.format(failed)} of ${number.format(input.calls.total)} call attempts failed before they reached anyone. This is a calling problem, not people saying no.`;
       }
     }
     return [

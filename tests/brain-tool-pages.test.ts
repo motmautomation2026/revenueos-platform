@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { channelStory, nextMonday, openQuestions, outcomeOf, searchBatches, shortIdea, followUpsLine, toolBatches, toolQuestions } from "../lib/brain/tool-work";
+import { channelStory, nextMonday, openQuestions, outcomeOf, searchBatches, shortIdea, followUpsLine, notEmailedLine, toolBatches, toolQuestions } from "../lib/brain/tool-work";
 import { buildActivity, buildResearchReport, buildWhatsAppReport } from "../lib/brain/tools";
 import { buildExecutionView, type BrainDecisionRow, type BrainRunRow, type BrainTaskRow } from "../lib/brain/view";
 
@@ -117,6 +117,12 @@ test("results in each channel's words; nothing sent = no line", () => {
     "Follow-up emails are going out: 46 emails sent in all (latest 26 Dec), 16 more scheduled."
   );
   assert.equal(followUpsLine([{ sent: 28, waiting: 0, lastSentAt: null }]), null);
+  // QuickICP Main, 26 Dec: 89 people in the campaigns, 77 emailed; a campaign not counted this month is left out.
+  assert.equal(
+    notEmailedLine([{ recipients: 19, emailed: 18 }, { recipients: 18, emailed: 15 }, { recipients: 20, emailed: 16 }, { recipients: 20, emailed: 16 }, { recipients: 12, emailed: 12 }, { recipients: 40, emailed: null }]),
+    "12 of the 89 people in these campaigns have not had a first email yet (still queued, held back by the email tool, or not confirmed as sent)."
+  );
+  assert.equal(notEmailedLine([{ recipients: 12, emailed: 12 }]), null);
   assert.equal(shortIdea("QuickICP helps you find verified decision-makers in auto component clusters fast"), "QuickICP helps you find verified decision-makers in…");
   assert.equal(outcomeOf("calls", { sent: 6, delivered: 5 }), "6 called · 5 answered");
   assert.equal(outcomeOf("whatsapp", { sent: 0 }), null);

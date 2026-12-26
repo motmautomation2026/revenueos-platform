@@ -208,6 +208,12 @@ repo, no patch sync): edit it directly.
   email), so rows say "18 emailed" / "18 of 19 people emailed"; follow-ups keep going out after that. The Email page's
   sentence box adds `followUpsLine` from the email tool's stats ("129 emails sent in all (latest 26 Dec), 49 more
   scheduled") while any follow-up is still scheduled. A campaign stays "Sending" until then — correct, not stuck.
+- **Counts never add up to more than the totals (2026-12-26)**: a companies / people step says "95 found · 0 new, 95
+  found before" from its result `bought` (a later batch can find an earlier batch's companies again; the totals count
+  each once). The calls warning and footer count call attempts (a number may be dialled twice); "called" counts people.
+  The Email box says how many people in the campaigns had no first email yet (`notEmailedLine`). In a later month the
+  Dashboard's contacted / replied say "this month" (companies / people are every month's). A failed read shows "Could
+  not be read", never a total that is too low (`loadCustomerTotals`).
 - Data research lists 25 rows a page, searched in the database, for people as for companies (`loadResearchRecords`).
 - Landing Page / SEO Pages: the page that is online comes first; building, web address and publishing setup are folded.
 

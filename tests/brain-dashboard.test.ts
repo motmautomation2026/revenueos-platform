@@ -104,7 +104,25 @@ test("month steps and channel lines", () => {
   const rows = channelRows({ lines: results.lines, planned: new Map(), ticked: ["call"], calls });
   assert.deepEqual(rows.map((r) => [r.key, r.people]), [["email", 10], ["call", 0], ["whatsapp", 1]]);
   assert.match(rows[0].warning!, /1 of 10 could not be delivered/);
-  assert.match(rows[1].warning!, /19 of 35 calls failed/);
+  assert.match(rows[1].warning!, /19 of 35 call attempts failed/);
+  // A later month: contacted is this month's, never set against every month's people.
+  const later = monthSteps({ totals, people: results.people, planned, onlyMonth: false });
+  assert.deepEqual([later[2].note, later[2].percent], ["this month", null]);
+});
+
+test("a later batch that found an earlier batch's companies again says how many are new", () => {
+  const rows = [
+    task("W1-C1-ACC", "QuickICP", "accounts", { status: "done", target_number: 150, achieved_number: 95, result: { bought: 95, reused: 0 } }),
+    task("W2-C1-ACC", "QuickICP", "accounts", { status: "done", target_number: 675, achieved_number: 95, result: { bought: 0, reused: 95 } }),
+    task("W2-C3-CON", "QuickICP", "contacts", { status: "done", target_number: 150, achieved_number: 85, result: { bought: 26, reused: 59 } }),
+  ];
+  const cards = buildExecutionView({ run, tasks: rows, decisions: [], toolCalls: [] }).columns.flatMap((c) => c.cards);
+  const of = (taskId: string, step: "companies" | "people") => lineOf(step, cards.filter((c) => c.taskId === taskId));
+  assert.equal(of("W1-C1-ACC", "companies"), "95 of 150 found");                           // all new: nothing to add
+  assert.equal(of("W2-C1-ACC", "companies"), "95 of 675 found · 0 new, 95 found before");
+  assert.equal(of("W2-C3-CON", "people"), "85 of 150 found · 26 new, 59 found before");
+  const old = task("T1", "QuickICP", "accounts", { status: "done", target_number: 40, achieved_number: 30 });
+  assert.equal(lineOf("companies", buildExecutionView({ run, tasks: [old], decisions: [], toolCalls: [] }).columns.flatMap((c) => c.cards)), "30 of 40 found");
 });
 
 test("on track: the last check decides unless the live number caught up", () => {

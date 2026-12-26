@@ -32,7 +32,7 @@ import { loadResults } from "@/lib/brain/results-store";
 import { loadImapAddedAt, loadSender } from "@/lib/brain/sender-store";
 import { loadCredentials } from "@/lib/brain/credentials-store";
 import { credentialsHref } from "@/lib/credentials";
-import { channelStory, channelThisMonth, followUpsLine, toolBatches, toolQuestions } from "@/lib/brain/tool-work";
+import { channelStory, channelThisMonth, followUpsLine, notEmailedLine, toolBatches, toolQuestions } from "@/lib/brain/tool-work";
 import {
   buildEmailReport,
   sendingProgress,
@@ -125,6 +125,18 @@ export default async function EmailPage(props: ExecutionPageProps) {
     .sort((a, b) => Date.parse(a.overdueSince!) - Date.parse(b.overdueSince!));
 
   const batches = toolBatches(view, "email", new Map(report.campaigns.map((c) => [c.taskRowId, c])), month?.results.tasks ?? null);
+  // People in each campaign vs people the CRM saw emailed (this month only; a campaign nothing went out from counts 0).
+  const taskIdOf = new Map(rows.tasks.map((t) => [t.id, t.task_id]));
+  const notEmailed = month
+    ? notEmailedLine(
+        report.campaigns.flatMap((c) => {
+          const s = stats.get(c.campaignId);
+          if (!s) return [];
+          const counted = month.results.tasks[taskIdOf.get(c.taskRowId) ?? ""]?.sent;
+          return [{ recipients: s.recipients, emailed: counted ?? (s.sent === 0 ? 0 : null) }];
+        })
+      )
+    : null;
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-8">
       <ExecutionHeader title="Email" view={view} runs={runs} basePath={`${base}/email`} />
@@ -153,7 +165,7 @@ export default async function EmailPage(props: ExecutionPageProps) {
         {row?.warning && <Notice title={row.warning}>Correct wrong addresses under Data research before more emails go out.</Notice>}
       </div>
 
-      <ChannelStory lines={[...channelStory("email", batches), followUpsLine([...stats.values()])].filter((l): l is string => !!l)} />
+      <ChannelStory lines={[...channelStory("email", batches), followUpsLine([...stats.values()]), notEmailed].filter((l): l is string => !!l)} />
 
       <ChannelFigures
         channel="email"

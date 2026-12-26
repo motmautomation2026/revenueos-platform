@@ -163,7 +163,7 @@ export default async function CallsPage(props: ExecutionPageProps) {
         row={row}
         footer={
           totals && totals.calls.total > 0
-            ? `All months together: ${number.format(totals.calls.total)} calls (${callOutcomeLine(totals.calls)}).`
+            ? `All months together: ${number.format(totals.calls.people)} people called in ${number.format(totals.calls.total)} call attempts (${callOutcomeLine(totals.calls)}).`
             : undefined
         }
       />

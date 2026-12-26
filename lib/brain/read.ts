@@ -762,7 +762,8 @@ export const loadCustomerTotals = cache(async (customer: string): Promise<Custom
       const rows: T[] = [];
       for (let from = 0; ; from += 1000) {
         const { data, error } = await query(from, from + 999);
-        if (error || !data) return rows;
+        // A failed page means the count is unknown: "Could not be read", never a total that is too low.
+        if (error || !data) throw new Error("totals: a page could not be read");
         rows.push(...data);
         if (data.length < 1000) return rows;
       }
@@ -784,6 +785,7 @@ export const loadCustomerTotals = cache(async (customer: string): Promise<Custom
       admin.from("whatsapp_messages").select("*", head).eq("client_reference", customer).in("status", ["sent", "delivered", "read"]),
     ]);
 
+    if (companies.error || people.error || whatsappSent.error) return null; // unknown, never 0
     const emailIds = [...new Set((campaigns.data ?? []).map((c) => c.campaign_ref).filter((id) => UUID.test(id)))];
     const { data: emailStats } = emailIds.length
       ? await admin.rpc("revenueos_email_campaign_stats", { p_campaign_ids: emailIds })
