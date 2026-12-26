@@ -35,6 +35,7 @@ CALLING_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat"]
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 CALLS = ("Quickhowl", "calls")
 ACTIVE = ("running", "waiting_human")
+SETTLED_STOP = "STOPPED: no task can move"     # orch/run.py settle_run's own words (never a person's or a month's close)
 
 
 def enabled() -> bool:
@@ -108,9 +109,17 @@ def decide(task: dict, reach: dict, phones: dict) -> dict:
     return {"again": again, "gave_up": gave_up, "reached": reached, "tries": tries, "fails": fails}
 
 
+def retry_may_open(run: dict) -> bool:
+    """An active run, or one that only closed itself because every task was done (or nothing could move): a month's last
+    batch is done at launch, so its run closes before the retry's day. Closed by a person or a new month: never."""
+    status = run.get("status")
+    return status in ACTIVE or status == "done" or (
+        status == "stopped" and str(run.get("stop_reason") or "").startswith(SETTLED_STOP))
+
+
 def candidates(run: dict, tasks: list[dict]) -> list[dict]:
-    """Done, tracked (real, not test) calls tasks of an active run that have not been decided yet."""
-    if run.get("status") not in ACTIVE or run.get("test_mode"):
+    """Done, tracked (real, not test) calls tasks of a run retries may use that have not been decided yet."""
+    if not retry_may_open(run) or run.get("test_mode"):
         return []
     return [t for t in tasks if (t.get("agent"), t.get("output_type")) == CALLS and t.get("status") == "done"
             and (t.get("result") or {}).get("tracking") and not (t.get("result") or {}).get("test_mode")
@@ -162,7 +171,8 @@ def retry_tick(customer: str, holder: str, now: datetime.datetime | None = None,
     if not enabled():
         return "call retries: CALL_RETRIES off"
     from quickicp import ToolError
-    from state_store import add_tasks, get_runs, get_steps, get_tasks, release_run_lock, take_run_lock, update_task
+    from state_store import (add_tasks, get_runs, get_steps, get_tasks, release_run_lock, take_run_lock, update_run,
+                             update_task)
     if points is None:
         from supabase_store import people_contact_points as points
     people_contact_points = points
@@ -182,6 +192,9 @@ def retry_tick(customer: str, holder: str, now: datetime.datetime | None = None,
             for entry in plan(run, get_tasks(run["id"]), get_steps, phones_of, now):   # again, under the lock
                 if entry["add"]:
                     add_tasks(run["id"], [entry["add"]])
+                    if run.get("status") not in ACTIVE:      # closed itself: open again so the worker runs the retry
+                        update_run(run["id"], status="running", stop_reason=None)
+                        lines.append(f"{run['run_key']}: opened again for {entry['add']['task_id']}")
                 fresh = next(t for t in get_tasks(run["id"]) if t["id"] == entry["task"]["id"])
                 d = entry["decision"]
                 update_task(fresh["id"], result={**(fresh.get("result") or {}), "retry": {
@@ -241,9 +254,14 @@ def selftest() -> bool:
     expect("tool not finished: nothing", not plan(run, [first], lambda i: [], lambda t: phones, at(22, 9)))
     decided = {**first, "result": {**first["result"], "retry": {"next": "W3-C1-CALL-A-R1"}}}
     expect("decided once", not plan(run, [decided], lambda i: steps.get(i, []), lambda t: phones, at(22, 9)))
-    expect("test run / closed run: nothing",
-           not plan({**run, "test_mode": True}, [first], lambda i: steps.get(i, []), lambda t: phones, at(22, 9))
-           and not plan({**run, "status": "done"}, [first], lambda i: steps.get(i, []), lambda t: phones, at(22, 9)))
+    look = lambda r: plan(r, [first], lambda i: steps.get(i, []), lambda t: phones, at(22, 9))
+    expect("test run, or closed by a person / a new month: nothing",
+           not look({**run, "test_mode": True})
+           and not look({**run, "status": "stopped", "stop_reason": "CLOSED by user: replaced by new month"})
+           and not look({**run, "status": "cancelled"}))
+    expect("a run that closed itself (all done / nothing could move): still retried",
+           look({**run, "status": "done"})
+           and look({**run, "status": "stopped", "stop_reason": "STOPPED: no task can move. Stopped: T9 (x)"}))
     r1 = {**first, "id": 11, "task_id": "W3-C1-CALL-A-R1", "work_order": wo,
           "result": {"tracking": True, "people_ids": [2, 3, 5]}}
     steps[11] = [{"id": 9, "step": "monitor", "status": "done", "output": {

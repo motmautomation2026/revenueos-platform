@@ -37,7 +37,7 @@ def selftest_call_retry() -> bool:
         t2 = task("T2")
         expect("R0 the first call is done", t2["status"] == "done" and t2["result"]["people_ids"] == [71, 72, 73])
         update_task(t2["id"], result={**t2["result"], "tracking": True, "test_mode": False})
-        update_run(run["id"], status="running")       # a weekly run stays open all month
+        expect("R0 the run closed itself after its last task (a month's last batch)", get_run(run["run_key"])["status"] == "done")
         row, _ = start_step(t2["id"], "monitor", "monitor:ref:1", "quickhowl", False, {})
         finish_step(row["id"], "done", output={"tool_finished": True, "last_call_day": "2029-06-04",
                                                "reach": {"9811100000": "reached", "9811100001": "no_answer",
@@ -52,8 +52,8 @@ def selftest_call_retry() -> bool:
         line = call_retry.retry_tick(customer, "selftest", now=datetime(2029, 6, 5, 9, 0, tzinfo=call_retry.IST),
                                      points=points)
         r1 = task("T2-R1")
-        expect("R1 Tuesday: added for the 2 not reached (no answer + our failure), evening, same batch",
-               r1 is not None and r1["work_order"]["retry"]["people_ids"] == [72, 73]
+        expect("R1 Tuesday: added for the 2 not reached (no answer + our failure), evening, same batch; run open again",
+               get_run(run["run_key"])["status"] == "running" and "opened again" in line and r1 is not None and r1["work_order"]["retry"]["people_ids"] == [72, 73]
                and r1["work_order"]["retry"]["window"] == "evening" and r1["depends_on"] == ["T1"]
                and "2 called again" in line)
         expect("R1 the first call records what was decided, once",
