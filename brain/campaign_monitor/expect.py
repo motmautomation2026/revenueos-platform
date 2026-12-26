@@ -69,6 +69,37 @@ def calls_finished(status: dict, calls: list[dict]) -> bool:
             and not any(status.get(k) for k in SCHEDULED_KEYS))
 
 
+REACH_ORDER = ("blocked", "reached", "no_answer", "failed", "unknown")    # one phone, several calls: the first wins
+
+
+def call_state(call: dict) -> str:
+    """One call -> blocked (do-not-call / wrong number / cancelled: never again), no_answer (not picked up, busy,
+    voicemail: counts as a try), reached (answered), failed (our side: line / system, before anyone answered) or
+    unknown (not finished)."""
+    status, outcome = str(call.get("status") or "").lower(), str(call.get("outcome") or "").lower()
+    if outcome in ("do_not_call", "wrong_number") or status == "cancelled":
+        return "blocked"
+    if outcome in ("no_answer", "voicemail") or status in ("no_answer", "busy"):
+        return "no_answer"
+    if call.get("answered_at") or status in ("connected", "completed"):
+        return "reached"
+    if status == "failed":
+        return "failed"
+    return "unknown"
+
+
+def call_reach(calls: list[dict]) -> dict:
+    """{last 10 digits of the phone: state} for every phone the campaign called (call_retry.py reads it)."""
+    reach: dict = {}
+    for call in calls:
+        digits = "".join(ch for ch in str((call.get("contact") or {}).get("phone") or "") if ch.isdigit())[-10:]
+        if len(digits) == 10:
+            state = call_state(call)
+            if digits not in reach or REACH_ORDER.index(state) < REACH_ORDER.index(reach[digits]):
+                reach[digits] = state
+    return reach
+
+
 def calls_days(launched_at, now, status: dict, calls: list[dict]) -> dict:
     launched, now = to_ist(launched_at), to_ist(now)
     opens, closes, weekdays = parse_window(status.get("calling_window"))
@@ -101,8 +132,12 @@ def calls_days(launched_at, now, status: dict, calls: list[dict]) -> dict:
                   "company": (c.get("contact") or {}).get("company"), "summary": (c.get("summary") or "")[:300],
                   "day": call_time(c).date().isoformat() if call_time(c) else None}
                  for c in calls if c.get("outcome") == "callback_requested"]
-    return {"days": days, "finished": finished, "callbacks": callbacks,
-            "summary": f"{status.get('status')}, {len(calls)} call(s), {left} left"}
+    out = {"days": days, "finished": finished, "callbacks": callbacks,
+           "summary": f"{status.get('status')}, {len(calls)} call(s), {left} left"}
+    if finished:                         # the tool called everyone: who was reached, for the same-week retries
+        out.update(tool_finished=True, reach=call_reach(calls),
+                   last_call_day=last_call.isoformat() if last_call else None)
+    return out
 
 
 def next_send_day(day: datetime.date, weekdays: set[int]) -> datetime.date:

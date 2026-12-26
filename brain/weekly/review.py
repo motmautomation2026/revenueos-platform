@@ -68,6 +68,8 @@ def numbers(tasks: list[dict], n: int, target_interested: int, mondays: int) -> 
             continue
         result = t.get("result") or {}
         got = result.get("results") or {}
+        if (t.get("work_order") or {}).get("retry"):                       # a call retry: people the first call counted
+            got = {**got, "sent": 0}
         stage["sent"]["target"] += t.get("target_number") or 0
         stage["sent"]["got"] += got.get("sent") or 0
         stage["interested"]["got"] += got.get("interested") or 0

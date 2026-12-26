@@ -7,7 +7,7 @@ import { channelRows, plannedBy, type ChannelKey, type ChannelRow } from "./over
 import type { Counts, Results } from "./results";
 import { buildFunnel, type RunRows } from "./tools";
 import type { CustomerTotals } from "./totals";
-import type { ExecutionView, Step, TaskCard } from "./view";
+import { retryNextWords, retryWords, type ExecutionView, type Step, type TaskCard } from "./view";
 import { lineOf, stateLabel, stateOf, type SentByTask, type WorkState } from "./work";
 
 export type ToolRow<T> = {
@@ -18,6 +18,10 @@ export type ToolRow<T> = {
   line: string;
   /** What this version's message says, from the plan ("Verified decision-makers in auto clusters..."); null = unknown. */
   idea: string | null;
+  /** A same-week call retry: "Retry 1 of 2 · Tue 22 Dec, 4–7 pm · 2 people not reached"; null for any other row. */
+  retry: string | null;
+  /** After these calls: "2 called again (call 2 of 3) · 1 not reached after 3 calls"; null = nothing decided yet. */
+  next: string | null;
 };
 export type ToolBatch<T> = {
   key: string;
@@ -59,8 +63,12 @@ export function shortIdea(idea: string, words = 7): string {
   return all.length <= words ? idea.trim() : `${all.slice(0, words).join(" ").replace(/[,;:.]$/, "")}…`;
 }
 
+/** A call retry calls people its first call already counted: only what happened now (answered ...) is added. */
 const countsOf = (cards: TaskCard[], sent: SentByTask): Counts =>
-  cards.reduce<Counts>((total, c) => plus(total, { ...ZERO, ...(sent?.[c.taskId] ?? {}) }), { ...ZERO });
+  cards.reduce<Counts>(
+    (total, c) => plus(total, { ...ZERO, ...(sent?.[c.taskId] ?? {}), ...(c.retry ? { sent: 0 } : {}) }),
+    { ...ZERO }
+  );
 
 /**
  * The tasks of one step (or several), newest batch first. Month-plan tasks whose work moved into the weekly batches are left out: they
@@ -90,8 +98,24 @@ export function toolBatches<T>(
     const step = card.step!;
     const state = stateOf(card, sent);
     const idea = (card.version && angles.get(card.campaign?.id ?? "")?.[card.version]) || null;
-    campaign.rows.push({ card, item: items.get(card.rowId) ?? null, state, label: stateLabel(state, step), line: rowLine(step, card, state, sent), idea });
+    campaign.rows.push({
+      card,
+      item: items.get(card.rowId) ?? null,
+      state,
+      label: stateLabel(state, step),
+      line: rowLine(step, card, state, sent),
+      idea,
+      retry: card.retry ? retryWords(card.retry) : null,
+      next: card.retryNext ? retryNextWords(card.retryNext, card.retry?.round ?? 0) : null,
+    });
   }
+  // A call retry sits right under the version it retries (it is made days later, so its row id is the newest).
+  for (const batch of batches.values())
+    for (const campaign of batch.campaigns)
+      if (campaign.rows.some((r) => r.card.retry))
+        campaign.rows.sort(
+          (a, b) => (a.card.version ?? "").localeCompare(b.card.version ?? "") || (a.card.retry?.round ?? 0) - (b.card.retry?.round ?? 0)
+        );
   return [...batches.values()]
     .sort((a, b) => b.sort - a.sort)
     .map(({ key, label, campaigns, cards: inBatch }) => ({ key, label, campaigns, summary: batchSummary(inBatch, sent) }));

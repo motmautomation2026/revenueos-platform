@@ -346,7 +346,11 @@ function Row<T>({
   const line = (
     <>
       <span className="w-20 shrink-0 font-medium" title={row.idea ?? undefined}>
-        {row.card.version ? `Version ${row.card.version}` : (ROW_NAME[row.card.step ?? ""] ?? everything)}
+        {row.card.retry
+          ? `Retry ${row.card.retry.round}`
+          : row.card.version
+            ? `Version ${row.card.version}`
+            : (ROW_NAME[row.card.step ?? ""] ?? everything)}
       </span>
       <span className="flex min-w-36 items-center gap-1.5">
         <StateIcon state={row.state} />
@@ -354,10 +358,12 @@ function Row<T>({
       </span>
       <span className="min-w-0 text-muted-foreground tabular-nums">{row.line}</span>
       {flag && <span className="font-medium text-amber-800">{flag}</span>}
+      {row.retry && <span className="basis-full text-xs text-muted-foreground">{row.retry}</span>}
+      {row.next && <span className="basis-full text-xs text-muted-foreground">{row.next}</span>}
     </>
   );
   const layout = "flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1";
-  const tone = row.state === "person" && "bg-amber-500/10";
+  const tone = cn(row.state === "person" && "bg-amber-500/10", row.card.retry && "pl-8");
   if (!children) {
     return (
       <div className={cn("flex px-4 py-3 text-sm", tone)}>

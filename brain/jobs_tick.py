@@ -31,6 +31,11 @@ def one() -> int:
     except Exception as error:                 # noqa: BLE001 -- the campaign checks above are kept; the next tick retries
         print(f"weekly: STOPPED: {error}")
         code = code or 1
+    try:                                       # same-week call retries (no-op while CALL_RETRIES is off)
+        from call_retry import retry_tick
+        print(retry_tick(current_customer(), lock_holder()))
+    except Exception as error:                 # noqa: BLE001 -- nothing was added; the next tick tries again
+        print(f"call retries: STOPPED: {type(error).__name__}: {error}")
     try:
         from campaigns import refresh_stale
         print(refresh_stale(current_customer()))

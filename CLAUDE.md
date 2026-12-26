@@ -245,3 +245,14 @@ repo, no patch sync): edit it directly.
   (`components/project-menu.tsx`).
 - **Side panel** (`components/project-sidebar.tsx`): one line per page, no results in it (tooltip only). It must fit a
   606 px high window without scrolling, open and collapsed: check that when you add an entry.
+
+## Same-week call retries (2026-12-26)
+
+- The Brain calls people who did not answer again in the same week (`brain/CLAUDE.md`, "Same-week call retries"):
+  task ids `W{n}-C{k}-CALL-A-R1` / `-R2` belong to their batch, campaign and version (`taskParts`, `parseTaskId`,
+  `retryRound`). Card fields `retry` (round, window, day, people) and `retryNext` (who is called again, who was not
+  reached after 3 calls), words in `view.ts` `retryWords` / `retryNextWords`.
+- **A person is counted once**: a retry's CRM row adds answered / interested, never "called" again (`summariseResults`,
+  tool-work `countsOf`); the Dashboard cell says "20 of 20 called · 4 called again". On the Calls page a retry row sits
+  under the version it retries ("Retry 1 · … · Retry 1 of 2 · Tue 22 Dec, 4–7 pm · 3 people not reached"), and the row
+  before it says "3 called again (call 2 of 3)" / "1 not reached after 3 calls". Tests: `tests/brain-call-retry.test.ts`.

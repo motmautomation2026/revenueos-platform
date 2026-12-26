@@ -236,8 +236,12 @@ def version_half(people_ids: list[int], split) -> list[int]:
 
 
 def contacts_people_ids(ctx: RunnerContext) -> list[int]:
-    """This task's person ids: its batch (contacts_source), its version's half (version_half). Stops if there is none."""
+    """This task's person ids: its batch (contacts_source), its version's half (version_half). Stops if there is none.
+    A call retry (work order `retry`, call_retry.py): only the people it names (still of the same batch)."""
     from state_store import get_tasks
+    retry = (ctx.task.get("work_order") or {}).get("retry")
+    if retry:
+        return [int(p) for p in retry.get("people_ids") or []]
     source = contacts_source(ctx.task, get_tasks(ctx.run["id"]))
     if not source:
         raise ToolError(f"STOPPED: {ctx.task['task_id']} needs the people ids of a done QuickICP contacts task "

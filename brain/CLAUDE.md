@@ -562,3 +562,26 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
   ("Nobody new to contact on this channel this week; nothing was sent."); no task_failed question. Email unchanged.
 - `orch_tests/part_fresh.py` (`selftest_fresh_search`): the pure rules, a two-week campaign (skip, guarded repeat, the
   plain question, a new search after "more"), calls + WhatsApp with nobody to reach.
+
+## Same-week call retries (2026-12-26, behind CALL_RETRIES, default off)
+
+- **The calling tool never re-dials** (a no-answer is final there), so the brain does (`call_retry.py`, from
+  `jobs_tick.py` every tick, under the run lock): a done, tracked (real) calls task whose campaign the tool finished ->
+  R1 the next working day (Mon-Sat), 16:00-19:00, then R2 the next working day after R1, 09:00-12:00 (R3.. alternate),
+  only the people not reached. At most 3 counted calls per person (`MAX_TRIES`), then the normal 90-day pause.
+- **What counts** (`campaign_monitor.expect.call_state`): no answer / busy / voicemail = a try; `failed` (our side, before
+  anyone answered) = retried, not counted, at most `MAX_FAILS` (2); reached (answered, callback, interested ...) or
+  blocked (do-not-call, wrong number, cancelled) = never again. The monitor saves `tool_finished`, `reach` ({last 10
+  digits: state}) and `last_call_day` on its step once the tool says finished (its own `finished` = 7 days of tracking,
+  too late for this). A retry day more than `LATE_DAYS` (3) back is not made (older batches when switched on).
+- **The retry task** `<first call id>-R{n}`: a copy of the first call's work order minus split / manager / waiting, the
+  SAME batch (depends_on, so the cooldown does not block it), `content_from` = the task it retries (the same saved
+  script -> the same version -> `reuse_approval` answers call_start itself), `retry` = {root, of, round, window, day,
+  people_ids, tries, fails}; target text has no number (never a shortfall for catch-up). `runner_kit.contacts_people_ids`
+  uses `retry.people_ids`; the CRM-handled / do-not-contact / list clean filters still run. `runner_calls.as_retry` sends
+  the window as the tool's `schedule` and names the campaign "... - retry 1 (evening)". The task it retries gets
+  `result.retry` = {next, again, gave_up, reached, too_late} once (decided: never planned again).
+- Manager / winner pick read last week's A / B by exact id: retries never change the winner. The Monday review counts a
+  retry's answers and interest, not its people again (`sent` 0). The platform does the same (results.ts `retryRound`).
+- `python call_retry.py selftest` (pure) and `orch_tests/part_retry.py` (SQLite, fake calling tool). Go-live:
+  `CALL_RETRIES=on` in the brain .env, on the developer's explicit go only.

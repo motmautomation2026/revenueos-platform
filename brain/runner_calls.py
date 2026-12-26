@@ -193,6 +193,27 @@ def rejected_contacts(ctx: RunnerContext) -> list:
     return found
 
 
+def retry_words(retry: dict) -> str:
+    """'Retry 1 of 2 (people not reached): calls run 16:00-19:00 Mon-Sat' (the question and the campaign name)."""
+    from call_retry import MAX_TRIES, WINDOWS
+    start, end = WINDOWS[retry["window"]]
+    return (f"Retry {retry['round']} of {MAX_TRIES - 1} (people not reached, {retry['window']}): "
+            f"calls run {start}-{end} Mon-Sat")
+
+
+def as_retry(request: dict, retry: dict | None) -> dict:
+    """A retry's request: its calling window (the tool's schedule) and a campaign name / description that say so.
+    No retry = the request unchanged."""
+    if not retry:
+        return request
+    from call_retry import schedule_of
+    campaign = dict(request.get("campaign") or {})
+    campaign["name"] = f"{campaign.get('name') or 'AI calls'} - retry {retry['round']} ({retry['window']})"[:255]
+    campaign["description"] = (f"Retry {retry['round']} of the people not reached by {retry.get('of')} "
+                               f"({retry['window']} calls)")
+    return {**request, "campaign": campaign, "schedule": schedule_of(retry["window"])}
+
+
 def run_calls(ctx: RunnerContext, tools) -> RunnerResult:
     """One call of the calls runner. Returns done / waiting / stopped / failed / running (or dry)."""
     task, customer = ctx.task, ctx.run["customer"]
@@ -229,8 +250,10 @@ def run_calls(ctx: RunnerContext, tools) -> RunnerResult:
     winner = (winner_output(ctx, "request") or {}).get("agent")      # W{n}-A: last week's winning script, as it was
     if winner and winner.get("system_prompt"):
         script_override = {k: winner.get(k) for k in ("welcome_message", "system_prompt", "language")}
+    retry = (task.get("work_order") or {}).get("retry")       # call_retry.py: the people not reached, own window
     request = ctx.free_call("request",
-                            lambda: tools.build_request(picked["contacts"], voice=voice, script=script_override),
+                            lambda: as_retry(tools.build_request(picked["contacts"], voice=voice, script=script_override),
+                                             retry),
                             tool="quickhowl")
     reference = request["reference"]
 
@@ -276,7 +299,8 @@ def run_calls(ctx: RunnerContext, tools) -> RunnerResult:
                 "text": f"{task['task_id']}: START calling {len(request['contacts'])} contact(s)"
                         + f" [{tools.dnd()[1]}]"
                         + (" (TEST MODE: only our own test numbers ring)" if TEST_MODE else "")
-                        + "? Calls run 09:00-19:00 Mon-Sat, one at a time. yes = start, no = stop (nobody is called).",
+                        + (f"? {retry_words(retry)}" if retry else "? Calls run 09:00-19:00 Mon-Sat")
+                        + ", one at a time. yes = start, no = stop (nobody is called).",
                 "reference": reference,
                 "contacts": [{"name": c.get("name"), "company": c.get("company"), "phone": c.get("phone")}
                              for c in request["contacts"]],
@@ -310,7 +334,9 @@ def run_calls(ctx: RunnerContext, tools) -> RunnerResult:
                                target=len(request["contacts"]), reference=reference, campaign_id=(reply.get("campaign") or {}).get("id"),
                                skipped_landlines=picked["skipped"], skipped_crm_handled=picked["crm_skipped"],
                                dnc_skipped=picked.get("dnc_skipped") or [], cooldown_skipped=picked.get("cooldown_skipped") or [],
-                               list_clean=picked.get("list_clean"), test_mode=TEST_MODE, tracking=not TEST_MODE)
+                               list_clean=picked.get("list_clean"), test_mode=TEST_MODE, tracking=not TEST_MODE,
+                               **({"retry_of": retry.get("of"), "retry_round": retry.get("round"),
+                                   "retry_window": retry.get("window")} if retry else {}))
     note = (f"campaign {reference} started for {launched} contact(s); results are tracked"
             + (" (TEST MODE: our test numbers)" if TEST_MODE else ""))
     return RunnerResult.done(launched, len(request["contacts"]), output, note)

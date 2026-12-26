@@ -88,11 +88,16 @@ export function lineOf(step: Step, all: TaskCard[], sent: SentByTask = null): st
   const tasks = all.filter((t) => !t.nothingSent);
   const counted = tasks.filter((t) => t.achieved != null);
   if (counted.length && OUTREACH.includes(step)) {
-    const queued = sum(counted.map((t) => t.achieved));
+    // A same-week call retry calls people the first call already counted: the people come from the first calls only.
+    const firsts = counted.filter((t) => !t.retry);
+    const again = firsts.length ? sum(counted.filter((t) => t.retry).map((t) => t.achieved)) : 0;
+    const base = firsts.length ? firsts : counted;
+    const queued = sum(base.map((t) => t.achieved));
     // An old campaign nobody counted: how many were in it is known, how many went out is not. Never "0 sent".
-    const known = counted.some((t) => t.tracking || t.results.length > 0 || sent?.[t.taskId]);
+    const known = base.some((t) => t.tracking || t.results.length > 0 || sent?.[t.taskId]);
     if (!known) return `${number.format(queued)} ${queued === 1 ? "person" : "people"} in it`;
-    return `${number.format(Math.min(queued, sum(counted.map((t) => sentOf(t, sent)))))} of ${number.format(queued)} ${SENT_WORD[step]}`;
+    const line = `${number.format(Math.min(queued, sum(base.map((t) => sentOf(t, sent)))))} of ${number.format(queued)} ${SENT_WORD[step]}`;
+    return again ? `${line} · ${number.format(again)} called again` : line;
   }
   if (counted.length) {
     const target = sum(counted.map((t) => t.target ?? t.planTarget));

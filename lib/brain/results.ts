@@ -66,9 +66,15 @@ export function periods(now: Date = new Date()): { weekStart: string; monthStart
 
 const CODES: Record<string, string> = { EMAIL: "email", CALL: "call", WA: "whatsapp" };
 
-/** A brain task id -> its campaign and version (old and new ids). */
+/** A same-week call retry (the Brain's call_retry.py): "W3-C1-CALL-A-R1" -> 1; any other id -> null. */
+export function retryRound(taskId: string | null): number | null {
+  const m = /-R(\d+)$/.exec((taskId ?? "").trim());
+  return m ? Number(m[1]) : null;
+}
+
+/** A brain task id -> its campaign and version (old and new ids; a call retry counts for the version it retries). */
 export function parseTaskId(taskId: string | null): { campaign: string; version: string } {
-  const id = (taskId ?? "").trim();
+  const id = (taskId ?? "").trim().replace(/-R\d+$/, "");
   let m = id.match(/^W\d+-(C\d+)-(EMAIL|CALL|WA)-([AB])$/);
   if (m) return { campaign: m[1], version: m[3] };
   m = id.match(/^W\d+-(EMAIL|CALL|WA)-([AB])$/);
@@ -82,8 +88,9 @@ export const channelOfCode = (code: string) => CODES[code] ?? null;
 
 export const zero = (): Counts => ({ sent: 0, delivered: 0, bounced: 0, opened: 0, replied: 0, interested: 0, optedOut: 0 });
 
-function add(into: Counts, r: ResultLeadRow) {
-  into.sent += 1;
+/** retry: a call retry's row is a person the first call already counted: only what happened now (answered ...) adds. */
+function add(into: Counts, r: ResultLeadRow, retry = false) {
+  if (!retry) into.sent += 1;
   if (r.delivered) into.delivered += 1;
   if (r.bounced) into.bounced += 1;
   if (r.opened) into.opened += 1;
@@ -125,13 +132,14 @@ export function summariseResults(rows: ResultLeadRow[], now: Date = new Date()):
     if (!inMonth && !inWeek) continue;
     if (r.task_id) add((tasks[r.task_id] ??= zero()), r);
     const { campaign, version } = parseTaskId(r.task_id);
+    const retry = retryRound(r.task_id) != null;
     const key = `${campaign}|${r.channel}|${version}`;
     const line = lines.get(key) ?? { campaign, version, channel: r.channel, week: zero(), month: zero() };
     lines.set(key, line);
-    if (inWeek) add(line.week, r);
+    if (inWeek) add(line.week, r, retry);
     if (inMonth) {
-      add(line.month, r);
-      add(month, r);
+      add(line.month, r, retry);
+      add(month, r, retry);
       if (r.contact_id) contacted.add(r.contact_id);
       if (r.contact_id && r.replied) replied.add(r.contact_id);
       if (r.contact_id && r.interested) interested.add(r.contact_id);

@@ -83,6 +83,11 @@ export type ToolCallView = {
   startedAt: string;
 };
 
+/** A same-week call retry's work order `retry` (the Brain's call_retry.py). window: "evening" | "morning". */
+export type RetryInfo = { round: number; of: string; window: string; day: string; people: number };
+/** What the Brain decided after a calls task finished (its result.retry): again = called once more, gaveUp = 3 tries. */
+export type RetryNext = { next: string | null; again: number; gaveUp: number; tooLate: boolean };
+
 export type TaskCard = {
   rowId: number;
   taskId: string;
@@ -111,6 +116,10 @@ export type TaskCard = {
   achieved: number | null;
   /** Companies / people search: how many of `achieved` were new (the rest were found by an earlier batch); null = not said. */
   fresh: number | null;
+  /** A same-week call retry (the Brain's call_retry.py): round, the task it retries, window, its day, people; else null. */
+  retry: RetryInfo | null;
+  /** A calls task the Brain already decided retries for: who is called again and who was not reached after 3 calls. */
+  retryNext: RetryNext | null;
   /** The target this run was actually held to (smaller than the plan target in test mode). */
   target: number | null;
   planTarget: number | null;
@@ -274,10 +283,56 @@ export function batchOf(taskId: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-/** "W2-C1-EMAIL-A" -> batch 2, campaign C1, version A; "C1-ACC" -> campaign C1; "T4" -> nothing. */
+/** "W2-C1-EMAIL-A" -> batch 2, campaign C1, version A; "C1-ACC" -> campaign C1; "T4" -> nothing. A call retry
+ * "W2-C1-CALL-A-R1" belongs to the same batch, campaign and version (its round: retryOf). */
 export function taskParts(taskId: string): { batch: number | null; campaign: string | null; version: string | null } {
-  const m = /^(?:W(\d+)-)?(?:(C\d+)-)?[A-Z]+(?:-([A-Z]))?$/.exec(taskId);
+  const m = /^(?:W(\d+)-)?(?:(C\d+)-)?[A-Z]+(?:-([A-Z]))?(?:-R\d+)?$/.exec(taskId);
   return { batch: m?.[1] ? Number(m[1]) : null, campaign: m?.[2] ?? null, version: m?.[3] ?? null };
+}
+
+/** Calls per person at most: the first call + 2 retries (the Brain's call_retry.MAX_TRIES). */
+export const MAX_CALL_TRIES = 3;
+const WINDOW_TIMES: Record<string, string> = { evening: "4–7 pm", morning: "9 am–12 pm" };
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+export function retryOf(order: unknown): RetryInfo | null {
+  const r = obj(obj(order).retry);
+  const round = num(r.round);
+  if (!round) return null;
+  return { round, of: str(r.of), window: str(r.window), day: str(r.day), people: list(r.people_ids).length };
+}
+
+export function retryNextOf(result: unknown): RetryNext | null {
+  const r = obj(obj(result).retry);
+  if (!Object.keys(r).length) return null;
+  return { next: str(r.next) || null, again: list(r.again).length, gaveUp: list(r.gave_up).length, tooLate: r.too_late === true };
+}
+
+/** "Tue 22 Dec" from "2026-12-22" ("" when not a date). */
+export function weekdayDay(isoDate: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoDate);
+  if (!m) return "";
+  return `${WEEKDAYS[new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay()]} ${dayMonth(isoDate)}`;
+}
+
+/** "Retry 1 of 2 · Tue 22 Dec, 4–7 pm · 2 people not reached". */
+export function retryWords(r: RetryInfo): string {
+  const when = [weekdayDay(r.day), WINDOW_TIMES[r.window] ?? r.window].filter(Boolean).join(", ");
+  return [`Retry ${r.round} of ${MAX_CALL_TRIES - 1}`, when, `${r.people} ${r.people === 1 ? "person" : "people"} not reached`]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/**
+ * What happened after these calls, for the row of the call before a retry: "2 called again (call 2 of 3) · 1 not reached
+ * after 3 calls". round = the round of the task the decision is on (0 = the first call). null = nothing to say.
+ */
+export function retryNextWords(n: RetryNext, round = 0): string | null {
+  const parts: string[] = [];
+  if (n.tooLate) return "Not reached: too late for a retry this week";
+  if (n.again) parts.push(`${n.again} called again (call ${round + 2} of ${MAX_CALL_TRIES})`);
+  if (n.gaveUp) parts.push(`${n.gaveUp} not reached after ${MAX_CALL_TRIES} calls`);
+  return parts.length ? parts.join(" · ") : null;
 }
 
 /** "2026-12-14" -> "14 Dec" ("" when not a date). A date-only Monday the Brain already chose in India time. */
@@ -684,6 +739,8 @@ export function buildExecutionView(input: {
       targetText: str(order.target),
       achieved,
       fresh: num(result.bought),
+      retry: retryOf(order),
+      retryNext: retryNextOf(result),
       target,
       planTarget: task.target_number,
       percent: achieved != null && target ? Math.min(100, Math.round((achieved / target) * 100)) : null,
