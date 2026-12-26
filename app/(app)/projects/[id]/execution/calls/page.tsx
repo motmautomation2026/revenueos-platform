@@ -12,6 +12,7 @@ import {
 } from "@/components/brain/parts";
 import {
   ChannelFigures,
+  PeopleReplied,
   ChannelStory,
   Facts,
   Fold,
@@ -31,6 +32,7 @@ import { loadAccountStatus } from "@/lib/brain/account-status";
 import { loadCallSyncHealth } from "@/lib/brain/call-sync";
 import { loadCaller } from "@/lib/brain/caller-store";
 import { loadResults } from "@/lib/brain/results-store";
+import { loadReplies } from "@/lib/brain/replies-store";
 import { loadVoice } from "@/lib/brain/voice-store";
 import { loadScript } from "@/lib/brain/script-store";
 import {
@@ -119,7 +121,7 @@ export default async function CallsPage(props: ExecutionPageProps) {
   const { view, runs, rows } = data;
   const report = buildCallsReport(rows);
   const rowIds = report.campaigns.map((c) => c.rowId);
-  const [records, scripts, progress, voice, scriptEdit, totals, month] = await Promise.all([
+  const [records, scripts, progress, voice, scriptEdit, totals, month, replies] = await Promise.all([
     // The calling tool's own records: full timings, transcripts and what the prospect asked for.
     loadCallRecords(report.campaigns.map((c) => c.reference)),
     // The agent's script per campaign, so a person can check how the agent talks (like the email samples).
@@ -131,6 +133,8 @@ export default async function CallsPage(props: ExecutionPageProps) {
     loadScript(project.id),
     loadCustomerTotals(data.customer),
     loadResults(project.id, data.customer),
+    // Every answered call, every month: what the person said (the calling tool's summary) and how it ended.
+    loadReplies(data.customer, "call", { runKey: view.runKey, names: new Map(view.plan.campaigns.map((c) => [c.id, c.name])) }),
   ]);
   const dashboard = `${base}${query.run ? `?run=${encodeURIComponent(query.run)}` : ""}#decisions`;
   const row = channelThisMonth("call", month?.results ?? null, rows.tasks, totals?.calls ?? null);
@@ -168,6 +172,13 @@ export default async function CallsPage(props: ExecutionPageProps) {
         }
       />
 
+      <PeopleReplied
+        title="What people said"
+        replies={replies}
+        empty="Nobody has answered a call yet. When someone does, what they said shows here."
+        noText="No summary of this call has reached us yet (the calling tool's records come in late)."
+      />
+
       <ToolWork
         title="Call campaigns"
         everything="All calls"
@@ -192,7 +203,8 @@ export default async function CallsPage(props: ExecutionPageProps) {
         }}
       />
 
-      {report.objections.quotes.length > 0 && (
+      {/* The Brain's own quotes: only when the list above has nothing (said once). */}
+      {!replies?.length && report.objections.quotes.length > 0 && (
         <section className="grid gap-3">
           <SectionTitle>What people said</SectionTitle>
           <ul className="divide-y rounded-xl border">

@@ -138,8 +138,8 @@ export default async function WhatsAppPage(props: ExecutionPageProps) {
       )}
 
       {wa.recentInbound.length > 0 && (
-        <section aria-label="Latest replies" className="@container grid grid-cols-[minmax(0,1fr)] gap-3">
-          <h3 className="text-base font-semibold">Latest replies</h3>
+        <section aria-label="What people replied" className="@container grid grid-cols-[minmax(0,1fr)] gap-3">
+          <h3 className="text-base font-semibold">What people replied</h3>
           <Replies rows={wa.recentInbound.slice(0, 6)} />
           {wa.recentInbound.length > 6 && (
             <More title={`${number.format(wa.recentInbound.length - 6)} older replies`}>

@@ -214,6 +214,12 @@ repo, no patch sync): edit it directly.
   The Email box says how many people in the campaigns had no first email yet (`notEmailedLine`). In a later month the
   Dashboard's contacted / replied say "this month" (companies / people are every month's). A failed read shows "Could
   not be read", never a total that is too low (`loadCustomerTotals`).
+- **What people replied (2026-12-26)**: Email ("What people replied") and Calls ("What people said") list every answer,
+  every month, newest first, from CRM 027 `brain_results_lead.reply_text` (email reply without the quoted mail; the
+  calling tool's call summary) + who it was (Brain people table): name · role · company, Interested / outcome, date,
+  "Batch 2 · <campaign> · version A" (the campaign name only for the run shown). Pure `lib/brain/replies.ts`, tested in
+  `tests/brain-replies.test.ts`; `PeopleReplied` in `tool-page.tsx`. A call answered with no summary says so. WhatsApp
+  keeps its chat view (from the WhatsApp tool), titled the same. Unreadable = "Could not be read", never "nobody".
 - Data research lists 25 rows a page, searched in the database, for people as for companies (`loadResearchRecords`).
 - Landing Page / SEO Pages: the page that is online comes first; building, web address and publishing setup are folded.
 

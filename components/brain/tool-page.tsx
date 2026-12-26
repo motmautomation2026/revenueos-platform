@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { ArrowRight, ChevronRight, Hand, Info, TriangleAlert, type LucideIcon } from "lucide-react";
-import { number } from "@/components/brain/parts";
+import { dateTime, number } from "@/components/brain/parts";
 import { StateIcon } from "@/components/brain/work-state";
+import type { Reply } from "@/lib/brain/replies";
 import type { ChannelRow } from "@/lib/brain/overview";
 import { shortIdea, type OpenQuestion, type ToolBatch, type ToolRow } from "@/lib/brain/tool-work";
 import { cn } from "@/lib/utils";
@@ -396,5 +397,74 @@ export function Facts({ facts }: { facts: { label: string; value: React.ReactNod
         </div>
       ))}
     </dl>
+  );
+}
+
+/** How many answers show before "N older"; the rest fold away. */
+const FIRST_REPLIES = 6;
+
+/**
+ * What people answered on one channel (lib/brain/replies.ts), newest first: who, what they said, when, and where it
+ * came from. `replies` null = could not be read (said so, never "nobody replied").
+ */
+export function PeopleReplied({
+  title,
+  replies,
+  empty,
+  noText,
+}: {
+  title: string;
+  replies: Reply[] | null;
+  /** Said when nobody has answered yet. */
+  empty: string;
+  /** Said in place of a text that never arrived. */
+  noText: string;
+}) {
+  const list = (rows: Reply[]) => (
+    <ul className="divide-y overflow-hidden rounded-xl border">
+      {rows.map((r) => (
+        <li key={r.key} className="grid gap-1.5 px-4 py-3 text-sm @2xl:px-5">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <span className="font-medium">{r.who}</span>
+            {r.about && <span className="text-muted-foreground">{r.about}</span>}
+            <span
+              className={cn(
+                "rounded-full px-2 py-0.5 text-xs font-medium",
+                r.interested ? "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300" : "bg-muted text-muted-foreground"
+              )}
+            >
+              {r.label}
+            </span>
+            {r.at && <span className="ml-auto text-xs text-muted-foreground">{dateTime.format(new Date(r.at))}</span>}
+          </div>
+          {r.text ? (
+            <blockquote className="max-w-[75ch] border-l-2 pl-3 leading-relaxed break-words whitespace-pre-wrap">{r.text}</blockquote>
+          ) : (
+            <p className="text-muted-foreground">{noText}</p>
+          )}
+          {r.where && <p className="text-xs text-muted-foreground">{r.where}</p>}
+        </li>
+      ))}
+    </ul>
+  );
+  return (
+    <section aria-label={title} className="@container grid grid-cols-[minmax(0,1fr)] gap-3">
+      <h3 className="text-base font-semibold">
+        {title}
+        {replies && replies.length > 0 && <span className="ml-2 font-normal text-muted-foreground">{number.format(replies.length)}</span>}
+      </h3>
+      {replies == null ? (
+        <p className="text-sm text-muted-foreground">Could not be read just now. Reload the page in a few minutes.</p>
+      ) : !replies.length ? (
+        <p className="text-sm text-muted-foreground">{empty}</p>
+      ) : (
+        <>
+          {list(replies.slice(0, FIRST_REPLIES))}
+          {replies.length > FIRST_REPLIES && (
+            <More title={`${number.format(replies.length - FIRST_REPLIES)} older`}>{list(replies.slice(FIRST_REPLIES))}</More>
+          )}
+        </>
+      )}
+    </section>
   );
 }

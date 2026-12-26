@@ -14,6 +14,7 @@ import { emailLine } from "@/lib/brain/totals";
 import { ExecutionEmpty, ExecutionHeader, StageTrack, StepsTimeline, dateTime, number } from "@/components/brain/parts";
 import {
   ChannelFigures,
+  PeopleReplied,
   ChannelStory,
   Facts,
   Fold,
@@ -29,6 +30,7 @@ import { AccountStatusCard } from "@/components/brain/account-status-card";
 import { loadAccountStatus } from "@/lib/brain/account-status";
 import { explainFailure } from "@/lib/brain/decision-words";
 import { loadResults } from "@/lib/brain/results-store";
+import { loadReplies } from "@/lib/brain/replies-store";
 import { loadImapAddedAt, loadSender } from "@/lib/brain/sender-store";
 import { loadCredentials } from "@/lib/brain/credentials-store";
 import { credentialsHref } from "@/lib/credentials";
@@ -102,7 +104,7 @@ export default async function EmailPage(props: ExecutionPageProps) {
   const report = buildEmailReport(rows);
   // What the email tool itself recorded after the Brain handed the campaign over (counts only),
   // and the campaign as the Brain handed it over (sequence, schedule, recipients).
-  const [stats, plans, imapAddedAt, deliverability, totals, held, month] = await Promise.all([
+  const [stats, plans, imapAddedAt, deliverability, totals, held, month, replies] = await Promise.all([
     loadEmailStats(report.campaigns.map((c) => c.campaignId)),
     loadEmailPlans(report.campaigns.map((c) => c.taskRowId)),
     loadImapAddedAt(project.id),
@@ -110,6 +112,8 @@ export default async function EmailPage(props: ExecutionPageProps) {
     loadCustomerTotals(data.customer),
     loadEmailSafetyHold(data.customer),
     loadResults(project.id, data.customer),
+    // What people wrote back, every month (the reply text itself, not only the count).
+    loadReplies(data.customer, "email", { runKey: view.runKey, names: new Map(view.plan.campaigns.map((c) => [c.id, c.name])) }),
   ]);
   const now = Date.now();
   const dashboard = `${base}${query.run ? `?run=${encodeURIComponent(query.run)}` : ""}#decisions`;
@@ -175,6 +179,13 @@ export default async function EmailPage(props: ExecutionPageProps) {
             ? `All months together: ${emailLine(totals.email)}.`
             : undefined
         }
+      />
+
+      <PeopleReplied
+        title="What people replied"
+        replies={replies}
+        empty="Nobody has replied yet. When someone does, what they wrote shows here."
+        noText="They replied, but the text of the reply could not be read."
       />
 
       <ToolWork
