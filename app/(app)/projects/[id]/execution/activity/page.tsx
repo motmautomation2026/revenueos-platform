@@ -126,9 +126,9 @@ export default async function ActivityPage(props: ExecutionPageProps) {
 
       <div className="grid grid-cols-[minmax(0,1fr)] gap-3 empty:hidden">
         {!over && worker.state === "offline" && (
-          <Notice tone="problem" title="Work is paused: the Brain is not running">
+          <Notice tone="problem" title="Nothing moves: the Brain is not running">
             {worker.lastSeen ? `It was last seen ${when.format(new Date(worker.lastSeen))}. ` : ""}
-            Nothing moves until it is started again on its machine.
+            Whoever runs the server can start it again (docker compose up -d worker).
           </Notice>
         )}
         {worker.state === "several" && (
