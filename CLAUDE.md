@@ -196,12 +196,18 @@ repo, no patch sync): edit it directly.
 - **A channel's numbers are the Dashboard's line** (`channelThisMonth`); "All months together" is a footer, never a
   second set of tiles. Task codes, references, raw errors and tool steps only under "Technical details".
 - **A row must not look better than it is**: `ToolWork flag` ("none connected", "2 bounced").
-- **Readable without the Dashboard (2026-12-26)**: Email / WhatsApp / Calls open with **"What is happening"**
-  (`channelStory`: newest batch, the one with results before it, "A new batch is planned on Monday …"). Each version row
-  shows its message idea (plan `messages.{A,B}.angle`, carried in `view.plan.campaigns[].angles`) and its results in the
-  channel's words (`outcomeOf`: "18 sent · 12 delivered · 8 opened · 0 replied · 6 bounced", "6 called · 5 answered");
-  each batch heading adds them up; a version stopped before sending says "Nothing sent". One line under the work title
-  explains batches, campaigns and versions A / B.
+- **Readable without the Dashboard, and short (2026-12-26)**: say each thing once. Email / WhatsApp / Calls open with
+  one sentence box (`channelStory`: "Batch 2 sent nothing: … Batch 1: 31 sent, 28 delivered, 0 replied. Next batch:
+  Monday 28 Dec."). A version row = name, state, results (`outcomeOf`: "18 sent · 12 delivered · 0 replied", "6 called ·
+  5 answered"; bounces stay the email page's amber flag). The A / B message ideas (plan `messages.{A,B}.angle` →
+  `view.plan.campaigns[].angles`) only under each campaign's name on the newest open batch, shortened (`shortIdea`);
+  the full idea is the version label's tooltip; batches / A-B explained by the (i) next to the work title. A batch
+  where every version sent nothing is ONE folded line. Sample emails / WhatsApp messages are shown in full only while
+  they wait for approval; afterwards folded ("See the emails they get": one example; the rest under Technical details).
+- **Email counts people, the email tool sends sequences**: CRM `brain_results_lead` has one row per person (first
+  email), so rows say "18 emailed" / "18 of 19 people emailed"; follow-ups keep going out after that. The Email page's
+  sentence box adds `followUpsLine` from the email tool's stats ("129 emails sent in all (latest 26 Dec), 49 more
+  scheduled") while any follow-up is still scheduled. A campaign stays "Sending" until then — correct, not stuck.
 - Data research lists 25 rows a page, searched in the database, for people as for companies (`loadResearchRecords`).
 - Landing Page / SEO Pages: the page that is online comes first; building, web address and publishing setup are folded.
 

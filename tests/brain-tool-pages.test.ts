@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { channelStory, nextMonday, openQuestions, outcomeOf, searchBatches, toolBatches, toolQuestions } from "../lib/brain/tool-work";
+import { channelStory, nextMonday, openQuestions, outcomeOf, searchBatches, shortIdea, followUpsLine, toolBatches, toolQuestions } from "../lib/brain/tool-work";
 import { buildActivity, buildResearchReport, buildWhatsAppReport } from "../lib/brain/tools";
 import { buildExecutionView, type BrainDecisionRow, type BrainRunRow, type BrainTaskRow } from "../lib/brain/view";
 
@@ -103,15 +103,21 @@ test("a version says what its message is and what it achieved; a batch adds them
   assert.equal(week1.summary, "12 sent · 11 delivered · 1 replied");
   assert.equal(week2.summary, "Nothing sent: no one new with a mobile number");
   assert.deepEqual(channelStory("whatsapp", batches, new Date("2026-12-26T06:00:00Z")), [
-    "Batch 2 — week of 28 Dec: nothing was sent — no one new with a mobile number.",
-    "Batch 1 — week of 21 Dec: 12 sent · 11 delivered · 1 replied.",
-    "A new batch is planned on Monday 28 Dec.",
+    "Batch 2 sent nothing: no one new with a mobile number.",
+    "Batch 1: 12 sent, 11 delivered, 1 replied.",
+    "Next batch: Monday 28 Dec.",
   ]);
 });
 
 test("results in each channel's words; nothing sent = no line", () => {
   const c = { sent: 18, delivered: 12, bounced: 6, opened: 8, replied: 0, interested: 1, optedOut: 0 };
-  assert.equal(outcomeOf("email", c), "18 sent · 12 delivered · 8 opened · 0 replied · 6 bounced · 1 interested");
+  assert.equal(outcomeOf("email", c), "18 emailed · 12 delivered · 0 replied · 1 interested");
+  assert.equal(
+    followUpsLine([{ sent: 28, waiting: 10, lastSentAt: "2026-12-26T06:28:54Z" }, { sent: 18, waiting: 6, lastSentAt: "2026-12-26T06:22:25Z" }]),
+    "Follow-up emails are going out: 46 emails sent in all (latest 26 Dec), 16 more scheduled."
+  );
+  assert.equal(followUpsLine([{ sent: 28, waiting: 0, lastSentAt: null }]), null);
+  assert.equal(shortIdea("QuickICP helps you find verified decision-makers in auto component clusters fast"), "QuickICP helps you find verified decision-makers in…");
   assert.equal(outcomeOf("calls", { sent: 6, delivered: 5 }), "6 called · 5 answered");
   assert.equal(outcomeOf("whatsapp", { sent: 0 }), null);
   assert.equal(outcomeOf("companies", c), null);

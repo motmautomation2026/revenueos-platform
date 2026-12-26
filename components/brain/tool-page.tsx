@@ -1,9 +1,9 @@
 import Link from "next/link";
-import { ArrowRight, ChevronRight, Hand, TriangleAlert, type LucideIcon } from "lucide-react";
+import { ArrowRight, ChevronRight, Hand, Info, TriangleAlert, type LucideIcon } from "lucide-react";
 import { number } from "@/components/brain/parts";
 import { StateIcon } from "@/components/brain/work-state";
 import type { ChannelRow } from "@/lib/brain/overview";
-import type { OpenQuestion, ToolBatch, ToolRow } from "@/lib/brain/tool-work";
+import { shortIdea, type OpenQuestion, type ToolBatch, type ToolRow } from "@/lib/brain/tool-work";
 import { cn } from "@/lib/utils";
 
 // The shared layout of the Tools pages, always in this order: what needs you, this month's numbers, the work (a line
@@ -141,13 +141,8 @@ export function ChannelFigures({ channel, row, footer }: { channel: ChannelRow["
 export function ChannelStory({ lines }: { lines: string[] }) {
   if (!lines.length) return null;
   return (
-    <section aria-label="What is happening" className="grid gap-2 rounded-xl border bg-muted/30 p-4 text-sm @2xl:px-5">
-      <h3 className="text-base font-semibold">What is happening</h3>
-      <ul className="grid max-w-[75ch] gap-1.5 leading-relaxed">
-        {lines.map((line) => (
-          <li key={line}>{line}</li>
-        ))}
-      </ul>
+    <section aria-label="What is happening" className="rounded-xl border bg-muted/30 px-4 py-3 text-sm leading-relaxed @2xl:px-5">
+      <p className="max-w-[80ch]">{lines.join(" ")}</p>
     </section>
   );
 }
@@ -228,50 +223,93 @@ export function ToolWork<T>({
   const recent = batches.slice(0, RECENT);
   const earlier = batches.slice(RECENT);
   const only = batches.length === 1 && batches[0].campaigns.length === 1 && batches[0].campaigns[0].rows.length === 1;
-  const show = (list: ToolBatch<T>[]) => list.map((b) => <Batch key={b.key} batch={b} everything={everything} flag={flag} body={body} open={only} />);
+  // The message ideas are said once: on the newest batch that is shown open (a batch that sent nothing is folded).
+  const ideasAt = recent.findIndex((b) => !sentNothing(b));
+  const show = (list: ToolBatch<T>[], newest = false) =>
+    list.map((b, i) => <Batch key={b.key} batch={b} everything={everything} flag={flag} body={body} open={only} ideas={newest && i === ideasAt} />);
   return (
     <section aria-label={title} className="@container grid grid-cols-[minmax(0,1fr)] gap-4">
-      <div className="grid gap-1">
-        <h3 className="text-base font-semibold">{title}</h3>
+      <h3 className="flex items-center gap-1.5 text-base font-semibold">
+        {title}
         {batches.some((b) => b.campaigns.some((c) => c.rows.some((r) => r.card.version))) && (
-          <p className="max-w-[75ch] text-sm text-muted-foreground">
-            Every week is a new batch. Each campaign is one industry and region. Versions A and B are two different
-            messages, each sent to half of the same people, to see which one works better.
-          </p>
+          <span title={VERSIONS} aria-label={VERSIONS} className="inline-flex cursor-help">
+            <Info className="size-4 text-muted-foreground" aria-hidden />
+          </span>
         )}
-      </div>
+      </h3>
       {!batches.length && <p className="rounded-xl border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">{empty}</p>}
-      {show(recent)}
+      {show(recent, true)}
       {earlier.length > 0 && <More title={`Earlier weeks (${earlier.length})`}>{show(earlier)}</More>}
     </section>
   );
 }
 
-function Batch<T>({
-  batch,
-  everything,
-  flag,
-  body,
-  open,
-}: {
+/** Every row of the batch closed without sending anything. */
+function sentNothing<T>(batch: ToolBatch<T>): boolean {
+  const rows = batch.campaigns.flatMap((c) => c.rows);
+  return rows.length > 0 && rows.every((r) => r.state === "empty");
+}
+
+type BatchProps<T> = {
   batch: ToolBatch<T>;
   everything: string;
   flag?: (row: ToolRow<T>) => string | null;
   body: (row: ToolRow<T>) => React.ReactNode;
   open: boolean;
-}) {
+  /** Say once, on the newest batch, what each version's message is about. */
+  ideas: boolean;
+};
+
+function Batch<T>(props: BatchProps<T>) {
+  const { batch } = props;
+  const heading = batch.label && (
+    <span className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm">
+      <span className="font-medium">{batch.label}</span>
+      {batch.summary && <span className="text-muted-foreground tabular-nums">{batch.summary}</span>}
+    </span>
+  );
+  // A batch that sent nothing at all is one line: its rows only repeat the same reason, so they stay folded.
+  if (heading && sentNothing(batch)) {
+    return (
+      <details className="group/batch rounded-xl border">
+        <summary className={cn(plainSummary, "flex items-center gap-3 px-4 py-3 hover:bg-muted/50")}>
+          <StateIcon state="empty" />
+          <span className="min-w-0 flex-1">{heading}</span>
+          <ChevronRight className={cn(chevron, "group-open/batch:rotate-90")} aria-hidden />
+        </summary>
+        <div className="border-t">
+          <BatchRows {...props} ideas={false} />
+        </div>
+      </details>
+    );
+  }
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-2">
-      {batch.label && (
-        <h4 className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm">
-          <span className="font-medium">{batch.label}</span>
-          {batch.summary && <span className="text-muted-foreground tabular-nums">{batch.summary}</span>}
-        </h4>
-      )}
-      <div className="divide-y overflow-hidden rounded-xl border">
-        {batch.campaigns.map((campaign) => (
+      {heading && <h4>{heading}</h4>}
+      <div className="overflow-hidden rounded-xl border">
+        <BatchRows {...props} />
+      </div>
+    </div>
+  );
+}
+
+function BatchRows<T>({ batch, everything, flag, body, open, ideas }: BatchProps<T>) {
+  return (
+    <div className="divide-y">
+      {batch.campaigns.map((campaign) => {
+        const versions = ideas ? campaign.rows.filter((r) => r.idea && r.card.version) : [];
+        return (
           <div key={campaign.key}>
-            {campaign.name && <h5 className="bg-muted/50 px-4 py-2 text-sm font-medium">{campaign.name}</h5>}
+            {campaign.name && (
+              <h5 className="grid gap-0.5 bg-muted/50 px-4 py-2 text-sm">
+                <span className="font-medium">{campaign.name}</span>
+                {versions.length > 0 && (
+                  <span className="text-xs text-muted-foreground">
+                    {versions.map((r) => `${r.card.version}: ${shortIdea(r.idea!)}`).join("   ·   ")}
+                  </span>
+                )}
+              </h5>
+            )}
             <div className="divide-y border-t first:border-t-0">
               {campaign.rows.map((row) => (
                 <Row key={row.card.rowId} row={row} everything={everything} flag={flag?.(row)} open={open}>
@@ -280,11 +318,14 @@ function Batch<T>({
               ))}
             </div>
           </div>
-        ))}
-      </div>
+        );
+      })}
     </div>
   );
 }
+
+const VERSIONS =
+  "Every week is a new batch. Each campaign is one industry and region. Versions A and B are two different messages, each sent to half of the same people, to see which works better.";
 
 /** The two searches of a campaign are rows of their own; every other tool names its rows itself. */
 const ROW_NAME: Record<string, string> = { companies: "Companies", people: "People" };
@@ -304,9 +345,8 @@ function Row<T>({
 }) {
   const line = (
     <>
-      <span className="flex w-full min-w-0 flex-wrap items-baseline gap-x-2">
-        <span className="shrink-0 font-medium">{row.card.version ? `Version ${row.card.version}` : (ROW_NAME[row.card.step ?? ""] ?? everything)}</span>
-        {row.idea && <span className="min-w-0 truncate text-muted-foreground" title={row.idea}>&ldquo;{row.idea}&rdquo;</span>}
+      <span className="w-20 shrink-0 font-medium" title={row.idea ?? undefined}>
+        {row.card.version ? `Version ${row.card.version}` : (ROW_NAME[row.card.step ?? ""] ?? everything)}
       </span>
       <span className="flex min-w-36 items-center gap-1.5">
         <StateIcon state={row.state} />
@@ -316,7 +356,7 @@ function Row<T>({
       {flag && <span className="font-medium text-amber-800">{flag}</span>}
     </>
   );
-  const layout = "flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1.5";
+  const layout = "flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1";
   const tone = row.state === "person" && "bg-amber-500/10";
   if (!children) {
     return (

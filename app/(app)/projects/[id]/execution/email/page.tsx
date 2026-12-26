@@ -32,7 +32,7 @@ import { loadResults } from "@/lib/brain/results-store";
 import { loadImapAddedAt, loadSender } from "@/lib/brain/sender-store";
 import { loadCredentials } from "@/lib/brain/credentials-store";
 import { credentialsHref } from "@/lib/credentials";
-import { channelStory, channelThisMonth, toolBatches, toolQuestions } from "@/lib/brain/tool-work";
+import { channelStory, channelThisMonth, followUpsLine, toolBatches, toolQuestions } from "@/lib/brain/tool-work";
 import {
   buildEmailReport,
   sendingProgress,
@@ -153,7 +153,7 @@ export default async function EmailPage(props: ExecutionPageProps) {
         {row?.warning && <Notice title={row.warning}>Correct wrong addresses under Data research before more emails go out.</Notice>}
       </div>
 
-      <ChannelStory lines={channelStory("email", batches)} />
+      <ChannelStory lines={[...channelStory("email", batches), followUpsLine([...stats.values()])].filter((l): l is string => !!l)} />
 
       <ChannelFigures
         channel="email"
@@ -256,7 +256,15 @@ function Campaign({
 
       {sending && progress && <Sending stats={sending} progress={progress} repliesReadable={repliesReadable} />}
 
-      {(plan || campaign.samples.length > 0) && <Samples campaign={campaign} plan={plan} />}
+      {(plan || campaign.samples.length > 0) &&
+        // Needed to decide while they wait for approval; afterwards they are only reading, so folded away.
+        (campaign.approval?.open ? (
+          <Samples campaign={campaign} plan={plan} />
+        ) : (
+          <More title="See the emails they get">
+            <Samples campaign={campaign} plan={plan} />
+          </More>
+        ))}
 
       {plan && plan.recipients.length > 0 && (
         <More title={`Who gets them (${number.format(plan.recipients.length)})`}>
@@ -277,6 +285,7 @@ function Campaign({
         {campaign.typeNote && <p className="text-muted-foreground">{campaign.typeNote}</p>}
         {campaign.approval?.reason && <p className="break-words text-muted-foreground">Note with the answer: {campaign.approval.reason}</p>}
         {campaign.lastError && <p className="break-words text-muted-foreground">{campaign.lastError}</p>}
+        <OtherSamples campaign={campaign} plan={plan} />
         <StepsTimeline steps={campaign.steps} />
       </More>
     </>
@@ -330,7 +339,7 @@ function Samples({ campaign, plan }: { campaign: EmailCampaign; plan: EmailPlan 
         <p className="text-muted-foreground">There are no sample emails to show.</p>
       ) : (
         <div className="divide-y overflow-hidden rounded-lg border bg-background">
-          {[...groups.entries()].map(([to, samples], g) => {
+          {[...groups.entries()].slice(0, 1).map(([to, samples], g) => {
             const missing = samples.filter((s) => !s.written).length;
             return (
               <Fold
@@ -352,7 +361,40 @@ function Samples({ campaign, plan }: { campaign: EmailCampaign; plan: EmailPlan 
           })}
         </div>
       )}
+      {groups.size > 1 && (
+        <p className="text-muted-foreground">
+          This is one example. Everyone gets emails written for them; {number.format(groups.size - 1)} more examples are
+          under Technical details.
+        </p>
+      )}
     </section>
+  );
+}
+
+/** The other recipients' sample emails, for whoever wants to read them all (Technical details). */
+function OtherSamples({ campaign, plan }: { campaign: EmailCampaign; plan: EmailPlan | null }) {
+  const groups = new Map<string, EmailSample[]>();
+  for (const sample of campaign.samples) groups.set(sample.to, [...(groups.get(sample.to) ?? []), sample]);
+  const days = plan ? sendDays(plan) : [];
+  const rest = [...groups.entries()].slice(1);
+  if (!rest.length) return null;
+  return (
+    <More title={`Other example emails (${number.format(rest.length)})`}>
+      <div className="divide-y overflow-hidden rounded-lg border bg-background">
+        {rest.map(([to, samples], g) => (
+          <Fold key={to || g} title={to || "Recipient"} hint={`${samples.length} email${samples.length === 1 ? "" : "s"}`}>
+            <ol className="grid max-w-[46rem] grid-cols-[minmax(0,1fr)] gap-3">
+              {[...samples]
+                .sort((a, b) => (a.email ?? 0) - (b.email ?? 0))
+                .map((sample, i) => {
+                  const n = sample.email ?? i + 1;
+                  return <SampleEmail key={i} sample={sample} badge={`Email ${n}${days.length >= n ? ` · ${dayLabel(days, n - 1)}` : ""}`} />;
+                })}
+            </ol>
+          </Fold>
+        ))}
+      </div>
+    </More>
   );
 }
 

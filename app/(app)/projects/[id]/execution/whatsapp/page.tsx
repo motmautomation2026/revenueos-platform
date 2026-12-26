@@ -204,7 +204,19 @@ function Campaign({ item, campaign, dashboard }: { item: WhatsAppCampaign; campa
         </div>
       )}
 
-      {item.samples.length > 0 && (
+      {item.samples.length > 0 && !item.approval?.open && (
+        <More title={`See example messages (${number.format(item.samples.length)})`}>
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-3 @xl:grid-cols-2 @4xl:grid-cols-3">
+            {item.samples.map((s, i) => (
+              <Chat key={i} name={s.name || s.phone || "Example"} phone={s.phone}>
+                <Bubble ours>{s.text}</Bubble>
+              </Chat>
+            ))}
+          </div>
+        </More>
+      )}
+
+      {item.samples.length > 0 && item.approval?.open && (
         <section className="grid grid-cols-[minmax(0,1fr)] gap-3">
           <div>
             <h6 className="font-semibold">The messages</h6>

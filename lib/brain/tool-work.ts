@@ -37,8 +37,9 @@ function plus(a: Counts, b: Counts): Counts {
 }
 
 /**
- * What a campaign achieved, in the words of its channel: "18 sent · 12 delivered · 8 opened · 0 replied · 6 bounced",
- * "6 called · 5 answered". Interested and opt-outs only when there are any. null = nothing sent yet.
+ * What a campaign achieved, short, in the words of its channel: "18 sent · 12 delivered · 0 replied", "6 called · 5
+ * answered", + "1 interested" when there is any. Bounces are the email page's own amber flag, so not repeated here.
+ * null = nothing sent yet.
  */
 export function outcomeOf(step: Step, counts: Partial<Counts> | null | undefined): string | null {
   const c: Counts = { ...ZERO, ...(counts ?? {}) };
@@ -46,16 +47,16 @@ export function outcomeOf(step: Step, counts: Partial<Counts> | null | undefined
   const parts =
     step === "calls"
       ? [`${fmt.format(c.sent)} called`, `${fmt.format(c.delivered)} answered`]
-      : [
-          `${fmt.format(c.sent)} sent`,
-          `${fmt.format(c.delivered)} delivered`,
-          ...(step === "email" ? [`${fmt.format(c.opened)} opened`] : []),
-          `${fmt.format(c.replied)} replied`,
-        ];
-  if (step === "email" && c.bounced > 0) parts.push(`${fmt.format(c.bounced)} bounced`);
+      : // Email counts people (their first email); follow-ups are the email tool's, said once at the top of the page.
+        [`${fmt.format(c.sent)} ${step === "email" ? "emailed" : "sent"}`, `${fmt.format(c.delivered)} delivered`, `${fmt.format(c.replied)} replied`];
   if (c.interested > 0) parts.push(`${fmt.format(c.interested)} interested`);
-  if (c.optedOut > 0) parts.push(`${fmt.format(c.optedOut)} asked to stop`);
   return parts.join(" · ");
+}
+
+/** A message idea in a few words for a heading: the first `words` words, then "…". */
+export function shortIdea(idea: string, words = 7): string {
+  const all = idea.trim().split(/\s+/);
+  return all.length <= words ? idea.trim() : `${all.slice(0, words).join(" ").replace(/[,;:.]$/, "")}…`;
 }
 
 const countsOf = (cards: TaskCard[], sent: SentByTask): Counts =>
@@ -102,7 +103,9 @@ function rowLine(step: Step, card: TaskCard, state: WorkState, sent: SentByTask)
   // Stopped before anything went out: say so, never the plan's number as if it were coming.
   if (!outcome && OUTREACH.includes(step) && (state === "stopped" || state === "failed") && !card.achieved) return "Nothing sent";
   if (!outcome) return lineOf(step, [card], sent);
-  return state === "running" ? `${lineOf(step, [card], sent)} so far · ${outcome.split(" · ").slice(1).join(" · ")}` : outcome;
+  if (state !== "running") return outcome;
+  const progress = lineOf(step, [card], sent).replace(/ sent$/, step === "email" ? " people emailed" : " sent");
+  return `${progress} so far · ${outcome.split(" · ").slice(1).join(" · ")}`;
 }
 
 /** All of a batch's outreach in one line; a batch that sent nothing says so, with the reason when there is one. */
@@ -138,19 +141,20 @@ export function channelStory(step: Outreach, batches: ToolBatch<unknown>[], now:
   const [latest, ...older] = weekly;
   const rows = latest.campaigns.flatMap((c) => c.rows);
   const has = (state: WorkState) => rows.some((r) => r.state === state);
-  const word = step === "calls" ? "calls" : step === "email" ? "emails" : "messages";
+  const name = (b: ToolBatch<unknown>) => b.label.split(" — ")[0];          // "Batch 2"
+  const said = (summary: string) => summary.replaceAll(" · ", ", ");     // a sentence, not a row of figures
+  const sentSomething = (b: ToolBatch<unknown>) => !!b.summary && !b.summary.startsWith("Nothing sent");
   const lines: string[] = [];
-  if (has("person")) lines.push(`${latest.label}: waiting for your answer before anything is sent.`);
-  else if (has("running")) lines.push(`${latest.label}: ${step === "calls" ? "calling" : "sending"} now${latest.summary ? ` (${latest.summary})` : ""}.`);
-  else if (has("next")) lines.push(`${latest.label}: the ${word} are being prepared${latest.summary ? `; so far ${latest.summary}` : ""}.`);
-  else if (latest.summary.startsWith("Nothing sent")) lines.push(`${latest.label}: nothing was sent — ${latest.summary.replace(/^Nothing sent:\s*/, "")}.`);
-  else if (latest.summary) lines.push(`${latest.label}: finished. ${latest.summary.charAt(0).toUpperCase() + latest.summary.slice(1)}.`);
-  else if (has("failed")) lines.push(`${latest.label}: stopped with a problem. Open the campaign below to see why.`);
-  else lines.push(`${latest.label}: stopped, nothing was sent.`);
-  const earlier = older.find((b) => b.summary && !b.summary.startsWith("Nothing sent"));
-  if (earlier && !(latest.summary && !latest.summary.startsWith("Nothing sent"))) lines.push(`${earlier.label}: ${earlier.summary}.`);
-  const busy = has("person") || has("running") || has("next");
-  if (!busy) lines.push(`A new batch is planned on Monday ${nextMonday(now)}.`);
+  if (has("person")) lines.push(`${name(latest)} is waiting for your answer before anything is sent.`);
+  else if (has("running")) lines.push(`${name(latest)} is ${step === "calls" ? "calling" : "sending"}${latest.summary ? `: ${said(latest.summary)} so far` : ""}.`);
+  else if (has("next")) lines.push(`${name(latest)} is being prepared.`);
+  else if (latest.summary.startsWith("Nothing sent")) lines.push(`${name(latest)} sent nothing: ${latest.summary.replace(/^Nothing sent:\s*/, "")}.`);
+  else if (latest.summary) lines.push(`${name(latest)} is finished: ${said(latest.summary)}.`);
+  else if (has("failed")) lines.push(`${name(latest)} stopped with a problem; open it below to see why.`);
+  else lines.push(`${name(latest)} stopped; nothing was sent.`);
+  const earlier = older.find(sentSomething);
+  if (earlier && !sentSomething(latest)) lines.push(`${name(earlier)}: ${said(earlier.summary)}.`);
+  if (!(has("person") || has("running") || has("next"))) lines.push(`Next batch: Monday ${nextMonday(now)}.`);
   return lines;
 }
 
@@ -181,4 +185,17 @@ export function channelThisMonth(
 ): ChannelRow | null {
   if (!results) return null;
   return channelRows({ lines: results.lines, planned: plannedBy(buildFunnel(tasks)), ticked: [key], calls }).find((r) => r.key === key) ?? null;
+}
+
+/**
+ * The email tool's follow-ups in one sentence: each person gets a sequence, so emails keep going out after everyone had
+ * their first one. null when nothing more is scheduled (the page's own numbers then say it all).
+ */
+export function followUpsLine(stats: { sent: number; waiting: number; lastSentAt: string | null }[]): string | null {
+  const sent = stats.reduce((n, s) => n + s.sent, 0);
+  const waiting = stats.reduce((n, s) => n + s.waiting, 0);
+  if (!waiting) return null;
+  const last = stats.map((s) => s.lastSentAt).filter(Boolean).sort().at(-1);
+  const when = last ? new Date(last).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" }) : null;
+  return `Follow-up emails are going out: ${fmt.format(sent)} emails sent in all${when ? ` (latest ${when})` : ""}, ${fmt.format(waiting)} more scheduled.`;
 }
