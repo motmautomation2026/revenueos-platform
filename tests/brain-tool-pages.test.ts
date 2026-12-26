@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { openQuestions, searchBatches, toolBatches, toolQuestions } from "../lib/brain/tool-work";
+import { channelStory, nextMonday, openQuestions, outcomeOf, searchBatches, toolBatches, toolQuestions } from "../lib/brain/tool-work";
 import { buildActivity, buildResearchReport, buildWhatsAppReport } from "../lib/brain/tools";
 import { buildExecutionView, type BrainDecisionRow, type BrainRunRow, type BrainTaskRow } from "../lib/brain/view";
 
@@ -80,4 +80,41 @@ test("the Brain's bookmarks between searches are not activity, unless one failed
   });
   assert.equal(buildActivity({ tasks, decisions: [], toolCalls: [call(1, "done")] }).length, 0);
   assert.equal(buildActivity({ tasks, decisions: [], toolCalls: [call(1, "failed")] }).length, 1);
+});
+
+test("a version says what its message is and what it achieved; a batch adds them up", () => {
+  const plan = {
+    campaigns: [{ id: "C1", name: "Auto Components in Pune", messages: { A: { angle: "Verified decision-makers, fast" }, B: { angle: "AI-powered contact data" } } }],
+  };
+  const rows = [
+    task("W1-C1-WA-A", "WhatsApp Agent", "messages", { status: "done", achieved_number: 6, result: { tracking: true } }),
+    task("W1-C1-WA-B", "WhatsApp Agent", "messages", { status: "done", achieved_number: 6, result: { tracking: true } }),
+    task("W2-C1-WA-A", "WhatsApp Agent", "messages", { status: "done", target_number: 25, last_error: "STOPPED: no Indian mobile number among the 4 contact(s) for WhatsApp.", result: { skipped: true } }),
+    task("W2-C1-WA-B", "WhatsApp Agent", "messages", { status: "done", target_number: 25, achieved_number: 0, result: { nothing_to_send: "STOPPED: no Indian mobile number among the 2 contact(s) for WhatsApp." } }),
+  ];
+  const v = buildExecutionView({ run: { ...run, plan }, tasks: rows, decisions: [], toolCalls: [] });
+  const counts = { sent: 6, delivered: 5, bounced: 0, opened: 0, replied: 0, interested: 0, optedOut: 0 };
+  const batches = toolBatches(v, "whatsapp", new Map(), { "W1-C1-WA-A": counts, "W1-C1-WA-B": { ...counts, delivered: 6, replied: 1 } });
+  const [week2, week1] = batches;
+  assert.deepEqual(week1.campaigns[0].rows.map((r) => [r.idea, r.label, r.line]), [
+    ["Verified decision-makers, fast", "Done", "6 sent · 5 delivered · 0 replied"],
+    ["AI-powered contact data", "Done", "6 sent · 6 delivered · 1 replied"],
+  ]);
+  assert.equal(week1.summary, "12 sent · 11 delivered · 1 replied");
+  assert.equal(week2.summary, "Nothing sent: no one new with a mobile number");
+  assert.deepEqual(channelStory("whatsapp", batches, new Date("2026-12-26T06:00:00Z")), [
+    "Batch 2 — week of 28 Dec: nothing was sent — no one new with a mobile number.",
+    "Batch 1 — week of 21 Dec: 12 sent · 11 delivered · 1 replied.",
+    "A new batch is planned on Monday 28 Dec.",
+  ]);
+});
+
+test("results in each channel's words; nothing sent = no line", () => {
+  const c = { sent: 18, delivered: 12, bounced: 6, opened: 8, replied: 0, interested: 1, optedOut: 0 };
+  assert.equal(outcomeOf("email", c), "18 sent · 12 delivered · 8 opened · 0 replied · 6 bounced · 1 interested");
+  assert.equal(outcomeOf("calls", { sent: 6, delivered: 5 }), "6 called · 5 answered");
+  assert.equal(outcomeOf("whatsapp", { sent: 0 }), null);
+  assert.equal(outcomeOf("companies", c), null);
+  assert.equal(nextMonday(new Date("2026-12-26T06:00:00Z")), "28 Dec");
+  assert.equal(nextMonday(new Date("2026-12-28T03:00:00Z")), "4 Jan");    // on a Monday: the next one
 });

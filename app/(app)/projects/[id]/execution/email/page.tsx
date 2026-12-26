@@ -14,6 +14,7 @@ import { emailLine } from "@/lib/brain/totals";
 import { ExecutionEmpty, ExecutionHeader, StageTrack, StepsTimeline, dateTime, number } from "@/components/brain/parts";
 import {
   ChannelFigures,
+  ChannelStory,
   Facts,
   Fold,
   FoldList,
@@ -31,7 +32,7 @@ import { loadResults } from "@/lib/brain/results-store";
 import { loadImapAddedAt, loadSender } from "@/lib/brain/sender-store";
 import { loadCredentials } from "@/lib/brain/credentials-store";
 import { credentialsHref } from "@/lib/credentials";
-import { channelThisMonth, toolBatches, toolQuestions } from "@/lib/brain/tool-work";
+import { channelStory, channelThisMonth, toolBatches, toolQuestions } from "@/lib/brain/tool-work";
 import {
   buildEmailReport,
   sendingProgress,
@@ -123,6 +124,7 @@ export default async function EmailPage(props: ExecutionPageProps) {
     .filter((p) => p.overdueSince)
     .sort((a, b) => Date.parse(a.overdueSince!) - Date.parse(b.overdueSince!));
 
+  const batches = toolBatches(view, "email", new Map(report.campaigns.map((c) => [c.taskRowId, c])), month?.results.tasks ?? null);
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-8">
       <ExecutionHeader title="Email" view={view} runs={runs} basePath={`${base}/email`} />
@@ -151,6 +153,8 @@ export default async function EmailPage(props: ExecutionPageProps) {
         {row?.warning && <Notice title={row.warning}>Correct wrong addresses under Data research before more emails go out.</Notice>}
       </div>
 
+      <ChannelStory lines={channelStory("email", batches)} />
+
       <ChannelFigures
         channel="email"
         row={row}
@@ -165,7 +169,7 @@ export default async function EmailPage(props: ExecutionPageProps) {
         title="Email campaigns"
         everything="All emails"
         empty="This month's plan has no emails."
-        batches={toolBatches(view, "email", new Map(report.campaigns.map((c) => [c.taskRowId, c])), month?.results.tasks ?? null)}
+        batches={batches}
         flag={({ item }) => {
           const bounced = (item && stats.get(item.campaignId)?.bounced) || 0;
           return bounced ? `${number.format(bounced)} bounced` : null;

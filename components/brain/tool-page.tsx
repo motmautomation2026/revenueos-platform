@@ -137,6 +137,21 @@ export function ChannelFigures({ channel, row, footer }: { channel: ChannelRow["
   );
 }
 
+/** The top of a channel page: what is happening on it now, in two or three plain sentences (tool-work channelStory). */
+export function ChannelStory({ lines }: { lines: string[] }) {
+  if (!lines.length) return null;
+  return (
+    <section aria-label="What is happening" className="grid gap-2 rounded-xl border bg-muted/30 p-4 text-sm @2xl:px-5">
+      <h3 className="text-base font-semibold">What is happening</h3>
+      <ul className="grid max-w-[75ch] gap-1.5 leading-relaxed">
+        {lines.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /** The frame around the setup rows at the bottom of a page. */
 export function FoldList({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -216,7 +231,15 @@ export function ToolWork<T>({
   const show = (list: ToolBatch<T>[]) => list.map((b) => <Batch key={b.key} batch={b} everything={everything} flag={flag} body={body} open={only} />);
   return (
     <section aria-label={title} className="@container grid grid-cols-[minmax(0,1fr)] gap-4">
-      <h3 className="text-base font-semibold">{title}</h3>
+      <div className="grid gap-1">
+        <h3 className="text-base font-semibold">{title}</h3>
+        {batches.some((b) => b.campaigns.some((c) => c.rows.some((r) => r.card.version))) && (
+          <p className="max-w-[75ch] text-sm text-muted-foreground">
+            Every week is a new batch. Each campaign is one industry and region. Versions A and B are two different
+            messages, each sent to half of the same people, to see which one works better.
+          </p>
+        )}
+      </div>
       {!batches.length && <p className="rounded-xl border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">{empty}</p>}
       {show(recent)}
       {earlier.length > 0 && <More title={`Earlier weeks (${earlier.length})`}>{show(earlier)}</More>}
@@ -239,7 +262,12 @@ function Batch<T>({
 }) {
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-2">
-      {batch.label && <h4 className="text-sm font-medium text-muted-foreground">{batch.label}</h4>}
+      {batch.label && (
+        <h4 className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm">
+          <span className="font-medium">{batch.label}</span>
+          {batch.summary && <span className="text-muted-foreground tabular-nums">{batch.summary}</span>}
+        </h4>
+      )}
       <div className="divide-y overflow-hidden rounded-xl border">
         {batch.campaigns.map((campaign) => (
           <div key={campaign.key}>
@@ -276,8 +304,11 @@ function Row<T>({
 }) {
   const line = (
     <>
-      <span className="w-20 shrink-0 font-medium">{row.card.version ? `Version ${row.card.version}` : (ROW_NAME[row.card.step ?? ""] ?? everything)}</span>
-      <span className="flex min-w-28 items-center gap-1.5">
+      <span className="flex w-full min-w-0 flex-wrap items-baseline gap-x-2">
+        <span className="shrink-0 font-medium">{row.card.version ? `Version ${row.card.version}` : (ROW_NAME[row.card.step ?? ""] ?? everything)}</span>
+        {row.idea && <span className="min-w-0 truncate text-muted-foreground" title={row.idea}>&ldquo;{row.idea}&rdquo;</span>}
+      </span>
+      <span className="flex min-w-36 items-center gap-1.5">
         <StateIcon state={row.state} />
         {row.label}
       </span>
@@ -285,7 +316,7 @@ function Row<T>({
       {flag && <span className="font-medium text-amber-800">{flag}</span>}
     </>
   );
-  const layout = "flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1";
+  const layout = "flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1.5";
   const tone = row.state === "person" && "bg-amber-500/10";
   if (!children) {
     return (

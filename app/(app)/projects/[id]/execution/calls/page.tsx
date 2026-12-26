@@ -12,6 +12,7 @@ import {
 } from "@/components/brain/parts";
 import {
   ChannelFigures,
+  ChannelStory,
   Facts,
   Fold,
   FoldList,
@@ -42,7 +43,7 @@ import {
   type CallRecord,
 } from "@/lib/brain/read";
 import { callOutcomeLine } from "@/lib/brain/totals";
-import { channelThisMonth, toolBatches, toolQuestions } from "@/lib/brain/tool-work";
+import { channelStory, channelThisMonth, toolBatches, toolQuestions } from "@/lib/brain/tool-work";
 import {
   buildCallTiles,
   buildCallsReport,
@@ -136,6 +137,7 @@ export default async function CallsPage(props: ExecutionPageProps) {
   // The voice and the edited script belong to the project, not to one campaign: shown once, with the newest script.
   const newest = [...rowIds].reverse().map((id) => scripts.get(id)).find((script) => !!script);
 
+  const batches = toolBatches(view, "calls", new Map(report.campaigns.map((c) => [c.rowId, c])), month?.results.tasks ?? null);
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-8">
       <ExecutionHeader title="Calls" view={view} runs={runs} basePath={`${base}/calls`} />
@@ -154,6 +156,8 @@ export default async function CallsPage(props: ExecutionPageProps) {
         {syncNotice}
       </div>
 
+      <ChannelStory lines={channelStory("calls", batches)} />
+
       <ChannelFigures
         channel="call"
         row={row}
@@ -168,7 +172,7 @@ export default async function CallsPage(props: ExecutionPageProps) {
         title="Call campaigns"
         everything="All calls"
         empty="This month's plan has no AI calls."
-        batches={toolBatches(view, "calls", new Map(report.campaigns.map((c) => [c.rowId, c])), month?.results.tasks ?? null)}
+        batches={batches}
         flag={({ item }) => (item && callHealth(item.outcomes).noneConnected ? "none connected" : null)}
         body={({ item }) => {
           if (!item) return null;

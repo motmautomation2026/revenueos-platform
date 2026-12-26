@@ -212,8 +212,11 @@ export type ExecutionView = {
   /** The manager's note from the latest Monday review (null before the first one). */
   managerNote: ManagerNote | null;
   plan: {
-    /** The month's campaigns in the plan's order (empty for old task-list runs). */
-    campaigns: { id: string; name: string }[];
+    /**
+     * The month's campaigns in the plan's order (empty for old task-list runs), with each message version's idea
+     * (plan.campaigns[].messages.A.angle) so the Tools pages can say what version A and B are.
+     */
+    campaigns: { id: string; name: string; angles?: Record<string, string> }[];
     objectives: string[];
     blocked: string[];
     kpisToTrack: string[];
@@ -401,7 +404,8 @@ export function nothingSentOf(
 /** The Brain's "STOPPED: …" reason as one short line. An unknown reason is shown as written. */
 export function nothingSentWords(raw: string, skipped = false): string {
   const text = raw.replace(/^STOPPED:\s*/i, "").trim();
-  if (/no indian mobile|no phone number/i.test(text)) return "No one new with a mobile number";
+  if (/no indian mobile/i.test(text)) return "No one new with a mobile number";
+  if (/no phone number/i.test(text)) return "No one new with a phone number";
   if (/reached on some channel|last \d+ days/i.test(text)) return "Everyone here was already contacted lately";
   if (/being worked in the CRM/i.test(text)) return "Everyone here is already handled in the CRM";
   if (/do-not-contact/i.test(text)) return "Everyone left is on the do-not-contact list";
@@ -626,7 +630,12 @@ export function buildExecutionView(input: {
   // Campaign names come from the plan; a task's own work order has them too (kept as the fallback).
   const campaigns = list(plan.campaigns)
     .map(obj)
-    .map((c) => ({ id: str(c.id), name: str(c.name) || str(c.id) }))
+    .map((c) => {
+      const angles = Object.fromEntries(
+        Object.entries(obj(c.messages)).map(([version, m]) => [version, str(obj(m).angle)]).filter(([, angle]) => angle)
+      );
+      return { id: str(c.id), name: str(c.name) || str(c.id), ...(Object.keys(angles).length ? { angles } : {}) };
+    })
     .filter((c) => c.id);
   const campaignName = new Map(campaigns.map((c) => [c.id, c.name]));
   const campaignOf = (task: BrainTaskRow): TaskCard["campaign"] => {

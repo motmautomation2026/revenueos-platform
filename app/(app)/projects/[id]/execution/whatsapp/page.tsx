@@ -5,11 +5,12 @@ import { waEnsureAccount } from "@/lib/brain/whatsapp-tool";
 import { loadCustomerTotals } from "@/lib/brain/read";
 import { loadResults } from "@/lib/brain/results-store";
 import { explainFailure } from "@/lib/brain/decision-words";
-import { channelThisMonth, toolBatches, toolQuestions } from "@/lib/brain/tool-work";
+import { channelStory, channelThisMonth, toolBatches, toolQuestions } from "@/lib/brain/tool-work";
 import { buildWhatsAppReport, type WhatsAppCampaign } from "@/lib/brain/tools";
 import { ExecutionHeader, StepsTimeline, dateTime, number } from "@/components/brain/parts";
 import {
   ChannelFigures,
+  ChannelStory,
   Facts,
   Fold,
   FoldList,
@@ -85,6 +86,8 @@ export default async function WhatsAppPage(props: ExecutionPageProps) {
           </Notice>
         )}
       </div>
+
+      {ok && <ChannelStory lines={channelStory("whatsapp", batches)} />}
 
       {ok && (
         <ChannelFigures
