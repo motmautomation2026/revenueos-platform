@@ -105,9 +105,12 @@ export function lineOf(step: Step, all: TaskCard[], sent: SentByTask = null): st
     const line = `${number.format(found)}${target ? ` of ${number.format(target)}` : ""} found`;
     // A later batch may find an earlier batch's companies again: say how many are new, so batches never add up to more
     // than the totals (which count each company / person once).
-    if (!counted.every((t) => t.fresh != null)) return line;
+    // The Brain moved the campaign to a new target group because the old one ran out: say where it searches now.
+    const moved = counted.find((t) => t.newGroup)?.newGroup;
+    const group = moved ? ` · ${moved.switched ? "old group used up, now" : "now"}: ${moved.words}` : "";
+    if (!counted.every((t) => t.fresh != null)) return line + group;
     const fresh = sum(counted.map((t) => t.fresh));
-    return fresh < found ? `${line} · ${number.format(fresh)} new, ${number.format(found - fresh)} found before` : line;
+    return (fresh < found ? `${line} · ${number.format(fresh)} new, ${number.format(found - fresh)} found before` : line) + group;
   }
   const planned = sum(tasks.map((t) => t.planTarget));
   return planned ? `${number.format(planned)} ${PLANNED_WORD[step]} planned` : "";

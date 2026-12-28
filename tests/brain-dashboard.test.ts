@@ -4,7 +4,7 @@ import { describeDecision, withoutAnswers } from "../lib/brain/decision-words";
 import { channelRows, monthSteps, onTrackNow, plannedBy } from "../lib/brain/overview";
 import { summariseResults } from "../lib/brain/results";
 import { buildFunnel, toolsInRun } from "../lib/brain/tools";
-import { buildExecutionView, taskParts, type BrainRunRow, type BrainTaskRow } from "../lib/brain/view";
+import { buildExecutionView, newGroupOf, taskParts, type BrainRunRow, type BrainTaskRow } from "../lib/brain/view";
 import { boardCards, lineOf, workBatches } from "../lib/brain/work";
 
 const run: BrainRunRow = {
@@ -123,6 +123,24 @@ test("a later batch that found an earlier batch's companies again says how many 
   assert.equal(of("W2-C3-CON", "people"), "85 of 150 found · 26 new, 59 found before");
   const old = task("T1", "QuickICP", "accounts", { status: "done", target_number: 40, achieved_number: 30 });
   assert.equal(lineOf("companies", buildExecutionView({ run, tasks: [old], decisions: [], toolCalls: [] }).columns.flatMap((c) => c.cards)), "30 of 40 found");
+});
+
+test("a campaign whose target group ran out says where the Brain searches now", () => {
+  const to = { industries: ["Auto Parts"], locations: ["Chennai, Tamil Nadu, India", "Coimbatore, India"], company_size: ["51-100"] };
+  assert.deepEqual(newGroupOf({ switched: { from: {}, to, new: 30 } }), { words: "Chennai, Coimbatore · Auto Parts", switched: true });
+  assert.deepEqual(newGroupOf({ carried_from: "W3-C1-ACC", group: { payload: to } }), { words: "Chennai, Coimbatore · Auto Parts", switched: false });
+  assert.equal(newGroupOf({ group: { payload: to } }), null);                 // carried only when it says so
+  assert.equal(newGroupOf({ bought: 4 }), null);
+  const rows = [
+    task("W3-C1-ACC", "QuickICP", "accounts", { status: "done", target_number: 496, achieved_number: 144,
+      result: { bought: 49, reused: 95, switched: { from: {}, to, new: 30 } } }),
+    task("W4-C1-ACC", "QuickICP", "accounts", { status: "done", target_number: 300, achieved_number: 60,
+      result: { bought: 60, reused: 0, carried_from: "W3-C1-ACC", group: { payload: to } } }),
+  ];
+  const cards = buildExecutionView({ run, tasks: rows, decisions: [], toolCalls: [] }).columns.flatMap((c) => c.cards);
+  const of = (taskId: string) => lineOf("companies", cards.filter((c) => c.taskId === taskId));
+  assert.equal(of("W3-C1-ACC"), "144 of 496 found · 49 new, 95 found before · old group used up, now: Chennai, Coimbatore · Auto Parts");
+  assert.equal(of("W4-C1-ACC"), "60 of 300 found · now: Chennai, Coimbatore · Auto Parts");
 });
 
 test("on track: the last check decides unless the live number caught up", () => {

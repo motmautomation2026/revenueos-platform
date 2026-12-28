@@ -185,6 +185,9 @@ repo, no patch sync): edit it directly.
 - A campaign that closed with nobody to contact (`result.nothing_to_send`, or a "skip" answer: `result.skipped`) shows
   **"Nothing to send"** + the reason + "0 sent" (`nothingSentOf` in `view.ts`, state `empty`), never "Done" with the
   plan's number. Same on every channel page, the Dashboard grid and the board (Stopped lane).
+- **A campaign that ran out of new companies moves to a new target group by itself** (Brain, `brain/CLAUDE.md` "A new
+  target group ..."): its Find companies cell says "old group used up, now: <cities> · <industries>"; later batches
+  going on with that group say "now: …" (`newGroupOf`). The campaign keeps its name.
 - Layout uses container queries (`@container`), because the side menu changes the width. The board never scrolls sideways.
 
 ## Tools pages layout (2026-12-21)

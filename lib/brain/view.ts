@@ -116,6 +116,8 @@ export type TaskCard = {
   achieved: number | null;
   /** Companies / people search: how many of `achieved` were new (the rest were found by an earlier batch); null = not said. */
   fresh: number | null;
+  /** Companies search: the Brain moved the campaign to a new target group (its old one ran out), in plain words. */
+  newGroup?: { words: string; switched: boolean } | null;
   /** A same-week call retry (the Brain's call_retry.py): round, the task it retries, window, its day, people; else null. */
   retry: RetryInfo | null;
   /** A calls task the Brain already decided retries for: who is called again and who was not reached after 3 calls. */
@@ -446,6 +448,23 @@ export function stepOf(task: Pick<BrainTaskRow, "agent" | "output_type">): Step 
  * The Brain finishes such a task "done" with 0 (result.nothing_to_send), or a person answered "skip" on its question
  * (result.skipped, the reason in last_error). Either way nothing went out, so it must never look like finished work.
  */
+/**
+ * The target group a companies search moved to (the Brain's runner_quickicp_accounts, 2026-12-28): `switched` = this
+ * batch found the old group used up and moved by itself; else a later batch going on with an earlier batch's new group
+ * (`carried_from`). "Chennai, Coimbatore · Auto Parts". null = the plan's own group.
+ */
+export function newGroupOf(result: Record<string, unknown>): { words: string; switched: boolean } | null {
+  const rec = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "") : []);
+  const switched = rec(result.switched);
+  const group = switched ? rec(switched.to) : typeof result.carried_from === "string" ? rec(rec(result.group)?.payload) : null;
+  if (!group) return null;
+  // Prospeo names cities "Chennai, Tamil Nadu, India": the first part is enough for a person.
+  const cities = [...new Set(list(group.locations).map((l) => l.split(",")[0].trim()))];
+  const words = [cities.join(", "), list(group.industries).join(", ")].filter(Boolean).join(" · ");
+  return words ? { words, switched: !!switched } : null;
+}
+
 export function nothingSentOf(
   task: Pick<BrainTaskRow, "agent" | "output_type" | "status" | "last_error" | "achieved_number">,
   result: Record<string, unknown>
@@ -739,6 +758,7 @@ export function buildExecutionView(input: {
       targetText: str(order.target),
       achieved,
       fresh: num(result.bought),
+      newGroup: newGroupOf(result),
       retry: retryOf(order),
       retryNext: retryNextOf(result),
       target,

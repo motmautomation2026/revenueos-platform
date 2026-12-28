@@ -131,10 +131,11 @@ class RealAccountsTools(LoopTools):
                             "company judge. data/quickicp_payload.json is never used by a run.")
         return judge_companies(companies, payload=self.payload, context=self.context())
 
-    def adjust(self, work_order: dict, log: list[dict], summary: dict, shortfall: int) -> tuple[str, CompanyPayload]:
-        """New filters from the brain (LLM, with the run's context) + Prospeo exact names."""
+    def adjust(self, work_order: dict, log: list[dict], summary: dict, shortfall: int,
+               switch: bool = False) -> tuple[str, CompanyPayload]:
+        """New filters from the brain (LLM, with the run's context) + Prospeo exact names. switch: a NEW group."""
         from company_loop import brain_adjust, resolve_payload
-        adjust = brain_adjust(work_order, log, summary, shortfall, context=self.context())
+        adjust = brain_adjust(work_order, log, summary, shortfall, context=self.context(), switch=switch)
         payload = resolve_payload(adjust, work_order, shortfall, previous_payload(log))
         return described(adjust.explanation, payload), payload
 
@@ -208,8 +209,9 @@ class FakeAccountsTools(LoopTools):
                                      "score": 90 if c.get("INDUSTRY") == "good" else 10,
                                      "reason": "fake", "checked_by": "llm"}} for c in companies]
 
-    def adjust(self, work_order, log, summary, shortfall):
-        self.calls["adjust"] += 1   # a new industry each time: a repeated search is refused (LedgeredTools.adjust)
+    def adjust(self, work_order, log, summary, shortfall, switch=False):
+        self.calls["adjust"] += 1
+        self.calls["switch"] = self.calls.get("switch", 0) + (1 if switch else 0)   # a new industry each time: a repeated search is refused (LedgeredTools.adjust)
         return "fake adjust", CompanyPayload(industries=[f"adjusted{self.calls['adjust']}"], locations=["Delhi, India"],
                                              company_size=["201-500"], company_count=request_size(shortfall),
                                              coveredpages=0)
@@ -255,14 +257,18 @@ class LedgeredTools(LoopTools):
         done = [{"payload": e["payload"], "week_task": e["week_task"]} for e in self.earlier] + [
             e for e in log if e.get("payload") or e.get("repeat_of")]
 
+        switch = bool(self.progress.get("switched"))
+
         def call():
-            explanation, payload = self.inner.adjust(work_order, done, summary, shortfall)
+            # Only a switching round passes the flag, so a runner's tools without it keep working unchanged.
+            explanation, payload = (self.inner.adjust(work_order, done, summary, shortfall, switch=True) if switch
+                                    else self.inner.adjust(work_order, done, summary, shortfall))
             twin = next((e for e in done if same_filters(e.get("payload") or e.get("repeat_of"), payload.model_dump())), None)
             if twin:
                 raise ToolError("The wider search the brain designed repeats one already done"
                                 + (f" by {twin['week_task']}" if twin.get("week_task") else "")
                                 + ": it would only return the same companies.")
-            return {"explanation": explanation, "payload": payload.model_dump()}
+            return {"explanation": explanation, "payload": payload.model_dump(), "switch": switch}
         out = self.ctx.free_call("adjust", call, seq=self.ctx.next_seq("adjust"))
         return out["explanation"], CompanyPayload.model_validate(out["payload"])
 
@@ -379,6 +385,61 @@ def goal_text(task: dict, achieved: int, target: int, rounds: int, new: int, ear
             False)
 
 
+# ================= A NEW GROUP WHEN THIS ONE IS USED UP (2026-12-28) =================
+
+SWITCH_BELOW = 0.25   # a campaign search that found fewer new companies than this share of the shortfall is used up
+
+
+def should_switch(new: int, shortfall: int, campaign: bool, switched) -> bool:
+    """
+    Owner's decision 2026-12-28 (live QuickICP Main batch 3: Auto Components 19 new of 401 needed, Pharma 11 of 32):
+    a campaign whose rounds found fewer than 25% of the shortfall moves to a NEW group close to it by itself (once per
+    task), instead of a person answering "continue" every week. Task-list plans never switch.
+    """
+    return bool(campaign) and not switched and shortfall > 0 and new < SWITCH_BELOW * shortfall
+
+
+def group_words(payload: dict | None) -> str:
+    """'Chennai, Coimbatore | Auto Parts' (cities | industries), for the note and the platform."""
+    p = payload or {}
+    return f"{', '.join(p.get('locations') or [])} | {', '.join(p.get('industries') or [])}"
+
+
+def switch_result(state: LoopState, switched: dict) -> dict | None:
+    """From / to groups and the new companies the new group brought; None when no search of the new group ran."""
+    rounds = [e for e in state.log if e.get("payload") and e.get("round", 0) > switched["round"]]
+    if not rounds:
+        return None
+    keep = lambda p: {k: (p or {}).get(k) for k in ("industries", "locations", "company_size")}
+    return {"from": keep(switched["from"]), "to": keep(rounds[-1]["payload"]),
+            "new": count_passed(state.all_judged) - switched["before"]}
+
+
+def group_to_carry(state: LoopState | None, switched: dict | None, carried: dict | None) -> dict | None:
+    """
+    The group this campaign's next week starts from (result 'group'): the latest search, at its next page, when this
+    task switched or itself started from a carried group. None = the next week builds the plan's own group again.
+    """
+    if not (switched or carried) or state is None or state.payload is None:
+        return None
+    p = state.payload.model_dump()
+    return {"payload": {**p, "coveredpages": state.covered}, "full": state.received >= (p.get("company_count") or 0)}
+
+
+def carried_group(ctx: RunnerContext) -> dict | None:
+    """The group the latest earlier week of THIS campaign moved to (its result 'group'); None = the plan's own."""
+    mine, week = (ctx.task["work_order"].get("campaign") or {}).get("id"), week_of(ctx.task["task_id"])
+    if not mine or not week:
+        return None
+    found = [t for t in get_tasks(ctx.run["id"])
+             if t["output_type"] == "accounts" and (week_of(t["task_id"]) or week) < week
+             and (t["work_order"].get("campaign") or {}).get("id") == mine and (t.get("result") or {}).get("group")]
+    if not found:
+        return None
+    latest = max(found, key=lambda t: week_of(t["task_id"]))
+    return {"week_task": latest["task_id"], **latest["result"]["group"]}
+
+
 def run_quickicp_accounts(ctx: RunnerContext, tools) -> RunnerResult:
     """One call of the accounts runner. Returns done / waiting / stopped / failed (or dry)."""
     task, customer = ctx.task, ctx.run["customer"]
@@ -394,10 +455,13 @@ def run_quickicp_accounts(ctx: RunnerContext, tools) -> RunnerResult:
                                         "answer its paid_call_unknown decision first.")
 
     # 1-2. payload and reuse check (FREE, done once, then reused)
-    payload = CompanyPayload.model_validate(
-        ctx.free_call("payload", lambda: tools.build_payload(task["work_order"]).model_dump()))
-    tools.save_payload(payload)
     campaign = bool(task["work_order"].get("campaign"))      # task-list plans keep the old reuse (no filter)
+    # An earlier week moved this campaign to a new group: start there, at its next page (never the used-up group).
+    carried = carried_group(ctx) if campaign else None
+    payload = CompanyPayload.model_validate(
+        ctx.free_call("payload", lambda: dict(carried["payload"]) if carried
+                      else tools.build_payload(task["work_order"]).model_dump()))
+    tools.save_payload(payload)
     reuse = ctx.free_call("reuse", lambda: reuse_check(
         tools, customer, payload.industries if campaign else None,
         other_campaign_ids(ctx) if campaign else set()), tool="supabase")
@@ -422,7 +486,8 @@ def run_quickicp_accounts(ctx: RunnerContext, tools) -> RunnerResult:
     # Progress and loop state from the latest snapshot
     snapshots = [row for row in ctx.steps("state") if row["status"] == "done"]
     last = snapshots[-1]["output"] if snapshots else {}
-    progress = {"consumed": list(last.get("consumed", [])), "mores": last.get("mores", 0)}
+    progress = {"consumed": list(last.get("consumed", [])), "mores": last.get("mores", 0),
+                "switched": last.get("switched")}
     state = LoopState.from_json(last["loop"]) if last.get("loop") else None
     earlier = earlier_searches(ctx)
     ledgered = LedgeredTools(tools, ctx, progress, earlier)
@@ -475,19 +540,29 @@ def run_quickicp_accounts(ctx: RunnerContext, tools) -> RunnerResult:
         if not state.log:
             try:
                 run_round(0, "initial", payload.model_copy(update={"company_count": request_size(shortfall),
-                                                                   "coveredpages": 0}),
+                                                                   "coveredpages": payload.coveredpages}),
                           state, f"Initial search for the shortfall of {shortfall}", ledgered)
             except ToolError as error:
                 ledgered.save_snapshot(None if not state.log else state)
                 return RunnerResult.failed(str(error))
 
         while True:
-            rounds_allowed = MAX_EXTRA_ROUNDS * (1 + progress["mores"])
+            rounds_allowed = MAX_EXTRA_ROUNDS * (1 + progress["mores"] + (1 if progress["switched"] else 0))
             if count_passed(state.all_judged) < shortfall and state.rounds < rounds_allowed:
                 run_extra_rounds(state, rounds_allowed - state.rounds, ledgered)
                 ledgered.save_snapshot(state)
             if count_passed(state.all_judged) >= shortfall:
                 break
+
+            # 5a. the group is used up: a new group close to it, by itself, once (should_switch)
+            found = count_passed(state.all_judged)
+            if should_switch(found, shortfall, campaign, progress["switched"]):
+                progress["switched"] = {"round": state.rounds, "before": found, "from": previous_payload(state.log)}
+                state.received, state.last_passed = 0, 0          # the next round designs a new search
+                ledgered.save_snapshot(state)
+                continue
+            if progress["switched"] and found > progress["switched"]["before"]:
+                break   # the new group brought companies: go on with them, nobody is asked
 
             # 5. goal check: still short after the allowed rounds
             decision = latest_unconsumed(ctx, GOAL_KINDS, progress["consumed"])
@@ -497,6 +572,9 @@ def run_quickicp_accounts(ctx: RunnerContext, tools) -> RunnerResult:
                 ledgered.save_snapshot(state)
                 text, ran_out = goal_text(task, achieved, target, state.rounds + 1, count_passed(state.all_judged),
                                           earlier, kind == "goal_check_final")
+                tried = switch_result(state, progress["switched"]) if progress["switched"] else None
+                if tried:
+                    text = f"A new group was tried too ({group_words(tried['to'])}) and found nothing new. " + text
                 return RunnerResult.waiting(kind, {
                     "text": text,
                     "achieved": achieved, "target": target, "used_up": ran_out,
@@ -519,6 +597,16 @@ def run_quickicp_accounts(ctx: RunnerContext, tools) -> RunnerResult:
                                shortfall=max(0, target - achieved), searches=len(ctx.steps("search")),
                                skipped_other_segment=reuse.get("skipped_other_segment", 0),
                                skipped_other_campaign=reuse.get("skipped_other_campaign", 0))
+    switched = switch_result(state, progress["switched"]) if state and progress.get("switched") else None
+    group = group_to_carry(state, switched, carried)
+    if switched:
+        output["switched"] = switched
+    if group:
+        output["group"] = group
+    if carried:
+        output["carried_from"] = carried["week_task"]
+    continued = "continued by itself: new group" if switched and switched["new"] > 0 else "continued by a human"
     note = (f"{achieved} of {target}: {reuse['passed']} reused, {len(new_passed)} new"
-            + (f", short by {target - achieved} (continued by a human)" if achieved < target else ""))
+            + (f", short by {target - achieved} ({continued})" if achieved < target else "")
+            + (f"; the old group ran out, now searching {group_words(switched['to'])}" if switched else ""))
     return RunnerResult.done(achieved, target, output, note)

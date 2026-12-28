@@ -143,9 +143,10 @@ class LoopTools:
         """The company judge (LLM only for industries not yet in the map)."""
         return judge_companies(companies)
 
-    def adjust(self, work_order: dict, log: list[dict], summary: dict, shortfall: int) -> tuple[str, CompanyPayload]:
-        """New filters from the brain (LLM) + Prospeo exact names -> (explanation, payload)."""
-        adjust = brain_adjust(work_order, log, summary, shortfall)
+    def adjust(self, work_order: dict, log: list[dict], summary: dict, shortfall: int,
+               switch: bool = False) -> tuple[str, CompanyPayload]:
+        """New filters from the brain (LLM) + Prospeo exact names -> (explanation, payload). switch: a NEW group."""
+        adjust = brain_adjust(work_order, log, summary, shortfall, switch=switch)
         payload = resolve_payload(adjust, work_order, shortfall, previous_payload(log))
         return described(adjust.explanation, payload), payload
 
@@ -208,24 +209,39 @@ def rejection_summary(judged: list[dict]) -> dict:
 
 # ================= BRAIN ADJUSTS THE SEARCH (LLM) =================
 
+SWITCH_RULES = (
+    "Design a NEW target group: the campaign's group is USED UP (its searches return almost no companies we do "
+    "not already have). Rules:\n"
+    "- Stay inside the customer's priority segments (P1 first, then P2) and its target country.\n"
+    "- Close to the old group: new cities the searches below never used (other cities or states of the same "
+    "country), and/or neighbouring industries of the same priority segments. Prefer new cities first.\n"
+    "- Never a combination of industries + cities already searched (listed below).\n"
+    "- Keep the company size exactly as before.\n"
+    "- location_keywords must be plain city or state names.\n"
+    "- Explain the new group in one sentence a non-technical owner understands.\n\n")
+
+
 def brain_adjust(work_order: dict, log: list[dict], summary: dict, shortfall: int,
-                 context: dict | None = None) -> SearchAdjustment:
+                 context: dict | None = None, switch: bool = False) -> SearchAdjustment:
     """
     Ask the brain for new filters, used only when the current search is exhausted.
     context: company_context of the run (orchestrator); None = the CLI files.
+    switch: the campaign's whole group is used up -> a NEW group close to it (runner_quickicp_accounts.should_switch).
     """
-    previous_searches = [entry["payload"] for entry in log if entry.get("payload")]
+    previous_searches = [entry.get("payload") or entry.get("repeat_of") for entry in log
+                         if entry.get("payload") or entry.get("repeat_of")]
     prompt = (
         "You are the Master Agent of MOTM Revenue OS. The current company search has run out of "
         f"good results. We still need {shortfall} more companies that pass the judge.\n"
-        "Design a NEW search. Rules:\n"
-        "- Stay inside the customer's priority segments (P1 first, then P2) and the work order's regions.\n"
-        "- Do not repeat industries that mostly failed. Keep what worked, and add adjacent industries "
-        "or more cities inside the same regions, so the search returns NEW companies.\n"
-        "- Only widen company size if many companies failed for being too small.\n"
-        "- location_keywords must be plain city or state names.\n"
-        "- Explain the change in one or two sentences.\n\n"
-        "Customer:\n" + json.dumps(context if context is not None else company_context(), ensure_ascii=False)
+        + (SWITCH_RULES if switch else
+           "Design a NEW search. Rules:\n"
+           "- Stay inside the customer's priority segments (P1 first, then P2) and the work order's regions.\n"
+           "- Do not repeat industries that mostly failed. Keep what worked, and add adjacent industries "
+           "or more cities inside the same regions, so the search returns NEW companies.\n"
+           "- Only widen company size if many companies failed for being too small.\n"
+           "- location_keywords must be plain city or state names.\n"
+           "- Explain the change in one or two sentences.\n\n")
+        + "Customer:\n" + json.dumps(context if context is not None else company_context(), ensure_ascii=False)
         + "\n\nWork order:\n" + json.dumps(work_order, ensure_ascii=False)
         + "\n\nResults so far:\n" + json.dumps(summary, ensure_ascii=False)
         + "\n\nSearches already done:\n" + json.dumps(previous_searches, ensure_ascii=False)

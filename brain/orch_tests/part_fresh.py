@@ -66,6 +66,24 @@ def selftest_fresh_search() -> bool:
         payload = CompanyPayload(**{**auto, "locations": ["Pune, India"]})
         expect("F1 the note always names what is really searched",
                company_loop.described("Added Noida.", payload) == "Added Noida. Searching: Pune, India | Automotive.")
+        expect("F1 switch: a campaign whose rounds found under 25% of the shortfall, once; never a task-list plan",
+               acc.should_switch(19, 401, True, None) and not acc.should_switch(135, 240, True, None)
+               and not acc.should_switch(0, 10, True, {"round": 1}) and not acc.should_switch(0, 10, False, None)
+               and not acc.should_switch(0, 0, True, None))
+        state = company_loop.LoopState(work_order={}, target=10, log=[
+            {"round": 0, "payload": auto}, {"round": 1, "error": "x"},
+            {"round": 2, "payload": {**auto, "locations": ["Chennai, India"], "industries": ["Auto Parts"]}}])
+        state.all_judged = [{"validation": {"status": "pass"}}] * 5
+        state.payload, state.covered, state.received = CompanyPayload(**{**auto, "company_count": 25}), 1, 25
+        moved = acc.switch_result(state, {"round": 1, "before": 2, "from": auto})
+        expect("F1 switch result: from / to groups and the new companies after the switch; none when nothing ran",
+               moved["to"]["locations"] == ["Chennai, India"] and moved["from"]["industries"] == ["Automotive"]
+               and moved["new"] == 3 and acc.switch_result(state, {"round": 2, "before": 0, "from": auto}) is None
+               and acc.group_words(moved["to"]) == "Chennai, India | Auto Parts")
+        carry = acc.group_to_carry(state, moved, None)
+        expect("F1 the next week carries the latest group at its next page; nothing to carry without a switch",
+               carry["payload"]["coveredpages"] == 1 and carry["full"] is True
+               and acc.group_to_carry(state, None, None) is None)
 
         # F2. week 2 of a campaign whose week 1 search came back short: no repeat search, a guarded wider search,
         #     the plain question, then a really new search finds new companies.
@@ -89,8 +107,9 @@ def selftest_fresh_search() -> bool:
                 return [{**c, "validation": {"status": "pass", "score": 90, "reason": "fake", "checked_by": "llm"}}
                         for c in companies]
 
-            def adjust(self, work_order, log, summary, shortfall):
+            def adjust(self, work_order, log, summary, shortfall, switch=False):
                 self.calls["adjust"] += 1
+                self.calls["switch"] = self.calls.get("switch", 0) + (1 if switch else 0)
                 self.adjust_logs.append(log)
                 industry = self.adjust_to.pop(0) if self.adjust_to else "good"
                 return "fake adjust", CompanyPayload(industries=[industry], locations=["Delhi, India"],
@@ -99,7 +118,7 @@ def selftest_fresh_search() -> bool:
 
         proof = {"approved_at": "2026-10-09T08:00:00+00:00", "approved_by": "Test Person", "answer": "yes",
                  "overridden": False, "override_reason": None, "validation_errors_at_approval": [],
-                 "work_orders_count": 2, "work_orders_sha256": "x" * 64, "month_plan_sha256": "y" * 64,
+                 "work_orders_count": 3, "work_orders_sha256": "x" * 64, "month_plan_sha256": "y" * 64,
                  "revenue_analysis_sha256": "z" * 64}
         campaign = {"id": "C1", "name": "Auto Components"}
 
@@ -108,7 +127,8 @@ def selftest_fresh_search() -> bool:
                     "task_type": "data_build", "week": 1, "depends_on": deps, "target": target,
                     "instructions": ["test"], "campaign": campaign}
         month = "2029-03"
-        run, _ = load_run(customer, month, [wo("W1-C1-ACC", "5 accounts", []), wo("W2-C1-ACC", "6 accounts", ["W1-C1-ACC"])],
+        run, _ = load_run(customer, month, [wo("W1-C1-ACC", "5 accounts", []), wo("W2-C1-ACC", "6 accounts", ["W1-C1-ACC"]),
+                                            wo("W3-C1-ACC", "10 accounts", ["W2-C1-ACC"])],
                           {"month": "Month 1", "revenue_analysis": {}}, {}, True, proof)
         runs.append(run)
         task_of = lambda tid: next(t for t in get_tasks(run["id"]) if t["task_id"] == tid)
@@ -125,7 +145,7 @@ def selftest_fresh_search() -> bool:
 
         week1_ids = {f"m{i}.test": 500 + i for i in (1, 2, 3)}
         week2 = Market(existing=[{**FakeAccountsTools.company(d, True), "_id": i} for d, i in week1_ids.items()],
-                       adjust_to=["good", "wider"])        # 1st wider search = a repeat (refused), 2nd = really new
+                       adjust_to=["good", "wider"])        # 1st wider search = a repeat (refused), then a new group
         WIRED_RUNNERS["quickicp_accounts"] = (saved["quickicp_accounts"][0], lambda ctx: week2)
         cmd_run(customer, month)
         first = [p for p in week2.searched if p["industries"] == ["good"]]
@@ -135,17 +155,35 @@ def selftest_fresh_search() -> bool:
                not first and log0.get("strategy") == "skipped" and "W1-C1-ACC" in log0.get("explanation", ""))
         expect("F2 week 2: the brain's wider search sees week 1's search, and a repeat of it is never sent",
                week2.adjust_logs and any(e.get("week_task") == "W1-C1-ACC" for e in week2.adjust_logs[0])
-               and week2.calls["search"] == 0)
-        question = open_q("W2-C1-ACC")
-        expect("F2 week 2: the question says plainly that the campaign's search has run out (used_up)",
-               len(question) == 1 and question[0]["kind"] == "goal_check" and question[0]["question"]["used_up"] is True
-               and "has run out" in question[0]["question"]["text"])
-        cmd_answer(customer, question[0]["id"], "more", "try wider")
-        cmd_run(customer, month)
-        w2 = task_of("W2-C1-ACC")
-        expect("F2 'more': a really new search (another industry) finds 4 new companies -> done, 3 reused + 4 new",
-               w2["status"] == "done" and w2["achieved_number"] == 7 and (w2["result"] or {}).get("bought") == 4
                and [p["industries"] for p in week2.searched] == [["wider"]])
+        w2 = task_of("W2-C1-ACC")
+        result2 = w2["result"] or {}
+        expect("F2 week 2: the group is used up (0 new) -> the brain moves to a new group BY ITSELF, no question; "
+               "it finds 4 new companies -> done, 3 reused + 4 new",
+               not open_q("W2-C1-ACC") and week2.calls.get("switch") == 1
+               and w2["status"] == "done" and w2["achieved_number"] == 7 and result2.get("bought") == 4
+               and [p["industries"] for p in week2.searched] == [["wider"]])
+        expect("F2 week 2: the result says from / to, carries the new group, and the note says it plainly",
+               result2.get("switched", {}).get("to", {}).get("industries") == ["wider"]
+               and result2["switched"]["new"] == 4 and result2.get("group", {}).get("payload", {}).get("industries")
+               == ["wider"] and "now searching Delhi, India | wider" in result2.get("note", ""))
+
+        # F2b. week 3 starts from week 2's group (never the used-up plan group); when the new group is used up too
+        #      and another new group finds nothing, a person is asked, and the question says a new group was tried.
+        week3 = Market(adjust_to=["good", "nowhere"])
+        WIRED_RUNNERS["quickicp_accounts"] = (saved["quickicp_accounts"][0], lambda ctx: week3)
+        cmd_run(customer, month)
+        w3 = task_of("W3-C1-ACC")
+        payload_steps = [s for s in get_steps(w3["id"]) if s["step"] == "payload" and s["status"] == "done"]
+        expect("F2b week 3: its search starts from week 2's new group at the next page (no keywords built)",
+               week3.calls["build_payload"] == 0 and payload_steps
+               and payload_steps[-1]["output"]["industries"] == ["wider"] and payload_steps[-1]["output"]["coveredpages"] == 1)
+        question = open_q("W3-C1-ACC")
+        expect("F2b week 3: everything used up -> one switch, then the plain question naming the group tried",
+               week3.calls.get("switch", 0) >= 1 and len(question) == 1 and question[0]["kind"] == "goal_check"
+               and question[0]["question"]["used_up"] is True
+               and "A new group was tried too (Delhi, India | nowhere)" in question[0]["question"]["text"]
+               and "has run out" in question[0]["question"]["text"])
 
         # F3. nobody this channel can reach: done with 0, the reason as the note, no question
         runner_calls.reuse_approval = lambda ctx, kind, question, field_name="version": None

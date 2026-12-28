@@ -563,6 +563,29 @@ Patches only. Every sync point is a line in `PLATFORM_SYNC.txt`
 - `orch_tests/part_fresh.py` (`selftest_fresh_search`): the pure rules, a two-week campaign (skip, guarded repeat, the
   plain question, a new search after "more"), calls + WhatsApp with nobody to reach.
 
+## A new target group when a campaign's group runs out (owner's decision 2026-12-28)
+
+- Live (QuickICP Main batch 3): Auto Components found 19 new companies of 401 needed, Pharma 11 of 32; every batch
+  ended "continued by a human". The owner chose: switch BY ITSELF, close to the old group, then tell.
+- **When** (`runner_quickicp_accounts.should_switch`, `SWITCH_BELOW` 0.25): a campaign accounts task whose rounds found
+  fewer new companies than 25% of its shortfall, after the normal rounds, once per task (`progress.switched` =
+  round, companies before, the old search; in the state snapshot). Task-list plans never switch.
+- **How**: the next `MAX_EXTRA_ROUNDS` rounds are `adjust` rounds with `switch=True` (`company_loop.SWITCH_RULES`):
+  inside the customer's priority segments and target country, new cities first and/or neighbouring industries, the
+  same company size, never a group already searched (the repeat guard still refuses one). The judge still checks
+  every company against the ICP. The adjust step's output says `switch: true`.
+- **Then**: the new group found something -> done with what it has, no question (note "continued by itself: new
+  group; the old group ran out, now searching <cities> | <industries>"). Nothing new -> the goal question as before,
+  starting "A new group was tried too (...) and found nothing new."
+- **Result**: `switched` = {from, to (industries, locations, company_size), new}; `group` = {payload at its next page
+  (`coveredpages` = pages done), full} whenever the task switched or carried a group; `carried_from`.
+- **Next weeks start from the new group** (`carried_group`): the latest earlier accounts task of the same campaign with
+  `result.group` gives the payload step (no keywords built) and its next page (the initial round keeps `coveredpages`).
+  A used-up carried search is skipped as before. Reuse filters by the carried group's industries.
+- Display: the platform's Find companies cell adds "old group used up, now: Chennai, Coimbatore · Auto Parts"
+  (`view.ts newGroupOf`, `work.ts lineOf`). Tests: `orch_tests/part_fresh.py` F1 (pure), F2 (switch by itself), F2b
+  (carried + the question after a failed switch).
+
 ## Same-week call retries (2026-12-26, behind CALL_RETRIES, default off)
 
 - **The calling tool never re-dials** (a no-answer is final there), so the brain does (`call_retry.py`, from
