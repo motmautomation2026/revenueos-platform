@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 import { requireProject } from "@/lib/auth";
 import { addProjectMemberByEmail, removeProjectMember, type ProjectRole } from "@/lib/project-access";
 
@@ -11,16 +12,29 @@ async function requireOwner(projectId: unknown) {
   return project.owner_id === user.id ? { user, project } : null;
 }
 
-export async function giveAccess(projectId: unknown, email: unknown, role: unknown): Promise<{ error?: string }> {
+async function siteOrigin() {
+  const h = await headers();
+  const origin = h.get("origin");
+  if (origin) return origin;
+  const host = h.get("x-forwarded-host") ?? h.get("host");
+  const proto = h.get("x-forwarded-proto") ?? "http";
+  return `${proto}://${host}`;
+}
+
+export async function giveAccess(
+  projectId: unknown,
+  email: unknown,
+  role: unknown
+): Promise<{ error?: string; inviteLink?: string }> {
   const ctx = await requireOwner(projectId);
   if (!ctx) return { error: "Only the project owner can manage access." };
   if (typeof email !== "string") return { error: "Enter an email address." };
   const memberRole: ProjectRole = role === "client" ? "client" : "salesperson";
 
-  const result = await addProjectMemberByEmail(ctx.project.id, ctx.user.id, email, memberRole);
+  const result = await addProjectMemberByEmail(ctx.project.id, ctx.user.id, email, memberRole, await siteOrigin());
   if (!result.ok) return { error: result.error };
   revalidatePath(`/projects/${ctx.project.id}/access`);
-  return {};
+  return result.inviteLink ? { inviteLink: result.inviteLink } : {};
 }
 
 export async function revokeAccess(projectId: unknown, userId: unknown): Promise<{ error?: string }> {

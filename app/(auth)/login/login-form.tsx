@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
@@ -80,9 +79,7 @@ function PasswordLogin({ linkError, next, onForgot }: { linkError: boolean; next
             >
               Forgot password?
             </button>
-            <Link href="/signup" className="underline-offset-4 hover:underline">
-              Create an account
-            </Link>
+            <span className="text-muted-foreground">No account? Ask your admin for an invite.</span>
           </div>
         </form>
       </CardContent>

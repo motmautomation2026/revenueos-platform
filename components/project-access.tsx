@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { UserPlus, X } from "lucide-react";
+import { Copy, UserPlus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,18 +30,21 @@ export function ProjectAccess({ projectId, members }: { projectId: string; membe
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<ProjectRole>("salesperson");
   const [error, setError] = useState<string | null>(null);
+  const [invite, setInvite] = useState<{ email: string; link: string } | null>(null);
   const [adding, startAdd] = useTransition();
   const [removingId, setRemovingId] = useState<string | null>(null);
 
   const add = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setInvite(null);
     startAdd(async () => {
       const result = await giveAccess(projectId, email, role);
       if (result.error) {
         setError(result.error);
         return;
       }
+      if (result.inviteLink) setInvite({ email: email.trim(), link: result.inviteLink });
       toast.success(
         role === "client"
           ? `${email.trim()} can now view the CRM (read-only).`
@@ -72,7 +75,8 @@ export function ProjectAccess({ projectId, members }: { projectId: string; membe
       <div>
         <h2 className="text-lg font-semibold">Access</h2>
         <p className="text-sm text-muted-foreground">
-          Give someone access by their RevenueOS email (they must already have an account). A{" "}
+          Give someone access by their email. Nobody can sign up by themselves: if the person has no account yet,
+          you get a link to send them so they can set their password. A{" "}
           <strong className="font-medium text-foreground">salesperson</strong> can open and work on this project just
           like you, including its CRM. A <strong className="font-medium text-foreground">client</strong> can only open
           the CRM for this project, and only to view — they cannot change anything.
@@ -82,7 +86,7 @@ export function ProjectAccess({ projectId, members }: { projectId: string; membe
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Give access</CardTitle>
-          <CardDescription>Enter the person&apos;s RevenueOS email and choose their role.</CardDescription>
+          <CardDescription>Enter the person&apos;s email and choose their role.</CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={add} className="flex flex-col gap-2 sm:flex-row" noValidate>
@@ -116,6 +120,37 @@ export function ProjectAccess({ projectId, members }: { projectId: string; membe
             <p role="alert" className="mt-2 text-sm text-destructive">
               {error}
             </p>
+          )}
+          {invite && (
+            <div className="mt-3 grid gap-2 rounded-lg border bg-muted/40 p-3 text-sm">
+              <p>
+                Send this link to <strong className="font-medium">{invite.email}</strong> (by WhatsApp or email). It
+                lets them set their password, works once, and expires after about an hour. If it expires, give access
+                again here to get a new link.
+              </p>
+              <div className="flex gap-2">
+                <Input
+                  readOnly
+                  value={invite.link}
+                  aria-label="Link to set their password"
+                  className="flex-1 font-mono text-xs"
+                  onFocus={(e) => e.target.select()}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(invite.link).then(
+                      () => toast.success("Link copied."),
+                      () => toast.error("Could not copy. Select the link and copy it.")
+                    );
+                  }}
+                >
+                  <Copy aria-hidden />
+                  Copy
+                </Button>
+              </div>
+            </div>
           )}
         </CardContent>
       </Card>

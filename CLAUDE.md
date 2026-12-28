@@ -265,3 +265,17 @@ repo, no patch sync): edit it directly.
   tool-work `countsOf`); the Dashboard cell says "20 of 20 called · 4 called again". On the Calls page a retry row sits
   under the version it retries ("Retry 1 · … · Retry 1 of 2 · Tue 22 Dec, 4–7 pm · 3 people not reached"), and the row
   before it says "3 called again (call 2 of 3)" / "1 not reached after 3 calls". Tests: `tests/brain-call-retry.test.ts`.
+
+## Accounts by invitation only (2026-12-28)
+
+- Two throwaway-email accounts (guerrillamailblock.com) signed up by themselves and used the paid landing-page AI.
+  **Nobody signs up by themselves any more**: `/signup` only says "Accounts are by invitation", the login page has no
+  "Create an account" link, and there is no sign-up action.
+- **Invite** = the project's Access page (owner only): an email with no account gets one there
+  (`addProjectMemberByEmail`, Supabase admin `generateLink` type `invite`, works with public sign-up OFF) and the owner
+  gets a one-time link to send (`lib/invite-link.ts`: our `/auth/callback?token_hash=…&type=invite&next=/reset-password`,
+  no email template needed; expires with Supabase's link time, ~1 h). Someone with an account who never logged in gets a
+  fresh `recovery` link when access is given again.
+- The real door is Supabase's "Allow new users to sign up" switch (the public API can be called without our pages):
+  it must stay OFF. The landing / pSEO / email tool login pages still show a sign-up form (their code); with the switch
+  off it just fails. Their server `admin.createUser` (platform integration) is not affected.

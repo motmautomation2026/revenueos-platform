@@ -8,7 +8,6 @@ import {
   forgotPasswordSchema,
   loginSchema,
   newPasswordSchema,
-  signupSchema,
 } from "@/lib/validation";
 
 export type ActionResult = { ok: true; message?: string } | { ok: false; error: string };
@@ -24,30 +23,8 @@ async function siteOrigin() {
   return `${proto}://${host}`;
 }
 
-export async function signUp(input: unknown): Promise<ActionResult> {
-  const parsed = signupSchema.safeParse(input);
-  if (!parsed.success) return INVALID;
-  const { fullName, email, password } = parsed.data;
-
-  const supabase = await createClient();
-  const { data, error } = await supabase.auth.signUp({
-    email,
-    password,
-    options: {
-      data: { full_name: fullName },
-      emailRedirectTo: `${await siteOrigin()}/auth/callback?next=/projects`,
-    },
-  });
-  if (error) return { ok: false, error: error.message };
-
-  // Email confirmation is switched off in Supabase: the user is already signed in.
-  if (data.session) redirect("/projects");
-
-  return {
-    ok: true,
-    message: `We sent a confirmation link to ${email}. Open it to finish signing up.`,
-  };
-}
+// No sign-up action: accounts are by invitation only (2026-12-28). A project owner adds a person on the
+// project's Access page and sends them the set-a-password link (lib/project-access.ts addProjectMemberByEmail).
 
 export async function logIn(input: unknown, next?: unknown): Promise<ActionResult> {
   const parsed = loginSchema.safeParse(input);

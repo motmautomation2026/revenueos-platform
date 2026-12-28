@@ -1,6 +1,7 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { TABLES } from "@/lib/supabase/tables";
+import { inviteLink } from "@/lib/invite-link";
 
 // Who may work on a project besides its owner: the salespeople the admin has given access to
 // (revenueos_project_members, migration 0014). A member has the same full access as the owner.
@@ -59,7 +60,9 @@ export async function loadProjectMembers(projectId: string): Promise<ProjectMemb
 }
 
 /**
- * Gives an existing RevenueOS account access to the project by email.
+ * Gives a person access to the project by email. Sign-up is by invitation only: a person with no
+ * RevenueOS account gets one now, and `inviteLink` is the one-time link the owner sends them to set a
+ * password. A person who has an account but never logged in gets a fresh link (the old one may have expired).
  * `role` decides what kind of access: a salesperson gets the project + its CRM workspace (full),
  * a client gets the CRM workspace only, read-only.
  */
@@ -67,10 +70,12 @@ export async function addProjectMemberByEmail(
   projectId: string,
   ownerId: string,
   email: string,
-  role: ProjectRole
-): Promise<Result> {
+  role: ProjectRole,
+  origin: string
+): Promise<{ ok: true; inviteLink?: string } | { ok: false; error: string }> {
   const clean = email.trim().toLowerCase();
   if (!clean) return { ok: false, error: "Enter an email address." };
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return { ok: false, error: "Enter a valid email address." };
 
   const admin = createAdminClient();
   const { data: profile } = await admin
@@ -78,14 +83,29 @@ export async function addProjectMemberByEmail(
     .select("id")
     .ilike("email", clean)
     .maybeSingle<{ id: string }>();
-  if (!profile) return { ok: false, error: "No RevenueOS account has that email. The person must sign up first." };
-  if (profile.id === ownerId) return { ok: false, error: "That is the project owner, who already has access." };
+  if (profile?.id === ownerId) return { ok: false, error: "That is the project owner, who already has access." };
+
+  let userId = profile?.id;
+  let link: string | undefined;
+  if (!userId) {
+    // New person: the account is made here (works with public sign-up switched off).
+    const { data, error } = await admin.auth.admin.generateLink({ type: "invite", email: clean });
+    if (error || !data.user) return { ok: false, error: "Could not create their account. Try again." };
+    userId = data.user.id;
+    link = inviteLink(origin, data.properties.hashed_token, "invite");
+  } else {
+    const { data } = await admin.auth.admin.getUserById(userId);
+    if (data.user && !data.user.last_sign_in_at) {
+      const { data: again } = await admin.auth.admin.generateLink({ type: "recovery", email: clean });
+      if (again?.properties?.hashed_token) link = inviteLink(origin, again.properties.hashed_token, "recovery");
+    }
+  }
 
   const { error } = await admin
     .from(TABLES.projectMembers)
-    .upsert({ project_id: projectId, user_id: profile.id, added_by: ownerId, role }, { onConflict: "project_id,user_id" });
+    .upsert({ project_id: projectId, user_id: userId, added_by: ownerId, role }, { onConflict: "project_id,user_id" });
   if (error) return { ok: false, error: error.message.includes(TABLES.projectMembers) ? NOT_APPLIED : "Could not give access. Try again." };
-  return { ok: true };
+  return link ? { ok: true, inviteLink: link } : { ok: true };
 }
 
 /** Removes one member's access to the project. */
