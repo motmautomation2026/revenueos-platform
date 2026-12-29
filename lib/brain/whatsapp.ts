@@ -124,7 +124,8 @@ export async function loadWhatsApp(projectId: string): Promise<WhatsAppView> {
         .select("phone,contact_name,reply_text,message_text")
         .eq("client_reference", ref)
         .not("reply_text", "is", null)
-        .order("id", { ascending: false })
+        // Newest first. The table has no "id" column: ordering by it failed the read, so no reply was ever shown.
+        .order("sent_at", { ascending: false, nullsFirst: false })
         .limit(15),
       // Actually sent (NOT drafts/pending): status sent/delivered/read.
       msg().in("status", ["sent", "delivered", "read"]),
