@@ -259,7 +259,16 @@ function Replies({ rows }: { rows: WaInbound[] }) {
               <span className="line-clamp-4">{r.sentText}</span>
             </Bubble>
           )}
-          <Bubble>{r.text || "—"}</Bubble>
+          <Bubble>
+            {r.text?.trim() ? (
+              r.text
+            ) : (
+              // The WhatsApp tool keeps typed text only: a voice note, photo, sticker or reaction arrives empty.
+              <span className="text-muted-foreground italic">
+                Sent a voice note, photo or sticker: open WhatsApp on the sending phone to see it.
+              </span>
+            )}
+          </Bubble>
         </Chat>
       ))}
     </div>
