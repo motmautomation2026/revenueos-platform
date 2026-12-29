@@ -262,9 +262,13 @@ repo, no patch sync): edit it directly.
   `retryRound`). Card fields `retry` (round, window, day, people) and `retryNext` (who is called again, who was not
   reached after 3 calls), words in `view.ts` `retryWords` / `retryNextWords`.
 - **A person is counted once**: a retry's CRM row adds answered / interested, never "called" again (`summariseResults`,
-  tool-work `countsOf`); the Dashboard cell says "20 of 20 called · 4 called again". On the Calls page a retry row sits
-  under the version it retries ("Retry 1 · … · Retry 1 of 2 · Tue 22 Dec, 4–7 pm · 3 people not reached"), and the row
-  before it says "3 called again (call 2 of 3)" / "1 not reached after 3 calls". Tests: `tests/brain-call-retry.test.ts`.
+  tool-work `countsOf`); the Dashboard cell says "20 of 20 called · 4 called again". Tests: `tests/brain-call-retry.test.ts`.
+- **Calls page (2026-12-29)**: a retry is a "↳ Call again" row under the version it retries (never looks like a third
+  version). Before its window opens with nobody rung it is **Booked** ("Tue 29 Dec, 4–7 pm · 10 people", `retryStartsAt`),
+  then Calling / Done with its own results; the line under it says "2nd call for people who did not answer". The row
+  above only says what the call-again cannot ("1 not reached after 3 calls", too late), never "N called again". The
+  sentence box adds "Calling again: 18 people who did not answer, Tue 29 Dec, 4–7 pm" and says "first calls are done"
+  while any call-again is booked or calling.
 
 ## Accounts by invitation only (2026-12-28)
 

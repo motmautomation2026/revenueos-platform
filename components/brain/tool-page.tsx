@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowRight, ChevronRight, Hand, Info, TriangleAlert, type LucideIcon } from "lucide-react";
+import { ArrowRight, ChevronRight, CornerDownRight, Hand, Info, TriangleAlert, type LucideIcon } from "lucide-react";
 import { dateTime, number } from "@/components/brain/parts";
 import { StateIcon } from "@/components/brain/work-state";
 import type { Reply } from "@/lib/brain/replies";
@@ -346,13 +346,17 @@ function Row<T>({
 }) {
   const line = (
     <>
-      <span className="w-20 shrink-0 font-medium" title={row.idea ?? undefined}>
-        {row.card.retry
-          ? `Retry ${row.card.retry.round}`
-          : row.card.version
-            ? `Version ${row.card.version}`
-            : (ROW_NAME[row.card.step ?? ""] ?? everything)}
-      </span>
+      {row.card.retry ? (
+        // A call-again belongs to the version above it: an arrow from it, never a row that looks like a third version.
+        <span className="flex w-24 shrink-0 items-center gap-1.5 font-medium">
+          <CornerDownRight className="size-4 text-muted-foreground" aria-hidden />
+          Call again
+        </span>
+      ) : (
+        <span className="w-24 shrink-0 font-medium" title={row.idea ?? undefined}>
+          {row.card.version ? `Version ${row.card.version}` : (ROW_NAME[row.card.step ?? ""] ?? everything)}
+        </span>
+      )}
       <span className="flex min-w-36 items-center gap-1.5">
         <StateIcon state={row.state} />
         {row.label}
@@ -364,7 +368,7 @@ function Row<T>({
     </>
   );
   const layout = "flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1";
-  const tone = cn(row.state === "person" && "bg-amber-500/10", row.card.retry && "pl-8");
+  const tone = cn(row.state === "person" && "bg-amber-500/10", row.card.retry && "bg-muted/30 pl-8");
   if (!children) {
     return (
       <div className={cn("flex px-4 py-3 text-sm", tone)}>

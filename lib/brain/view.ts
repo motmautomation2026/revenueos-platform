@@ -317,22 +317,40 @@ export function weekdayDay(isoDate: string): string {
   return `${WEEKDAYS[new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay()]} ${dayMonth(isoDate)}`;
 }
 
-/** "Retry 1 of 2 · Tue 22 Dec, 4–7 pm · 2 people not reached". */
-export function retryWords(r: RetryInfo): string {
-  const when = [weekdayDay(r.day), WINDOW_TIMES[r.window] ?? r.window].filter(Boolean).join(", ");
-  return [`Retry ${r.round} of ${MAX_CALL_TRIES - 1}`, when, `${r.people} ${r.people === 1 ? "person" : "people"} not reached`]
-    .filter(Boolean)
-    .join(" · ");
+/** India-time hour each call window opens (the Brain's call_retry.WINDOWS). */
+const WINDOW_START_HOUR: Record<string, number> = { evening: 16, morning: 9 };
+
+/** When a retry's calling window opens (its day, India time); null = unknown day or window. */
+export function retryStartsAt(r: Pick<RetryInfo, "day" | "window">): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(r.day);
+  const hour = WINDOW_START_HOUR[r.window];
+  if (!m || hour == null) return null;
+  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], hour) - 5.5 * 3600_000);
+}
+
+/** "Tue 22 Dec, 4–7 pm" ("" when the day is unknown). */
+export function retryWhen(r: Pick<RetryInfo, "day" | "window">): string {
+  return [weekdayDay(r.day), WINDOW_TIMES[r.window] ?? r.window].filter(Boolean).join(", ");
+}
+
+/**
+ * The line under a call-again row: which call this is for those people, and (once it is no longer only booked) when it
+ * ran. "2nd call for people who did not answer · Tue 22 Dec, 4–7 pm". booked = its time is already the row's own line.
+ */
+export function retryWords(r: RetryInfo, booked = false): string {
+  const nth = ["1st", "2nd", "3rd"][r.round] ?? `call ${r.round + 1}`;
+  return [`${nth} call for people who did not answer`, booked ? "" : retryWhen(r)].filter(Boolean).join(" · ");
 }
 
 /**
  * What happened after these calls, for the row of the call before a retry: "2 called again (call 2 of 3) · 1 not reached
  * after 3 calls". round = the round of the task the decision is on (0 = the first call). null = nothing to say.
  */
-export function retryNextWords(n: RetryNext, round = 0): string | null {
+export function retryNextWords(n: RetryNext, round = 0, retryShown = false): string | null {
   const parts: string[] = [];
   if (n.tooLate) return "Not reached: too late for a retry this week";
-  if (n.again) parts.push(`${n.again} called again (call ${round + 2} of ${MAX_CALL_TRIES})`);
+  // The call-again row right below says who is called again, and when: not repeated here.
+  if (n.again && !retryShown) parts.push(`${n.again} called again (call ${round + 2} of ${MAX_CALL_TRIES})`);
   if (n.gaveUp) parts.push(`${n.gaveUp} not reached after ${MAX_CALL_TRIES} calls`);
   return parts.length ? parts.join(" · ") : null;
 }

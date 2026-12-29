@@ -7,7 +7,7 @@ import { channelRows, plannedBy, type ChannelKey, type ChannelRow } from "./over
 import type { Counts, Results } from "./results";
 import { buildFunnel, type RunRows } from "./tools";
 import type { CustomerTotals } from "./totals";
-import { retryNextWords, retryWords, type ExecutionView, type Step, type TaskCard } from "./view";
+import { retryNextWords, retryStartsAt, retryWhen, retryWords, type ExecutionView, type Step, type TaskCard } from "./view";
 import { lineOf, stateLabel, stateOf, type SentByTask, type WorkState } from "./work";
 
 export type ToolRow<T> = {
@@ -18,7 +18,7 @@ export type ToolRow<T> = {
   line: string;
   /** What this version's message says, from the plan ("Verified decision-makers in auto clusters..."); null = unknown. */
   idea: string | null;
-  /** A same-week call retry: "Retry 1 of 2 · Tue 22 Dec, 4–7 pm · 2 people not reached"; null for any other row. */
+  /** A same-week call retry: "2nd call for people who did not answer · Tue 22 Dec, 4–7 pm"; null for any other row. */
   retry: string | null;
   /** After these calls: "2 called again (call 2 of 3) · 1 not reached after 3 calls"; null = nothing decided yet. */
   next: string | null;
@@ -79,7 +79,8 @@ export function toolBatches<T>(
   steps: Step | Step[],
   items: Map<number, T> = new Map(),
   /** Each task's counts from the CRM (results.tasks): what went out, and how it went. */
-  sent: Record<string, Partial<Counts> & Pick<Counts, "sent">> | null = null
+  sent: Record<string, Partial<Counts> & Pick<Counts, "sent">> | null = null,
+  now: Date = new Date()
 ): ToolBatch<T>[] {
   const cards = view.columns
     .flatMap((c) => c.cards)
@@ -96,19 +97,29 @@ export function toolBatches<T>(
     let campaign = batch.campaigns.find((c) => c.key === key);
     if (!campaign) batch.campaigns.push((campaign = { key, name: card.campaign?.name ?? null, rows: [] }));
     const step = card.step!;
-    const state = stateOf(card, sent);
     const idea = (card.version && angles.get(card.campaign?.id ?? "")?.[card.version]) || null;
+    // A call-again whose window has not opened yet is booked, not calling: nobody has been rung so far.
+    const booked = !!card.retry && !(sent?.[card.taskId]?.sent ?? 0) && (retryStartsAt(card.retry)?.getTime() ?? 0) > now.getTime();
+    const state: WorkState = booked ? "next" : stateOf(card, sent);
     campaign.rows.push({
       card,
       item: items.get(card.rowId) ?? null,
       state,
-      label: stateLabel(state, step),
-      line: rowLine(step, card, state, sent),
+      label: booked ? "Booked" : stateLabel(state, step),
+      line: booked ? `${retryWhen(card.retry!)} · ${people(retryPeople(card))}` : rowLine(step, card, state, sent),
       idea,
-      retry: card.retry ? retryWords(card.retry) : null,
-      next: card.retryNext ? retryNextWords(card.retryNext, card.retry?.round ?? 0) : null,
+      retry: card.retry ? retryWords(card.retry, booked) : null,
+      next: null,
     });
   }
+  // After a call: what came of the people it did not reach. Who is called again is the call-again row's to say.
+  const shown = new Set(cards.filter((c) => c.retry).map((c) => c.taskId));
+  for (const batch of batches.values())
+    for (const campaign of batch.campaigns)
+      for (const row of campaign.rows) {
+        const n = row.card.retryNext;
+        if (n) row.next = retryNextWords(n, row.card.retry?.round ?? 0, !!n.next && shown.has(n.next));
+      }
   // A call retry sits right under the version it retries (it is made days later, so its row id is the newest).
   for (const batch of batches.values())
     for (const campaign of batch.campaigns)
@@ -120,6 +131,10 @@ export function toolBatches<T>(
     .sort((a, b) => b.sort - a.sort)
     .map(({ key, label, campaigns, cards: inBatch }) => ({ key, label, campaigns, summary: batchSummary(inBatch, sent) }));
 }
+
+/** The people a call-again rings: those the calling tool took, else those the Brain picked. */
+const retryPeople = (card: TaskCard) => card.achieved ?? card.retry?.people ?? 0;
+const people = (n: number) => `${fmt.format(n)} ${n === 1 ? "person" : "people"}`;
 
 /** A version's line: its results once anything went out (still sending: how far first), else the plain state line. */
 function rowLine(step: Step, card: TaskCard, state: WorkState, sent: SentByTask): string {
@@ -164,7 +179,8 @@ export function channelStory(step: Outreach, batches: ToolBatch<unknown>[], now:
   if (!weekly.length) return [];
   const [latest, ...older] = weekly;
   const rows = latest.campaigns.flatMap((c) => c.rows);
-  const has = (state: WorkState) => rows.some((r) => r.state === state);
+  // The batch's own state comes from its first calls / sends; call-agains are their own sentence below.
+  const has = (state: WorkState) => rows.some((r) => r.state === state && !r.card.retry);
   const name = (b: ToolBatch<unknown>) => b.label.split(" — ")[0];          // "Batch 2"
   const said = (summary: string) => summary.replaceAll(" · ", ", ");     // a sentence, not a row of figures
   const sentSomething = (b: ToolBatch<unknown>) => !!b.summary && !b.summary.startsWith("Nothing sent");
@@ -173,9 +189,20 @@ export function channelStory(step: Outreach, batches: ToolBatch<unknown>[], now:
   else if (has("running")) lines.push(`${name(latest)} is ${step === "calls" ? "calling" : "sending"}${latest.summary ? `: ${said(latest.summary)} so far` : ""}.`);
   else if (has("next")) lines.push(`${name(latest)} is being prepared.`);
   else if (latest.summary.startsWith("Nothing sent")) lines.push(`${name(latest)} sent nothing: ${latest.summary.replace(/^Nothing sent:\s*/, "")}.`);
-  else if (latest.summary) lines.push(`${name(latest)} is finished: ${said(latest.summary)}.`);
+  else if (latest.summary)
+    lines.push(
+      rows.some((r) => r.card.retry && (r.state === "next" || r.state === "running"))
+        ? `${name(latest)}'s first calls are done: ${said(latest.summary)}.`
+        : `${name(latest)} is finished: ${said(latest.summary)}.`
+    );
   else if (has("failed")) lines.push(`${name(latest)} stopped with a problem; open it below to see why.`);
   else lines.push(`${name(latest)} stopped; nothing was sent.`);
+  // Who is rung again for not answering, and when: said once here, so the rows below need not add it up.
+  const again = rows.filter((r) => r.card.retry && (r.state === "next" || r.state === "running"));
+  const slots = new Map<string, number>();
+  for (const r of again) slots.set(retryWhen(r.card.retry!), (slots.get(retryWhen(r.card.retry!)) ?? 0) + retryPeople(r.card));
+  for (const [when, n] of slots)
+    lines.push(`Calling again: ${people(n)} who did not answer${when ? `, ${when}` : ""} (up to 3 calls each).`);
   const earlier = older.find(sentSomething);
   if (earlier && !sentSomething(latest)) lines.push(`${name(earlier)}: ${said(earlier.summary)}.`);
   if (!(has("person") || has("running") || has("next"))) lines.push(`Next batch: Monday ${nextMonday(now)}.`);
