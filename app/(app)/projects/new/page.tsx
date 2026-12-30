@@ -51,7 +51,7 @@ export default function NewProjectPage() {
               id="clientEmail"
               label="Client email"
               error={errors.clientEmail?.message}
-              hint="This client's email and calling workspaces are opened with it. It cannot be changed once execution has started."
+              hint="Opens the client's email and calling workspaces. Avoid changing it once execution has started: the tool accounts are made with it, and running campaigns stay in the old ones."
             >
               <Input id="clientEmail" type="email" autoComplete="off" {...register("clientEmail")} />
             </FormField>
