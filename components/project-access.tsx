@@ -23,6 +23,8 @@ const ROLE_ITEMS: { value: ProjectRole; label: string }[] = [
   { value: "client", label: "Client — CRM only, view-only" },
 ];
 
+const ROLE_NAME: Record<ProjectRole, string> = { salesperson: "Salesperson", client: "Client (view-only)" };
+
 const dateFormat = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeZone: "Asia/Kolkata" });
 
 export function ProjectAccess({ projectId, members }: { projectId: string; members: ProjectMember[] }) {
@@ -44,12 +46,16 @@ export function ProjectAccess({ projectId, members }: { projectId: string; membe
         setError(result.error);
         return;
       }
-      if (result.invite) setInvite({ email: email.trim(), outcome: result.invite });
-      toast.success(
-        role === "client"
-          ? `${email.trim()} can now view the CRM (read-only).`
-          : `${email.trim()} now has access.`
-      );
+      const who = email.trim();
+      if (result.invite) setInvite({ email: who, outcome: result.invite });
+      if (result.already) {
+        // The same person with the same role again: nothing was saved.
+        toast.warning(`${who} already has access to this project as ${ROLE_NAME[result.already]}.`);
+      } else if (result.changedFrom) {
+        toast.success(`${who}'s role changed from ${ROLE_NAME[result.changedFrom]} to ${ROLE_NAME[role]}.`);
+      } else {
+        toast.success(role === "client" ? `${who} can now view the CRM (read-only).` : `${who} now has access.`);
+      }
       setEmail("");
       setRole("salesperson");
       router.refresh();

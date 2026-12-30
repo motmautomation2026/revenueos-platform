@@ -68,6 +68,12 @@ export async function loadProjectMembers(projectId: string): Promise<ProjectMemb
 export type InviteOutcome = "sent" | "resent" | "forgot";
 
 /**
+ * What giving access did: `already` = they were a member with this same role, so nothing was saved (the owner is told
+ * they already have access); `changedFrom` = they were a member with another role, now changed; neither = newly added.
+ */
+export type AccessResult = { ok: true; invite?: InviteOutcome; already?: ProjectRole; changedFrom?: ProjectRole };
+
+/**
  * Gives a person access to the project by email. Sign-up is by invitation only: a person with no RevenueOS
  * account gets one now and Supabase emails them an invitation (custom SMTP); clicking it verifies the email and lets
  * them set a password (/accept-invite). `role` decides what kind of access: a salesperson gets the project + its CRM
@@ -79,7 +85,7 @@ export async function addProjectMemberByEmail(
   email: string,
   role: ProjectRole,
   origin: string
-): Promise<{ ok: true; invite?: InviteOutcome } | { ok: false; error: string }> {
+): Promise<AccessResult | { ok: false; error: string }> {
   const clean = email.trim().toLowerCase();
   if (!clean) return { ok: false, error: "Enter an email address." };
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return { ok: false, error: "Enter a valid email address." };
@@ -91,6 +97,17 @@ export async function addProjectMemberByEmail(
     .ilike("email", exactEmailPattern(clean))
     .maybeSingle<{ id: string }>();
   if (profile?.id === ownerId) return { ok: false, error: "That is the project owner, who already has access." };
+
+  // Already a member? The same role again is refused (nothing saved, the owner is told); another role is a change.
+  const { data: current } = profile
+    ? await admin
+        .from(TABLES.projectMembers)
+        .select("role")
+        .eq("project_id", projectId)
+        .eq("user_id", profile.id)
+        .maybeSingle<{ role: ProjectRole }>()
+    : { data: null };
+  const was: ProjectRole | undefined = current ? (current.role === "client" ? "client" : "salesperson") : undefined;
 
   const redirectTo = acceptInviteUrl(origin);
   let userId = profile?.id;
@@ -110,12 +127,13 @@ export async function addProjectMemberByEmail(
       invite = error ? "forgot" : "resent";
     }
   }
+  if (was === role) return invite ? { ok: true, already: was, invite } : { ok: true, already: was };
 
   const { error } = await admin
     .from(TABLES.projectMembers)
     .upsert({ project_id: projectId, user_id: userId, added_by: ownerId, role }, { onConflict: "project_id,user_id" });
   if (error) return { ok: false, error: error.message.includes(TABLES.projectMembers) ? NOT_APPLIED : "Could not give access. Try again." };
-  return invite ? { ok: true, invite } : { ok: true };
+  return { ok: true, ...(invite && { invite }), ...(was && { changedFrom: was }) };
 }
 
 /** Why the invitation could not be sent, in words the owner can act on (Supabase's own words kept at the end). */

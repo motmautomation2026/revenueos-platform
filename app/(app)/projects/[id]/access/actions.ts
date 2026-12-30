@@ -25,7 +25,7 @@ export async function giveAccess(
   projectId: unknown,
   email: unknown,
   role: unknown
-): Promise<{ error?: string; invite?: InviteOutcome }> {
+): Promise<{ error?: string; invite?: InviteOutcome; already?: ProjectRole; changedFrom?: ProjectRole }> {
   const ctx = await requireOwner(projectId);
   if (!ctx) return { error: "Only the project owner can manage access." };
   if (typeof email !== "string") return { error: "Enter an email address." };
@@ -34,7 +34,8 @@ export async function giveAccess(
   const result = await addProjectMemberByEmail(ctx.project.id, ctx.user.id, email, memberRole, await siteOrigin());
   if (!result.ok) return { error: result.error };
   revalidatePath(`/projects/${ctx.project.id}/access`);
-  return result.invite ? { invite: result.invite } : {};
+  const { invite, already, changedFrom } = result;
+  return { invite, already, changedFrom };
 }
 
 export async function revokeAccess(projectId: unknown, userId: unknown): Promise<{ error?: string }> {
