@@ -3,7 +3,10 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { safeNext } from "@/lib/auth-check";
+import { createClient as createPlainClient } from "@supabase/supabase-js";
+import { acceptInviteUrl } from "@/lib/invite-link";
 import { createClient } from "@/lib/supabase/server";
+import { supabaseEnv } from "@/lib/supabase/env";
 import {
   forgotPasswordSchema,
   loginSchema,
@@ -48,10 +51,14 @@ export async function requestPasswordReset(input: unknown): Promise<ActionResult
   const parsed = forgotPasswordSchema.safeParse(input);
   if (!parsed.success) return INVALID;
 
-  const supabase = await createClient();
-  await supabase.auth.resetPasswordForEmail(parsed.data.email, {
-    redirectTo: `${await siteOrigin()}/auth/callback?next=/reset-password`,
+  // NOT the cookie client: its PKCE link only works in the browser that asked (a secret kept there), so a reset asked
+  // on a laptop and opened on a phone failed silently (2026-12-30). The implicit flow puts the session after the "#"
+  // of /accept-invite (the invitation's landing page), which signs them in on any device, then "Set a new password".
+  const { url, anonKey } = supabaseEnv();
+  const supabase = createPlainClient(url, anonKey, {
+    auth: { flowType: "implicit", persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   });
+  await supabase.auth.resetPasswordForEmail(parsed.data.email, { redirectTo: acceptInviteUrl(await siteOrigin()) });
   // Same answer whether or not the account exists.
   return {
     ok: true,

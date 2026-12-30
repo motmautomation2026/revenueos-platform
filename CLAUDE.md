@@ -284,7 +284,10 @@ repo, no patch sync): edit it directly.
   needs: "Allow new users to sign up" OFF, "Confirm email" ON, custom SMTP, and the platform domain in URL
   Configuration (Site URL + Redirect URLs, else the email opens the wrong site). The person lookup is an exact email
   match (`exactEmailPattern`: `_` / `%` escaped). Tool accounts (`admin.createUser`, confirmed) are not affected.
-- **`/auth/callback` redirects with a RELATIVE Location** ("Forgot password" lands there): behind the proxy
+- **"Forgot password" uses the implicit flow too** (2026-12-30, `requestPasswordReset`): it lands on `/accept-invite`,
+  so it works on any device. The cookie (PKCE) client's link only worked in the browser that asked: a reset asked on
+  a laptop and opened on a phone failed silently.
+- **`/auth/callback` redirects with a RELATIVE Location** (older reset links / code logins land there): behind the proxy
   `request.nextUrl.origin` is the container's own `https://localhost:3000`. Middleware redirects are fine (Next
   relativizes them) and must stay `NextResponse.redirect` (a hand-made relative Location crashes there).
 - The real door is Supabase's "Allow new users to sign up" switch (the public API can be called without our pages):
