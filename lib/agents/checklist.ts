@@ -66,7 +66,7 @@ export async function generateChecklist(projectId: string): Promise<GenerateChec
   if (!files || !canGenerateChecklist(files)) {
     return {
       ok: false,
-      error: "Upload at least one readable file, including a BD handover or BD proposal.",
+      error: "Upload at least one readable file.",
     };
   }
 

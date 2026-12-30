@@ -12,6 +12,7 @@ import {
   RotateCw,
   Sparkles,
   Trash2,
+  TriangleAlert,
   UploadCloud,
   XCircle,
 } from "lucide-react";
@@ -42,6 +43,7 @@ import {
   MAX_FILES_PER_PROJECT,
   TOTAL_CHARS_WARNING,
   canGenerateChecklist,
+  hasBriefDoc,
   fileExtension,
   fileProblem,
   guessDocType,
@@ -294,7 +296,7 @@ export function Uploader({
     }))
   );
 
-  const hasBrief = items.some((it) => it.docType === "bd_handover" || it.docType === "bd_proposal");
+  const hasBrief = hasBriefDoc(items.map((it) => ({ doc_type: it.docType })));
   const hasText = items.some((it) => it.phase === "ready");
   const working = generating || generatingElsewhere;
   const overLimit = totalChars > TOTAL_CHARS_WARNING;
@@ -395,12 +397,14 @@ export function Uploader({
               <p className="text-sm text-muted-foreground">Needed for the checklist</p>
               <ul className="grid gap-1.5 text-sm">
                 {[
-                  { met: hasBrief, label: "A BD handover or a BD proposal" },
                   { met: hasText, label: "At least one document read successfully" },
+                  { met: hasBrief, label: "A BD handover or a BD proposal (recommended)", optional: true },
                 ].map((need) => (
                   <li key={need.label} className="flex items-start gap-2">
                     {need.met ? (
                       <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-700" aria-hidden />
+                    ) : need.optional && hasText ? (
+                      <TriangleAlert className="mt-0.5 size-4 shrink-0 text-amber-600" aria-hidden />
                     ) : (
                       <Circle className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
                     )}
@@ -506,8 +510,10 @@ export function Uploader({
               : hasChecklist
                 ? "Continue to the checklist. Generate a new one only if the documents have changed."
                 : ready
-                  ? "The AI reads every document above and writes 40 to 50 questions for this customer."
-                  : "Add a BD handover or BD proposal, and wait until at least one document shows Ready."}
+                  ? hasBrief
+                    ? "The AI reads every document above and writes 40 to 50 questions for this customer."
+                    : "The AI reads every document above and writes 40 to 50 questions. No BD handover or proposal is marked, so the questions may be more general: if one of the documents is the handover or proposal, choose that in its type list."
+                  : "Upload a document and wait until it shows Ready."}
           </p>
         </div>
 

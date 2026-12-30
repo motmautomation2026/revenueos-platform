@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import Ajv from "ajv";
 import { SOURCE_RULES, buildFilledChecklistBlock, buildDocumentBlock, laterStepFiles } from "../lib/agents/build-inputs";
-import { DOC_TYPES, TRUST, guessDocType, trustOf } from "../lib/files/rules";
+import { DOC_TYPES, TRUST, canGenerateChecklist, guessDocType, hasBriefDoc, trustOf } from "../lib/files/rules";
 import { normalize } from "../lib/agents/normalize";
 import { buildPlanDocument, formatRange } from "../lib/plan/document";
 import { renderPlanHtml } from "../lib/plan/render-html";
@@ -194,4 +194,13 @@ test("strategy and execution do not read the customer's material again", () => {
   assert.match(pipeline, /case "strategy":\s+return `\$\{inputs\.later\}/);
   assert.match(pipeline, /case "execution":\s+return `\$\{inputs\.later\}/);
   assert.match(pipeline, /case "diagnosis":\s+return `\$\{inputs\.diagnosis\}/);
+});
+
+test("the checklist can be written once any document is read; a handover or proposal is only recommended", () => {
+  assert.equal(canGenerateChecklist([{ extraction_status: "pending" }]), false);
+  assert.equal(canGenerateChecklist([]), false);
+  // A file named "TechNova.pdf" is typed Other: no type has to be chosen first (2026-12-30).
+  assert.equal(canGenerateChecklist([{ extraction_status: "done" }]), true);
+  assert.equal(hasBriefDoc([{ doc_type: guessDocType("TechNova.pdf") }]), false);
+  assert.equal(hasBriefDoc([{ doc_type: "other" }, { doc_type: "bd_proposal" }]), true);
 });

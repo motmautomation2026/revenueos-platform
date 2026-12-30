@@ -133,9 +133,16 @@ export function sanitizeFileName(fileName: string) {
   return `${base || "file"}${ext ? `.${ext}` : ""}`;
 }
 
-export function canGenerateChecklist(files: Pick<ProjectFileRow, "doc_type" | "extraction_status">[]) {
-  return (
-    files.some((f) => f.extraction_status === "done") &&
-    files.some((f) => f.doc_type === "bd_handover" || f.doc_type === "bd_proposal")
-  );
+/**
+ * The checklist can be written once any document has been read (2026-12-30, owner's decision: no document type has to
+ * be chosen first). A BD handover or proposal is still recommended (`hasBriefDoc`): without one the page warns that
+ * the checklist may be more generic, but it never blocks.
+ */
+export function canGenerateChecklist(files: Pick<ProjectFileRow, "extraction_status">[]) {
+  return files.some((f) => f.extraction_status === "done");
+}
+
+/** A BD handover or BD proposal is among the documents: the checklist's best source (recommended, not required). */
+export function hasBriefDoc(files: Pick<ProjectFileRow, "doc_type">[]) {
+  return files.some((f) => f.doc_type === "bd_handover" || f.doc_type === "bd_proposal");
 }
