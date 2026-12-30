@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { requireProject } from "@/lib/auth";
-import { addProjectMemberByEmail, removeProjectMember, type ProjectRole } from "@/lib/project-access";
+import { addProjectMemberByEmail, removeProjectMember, type InviteOutcome, type ProjectRole } from "@/lib/project-access";
 
 /** Only the project's owner (the admin who created it) may give or remove access. */
 async function requireOwner(projectId: unknown) {
@@ -25,7 +25,7 @@ export async function giveAccess(
   projectId: unknown,
   email: unknown,
   role: unknown
-): Promise<{ error?: string; inviteLink?: string }> {
+): Promise<{ error?: string; invite?: InviteOutcome }> {
   const ctx = await requireOwner(projectId);
   if (!ctx) return { error: "Only the project owner can manage access." };
   if (typeof email !== "string") return { error: "Enter an email address." };
@@ -34,7 +34,7 @@ export async function giveAccess(
   const result = await addProjectMemberByEmail(ctx.project.id, ctx.user.id, email, memberRole, await siteOrigin());
   if (!result.ok) return { error: result.error };
   revalidatePath(`/projects/${ctx.project.id}/access`);
-  return result.inviteLink ? { inviteLink: result.inviteLink } : {};
+  return result.invite ? { invite: result.invite } : {};
 }
 
 export async function revokeAccess(projectId: unknown, userId: unknown): Promise<{ error?: string }> {

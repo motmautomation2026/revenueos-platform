@@ -1,7 +1,7 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { TABLES } from "@/lib/supabase/tables";
-import { inviteLink } from "@/lib/invite-link";
+import { acceptInviteUrl, exactEmailPattern } from "@/lib/invite-link";
 
 // Who may work on a project besides its owner: the salespeople the admin has given access to
 // (revenueos_project_members, migration 0014). A member has the same full access as the owner.
@@ -60,11 +60,18 @@ export async function loadProjectMembers(projectId: string): Promise<ProjectMemb
 }
 
 /**
- * Gives a person access to the project by email. Sign-up is by invitation only: a person with no
- * RevenueOS account gets one now, and `inviteLink` is the one-time link the owner sends them to set a
- * password. A person who has an account but never logged in gets a fresh link (the old one may have expired).
- * `role` decides what kind of access: a salesperson gets the project + its CRM workspace (full),
- * a client gets the CRM workspace only, read-only.
+ * What happened to the invitation email when access was given: `sent` (new account, Supabase emailed the invitation),
+ * `resent` (they had been invited before and never accepted: a new invitation), `forgot` (they have an account, never
+ * logged in, and Supabase will not invite a confirmed address again: they use "Forgot password" on the login page).
+ * No `invite` = they have logged in before; access alone is enough.
+ */
+export type InviteOutcome = "sent" | "resent" | "forgot";
+
+/**
+ * Gives a person access to the project by email. Sign-up is by invitation only: a person with no RevenueOS
+ * account gets one now and Supabase emails them an invitation (custom SMTP); clicking it verifies the email and lets
+ * them set a password (/accept-invite). `role` decides what kind of access: a salesperson gets the project + its CRM
+ * workspace (full), a client gets the CRM workspace only, read-only.
  */
 export async function addProjectMemberByEmail(
   projectId: string,
@@ -72,7 +79,7 @@ export async function addProjectMemberByEmail(
   email: string,
   role: ProjectRole,
   origin: string
-): Promise<{ ok: true; inviteLink?: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; invite?: InviteOutcome } | { ok: false; error: string }> {
   const clean = email.trim().toLowerCase();
   if (!clean) return { ok: false, error: "Enter an email address." };
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return { ok: false, error: "Enter a valid email address." };
@@ -81,23 +88,26 @@ export async function addProjectMemberByEmail(
   const { data: profile } = await admin
     .from(TABLES.profiles)
     .select("id")
-    .ilike("email", clean)
+    .ilike("email", exactEmailPattern(clean))
     .maybeSingle<{ id: string }>();
   if (profile?.id === ownerId) return { ok: false, error: "That is the project owner, who already has access." };
 
+  const redirectTo = acceptInviteUrl(origin);
   let userId = profile?.id;
-  let link: string | undefined;
+  let invite: InviteOutcome | undefined;
   if (!userId) {
-    // New person: the account is made here (works with public sign-up switched off).
-    const { data, error } = await admin.auth.admin.generateLink({ type: "invite", email: clean });
-    if (error || !data.user) return { ok: false, error: "Could not create their account. Try again." };
+    // New person: Supabase makes the account and emails the invitation (works with public sign-up switched off).
+    const { data, error } = await admin.auth.admin.inviteUserByEmail(clean, { redirectTo });
+    if (error || !data.user) return { ok: false, error: inviteProblem(error?.message) };
     userId = data.user.id;
-    link = inviteLink(origin, data.properties.hashed_token, "invite");
+    invite = "sent";
   } else {
     const { data } = await admin.auth.admin.getUserById(userId);
     if (data.user && !data.user.last_sign_in_at) {
-      const { data: again } = await admin.auth.admin.generateLink({ type: "recovery", email: clean });
-      if (again?.properties?.hashed_token) link = inviteLink(origin, again.properties.hashed_token, "recovery");
+      // Invited before and never accepted: Supabase sends a new invitation. A confirmed address cannot be invited
+      // again: then they set a password with "Forgot password".
+      const { error } = await admin.auth.admin.inviteUserByEmail(clean, { redirectTo });
+      invite = error ? "forgot" : "resent";
     }
   }
 
@@ -105,7 +115,16 @@ export async function addProjectMemberByEmail(
     .from(TABLES.projectMembers)
     .upsert({ project_id: projectId, user_id: userId, added_by: ownerId, role }, { onConflict: "project_id,user_id" });
   if (error) return { ok: false, error: error.message.includes(TABLES.projectMembers) ? NOT_APPLIED : "Could not give access. Try again." };
-  return link ? { ok: true, inviteLink: link } : { ok: true };
+  return invite ? { ok: true, invite } : { ok: true };
+}
+
+/** Why the invitation could not be sent, in words the owner can act on (Supabase's own words kept at the end). */
+function inviteProblem(message: string | undefined): string {
+  const said = (message ?? "").trim();
+  if (/rate limit/i.test(said)) return "Too many emails were sent in a short time. Wait a few minutes and try again.";
+  if (/sending|smtp|email/i.test(said))
+    return `The invitation email could not be sent. Check the email (SMTP) settings in Supabase.${said ? ` (${said})` : ""}`;
+  return `Could not create their account. Try again.${said ? ` (${said})` : ""}`;
 }
 
 /** Removes one member's access to the project. */

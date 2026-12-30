@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Copy, UserPlus, X } from "lucide-react";
+import { MailCheck, UserPlus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -16,7 +16,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { giveAccess, revokeAccess } from "@/app/(app)/projects/[id]/access/actions";
-import type { ProjectMember, ProjectRole } from "@/lib/project-access";
+import type { InviteOutcome, ProjectMember, ProjectRole } from "@/lib/project-access";
 
 const ROLE_ITEMS: { value: ProjectRole; label: string }[] = [
   { value: "salesperson", label: "Salesperson — full access" },
@@ -30,7 +30,7 @@ export function ProjectAccess({ projectId, members }: { projectId: string; membe
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<ProjectRole>("salesperson");
   const [error, setError] = useState<string | null>(null);
-  const [invite, setInvite] = useState<{ email: string; link: string } | null>(null);
+  const [invite, setInvite] = useState<{ email: string; outcome: InviteOutcome } | null>(null);
   const [adding, startAdd] = useTransition();
   const [removingId, setRemovingId] = useState<string | null>(null);
 
@@ -44,7 +44,7 @@ export function ProjectAccess({ projectId, members }: { projectId: string; membe
         setError(result.error);
         return;
       }
-      if (result.inviteLink) setInvite({ email: email.trim(), link: result.inviteLink });
+      if (result.invite) setInvite({ email: email.trim(), outcome: result.invite });
       toast.success(
         role === "client"
           ? `${email.trim()} can now view the CRM (read-only).`
@@ -75,8 +75,8 @@ export function ProjectAccess({ projectId, members }: { projectId: string; membe
       <div>
         <h2 className="text-lg font-semibold">Access</h2>
         <p className="text-sm text-muted-foreground">
-          Give someone access by their email. Nobody can sign up by themselves: if the person has no account yet,
-          you get a link to send them so they can set their password. A{" "}
+          Give someone access by their email. Nobody can sign up by themselves: if the person has no account yet, they
+          get an invitation email to confirm their address and set a password. A{" "}
           <strong className="font-medium text-foreground">salesperson</strong> can open and work on this project just
           like you, including its CRM. A <strong className="font-medium text-foreground">client</strong> can only open
           the CRM for this project, and only to view — they cannot change anything.
@@ -122,34 +122,9 @@ export function ProjectAccess({ projectId, members }: { projectId: string; membe
             </p>
           )}
           {invite && (
-            <div className="mt-3 grid gap-2 rounded-lg border bg-muted/40 p-3 text-sm">
-              <p>
-                Send this link to <strong className="font-medium">{invite.email}</strong> (by WhatsApp or email). It
-                lets them set their password, works once, and expires after about an hour. If it expires, give access
-                again here to get a new link.
-              </p>
-              <div className="flex gap-2">
-                <Input
-                  readOnly
-                  value={invite.link}
-                  aria-label="Link to set their password"
-                  className="flex-1 font-mono text-xs"
-                  onFocus={(e) => e.target.select()}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(invite.link).then(
-                      () => toast.success("Link copied."),
-                      () => toast.error("Could not copy. Select the link and copy it.")
-                    );
-                  }}
-                >
-                  <Copy aria-hidden />
-                  Copy
-                </Button>
-              </div>
+            <div role="status" className="mt-3 flex gap-2 rounded-lg border bg-muted/40 p-3 text-sm">
+              <MailCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+              <p>{inviteWords(invite.email, invite.outcome)}</p>
             </div>
           )}
         </CardContent>
@@ -195,4 +170,11 @@ export function ProjectAccess({ projectId, members }: { projectId: string; membe
       </div>
     </div>
   );
+}
+
+/** What the person does next, after access was given. */
+function inviteWords(email: string, outcome: InviteOutcome): string {
+  if (outcome === "forgot")
+    return `${email} already has an account but has never logged in. Ask them to open the login page, click "Forgot password" and set a password from the email they get.`;
+  return `${outcome === "resent" ? "A new invitation email was sent" : "An invitation email was sent"} to ${email}. They click the link in it, set a password, and are in. The link works once; if it expires, give access again here to send a new one.`;
 }

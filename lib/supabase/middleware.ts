@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { checkUser, safeNext } from "@/lib/auth-check";
 import { supabaseEnv } from "./env";
 
-const PUBLIC_PATHS = ["/login", "/signup", "/reset-password", "/auth/callback"];
+const PUBLIC_PATHS = ["/login", "/signup", "/reset-password", "/accept-invite", "/auth/callback"];
 const SIGNED_OUT_ONLY_PATHS = ["/login", "/signup"];
 
 function matches(pathname: string, paths: string[]) {

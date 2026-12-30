@@ -275,11 +275,18 @@ repo, no patch sync): edit it directly.
 - Two throwaway-email accounts (guerrillamailblock.com) signed up by themselves and used the paid landing-page AI.
   **Nobody signs up by themselves any more**: `/signup` only says "Accounts are by invitation", the login page has no
   "Create an account" link, and there is no sign-up action.
-- **Invite** = the project's Access page (owner only): an email with no account gets one there
-  (`addProjectMemberByEmail`, Supabase admin `generateLink` type `invite`, works with public sign-up OFF) and the owner
-  gets a one-time link to send (`lib/invite-link.ts`: our `/auth/callback?token_hash=…&type=invite&next=/reset-password`,
-  no email template needed; expires with Supabase's link time, ~1 h). Someone with an account who never logged in gets a
-  fresh `recovery` link when access is given again.
+- **Invite by email** (2026-12-30, replaced the copy-a-link version): the project's Access page (owner only). An email
+  with no account gets one through Supabase admin `inviteUserByEmail` (works with public sign-up OFF); Supabase emails
+  the invitation through the project's **custom SMTP** (Supabase's own mailer only reaches the Supabase team).
+  Clicking it confirms the email and lands on `/accept-invite` with the session after the "#" (invitations cannot use
+  PKCE), which signs them in and opens "Set a new password". Invited before and never accepted = a new invitation; a
+  confirmed account that never logged in cannot be invited again = they use "Forgot password". Supabase settings this
+  needs: "Allow new users to sign up" OFF, "Confirm email" ON, custom SMTP, and the platform domain in URL
+  Configuration (Site URL + Redirect URLs, else the email opens the wrong site). The person lookup is an exact email
+  match (`exactEmailPattern`: `_` / `%` escaped). Tool accounts (`admin.createUser`, confirmed) are not affected.
+- **`/auth/callback` redirects with a RELATIVE Location** ("Forgot password" lands there): behind the proxy
+  `request.nextUrl.origin` is the container's own `https://localhost:3000`. Middleware redirects are fine (Next
+  relativizes them) and must stay `NextResponse.redirect` (a hand-made relative Location crashes there).
 - The real door is Supabase's "Allow new users to sign up" switch (the public API can be called without our pages):
   it must stay OFF. The landing / pSEO / email tool login pages still show a sign-up form (their code); with the switch
   off it just fails. Their server `admin.createUser` (platform integration) is not affected.
