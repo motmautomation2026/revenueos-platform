@@ -125,3 +125,17 @@ export function planningNextStep(status: ProjectStatus): { label: string; path: 
       return null;
   }
 }
+
+/**
+ * The warning when a client email is already on another active project. Allowed (one client can have
+ * several projects), but the email and calling tool accounts are made with it, and the calling platform
+ * ties one email to one account. `otherProject` = the owner's own project's name, or null for a project
+ * of someone else (its name is not shown).
+ */
+export function sameEmailWarning(otherProject: string | null): string {
+  const where = otherProject ? `“${otherProject}”` : "another person's project";
+  return (
+    `This client email is already used by ${where}. The email and calling tool accounts are made with ` +
+    "it, so calls for this project may fail. Use a different email, or continue if it is the same client."
+  );
+}

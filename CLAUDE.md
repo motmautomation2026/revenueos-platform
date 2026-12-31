@@ -294,6 +294,13 @@ repo, no patch sync): edit it directly.
   it must stay OFF. The landing / pSEO / email tool login pages still show a sign-up form (their code); with the switch
   off it just fails. Their server `admin.createUser` (platform integration) is not affected.
 
+## Same client email on two projects (2026-12-31)
+
+- **Allowed, with a warning** (owner's decision; a block was not wanted): New / Edit project with a client email that
+  another ACTIVE project (any owner) has shows `sameEmailWarning` (`lib/projects.ts`): the tool accounts are made with
+  it and the calling platform ties one email to one account. Only the owner's own project is named. "Use it anyway"
+  saves (`sameEmailOk`). Edit warns only when the email changed. Exact match (`exactEmailPattern`), server-side key.
+
 ## Cancelling a plan version (2026-12-30)
 
 - **"Cancel this version"** on the plan page while a version is being written, stuck, or blocked (`applyPlanAction`

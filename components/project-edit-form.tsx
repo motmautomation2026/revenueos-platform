@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff, TriangleAlert } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -24,6 +24,8 @@ export function ProjectEditForm({
 }) {
   const router = useRouter();
   const [showPassword, setShowPassword] = useState(false);
+  // Set when the new client email is already on another project; the next submit is "Use it anyway".
+  const [warning, setWarning] = useState<string | null>(null);
   const {
     register,
     handleSubmit,
@@ -36,7 +38,11 @@ export function ProjectEditForm({
   });
 
   const onSubmit = handleSubmit(async (values) => {
-    const result = await updateProject(projectId, values);
+    const result = await updateProject(projectId, values, warning !== null);
+    if ("warning" in result) {
+      setWarning(result.warning);
+      return;
+    }
     if ("error" in result) {
       setError("root", { message: result.error });
       return;
@@ -58,7 +64,12 @@ export function ProjectEditForm({
         error={errors.clientEmail?.message}
         hint="Opens the client's email and calling workspaces. Avoid changing it once execution has started: the tool accounts are made with it, and running campaigns stay in the old ones."
       >
-        <Input id="clientEmail" type="email" autoComplete="off" {...register("clientEmail")} />
+        <Input
+          id="clientEmail"
+          type="email"
+          autoComplete="off"
+          {...register("clientEmail", { onChange: () => setWarning(null) })}
+        />
       </FormField>
 
       <FormField
@@ -98,9 +109,15 @@ export function ProjectEditForm({
           {errors.root.message}
         </p>
       )}
+      {warning && (
+        <div role="alert" className="flex gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <p>{warning}</p>
+        </div>
+      )}
       <div className="flex gap-2">
         <Button type="submit" disabled={isSubmitting}>
-          {isSubmitting ? "Saving…" : "Save changes"}
+          {isSubmitting ? "Saving…" : warning ? "Use it anyway" : "Save changes"}
         </Button>
         <Link href={`/projects/${projectId}`} className={buttonVariants({ variant: "ghost" })}>
           Cancel

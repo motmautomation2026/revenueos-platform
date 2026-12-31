@@ -6,7 +6,8 @@ import { requireProject, requireUser } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { loadExecution } from "@/lib/brain/read";
 import { loadRequest } from "@/lib/brain/request-store";
-import { ENGAGEMENT_TYPE } from "@/lib/projects";
+import { ENGAGEMENT_TYPE, sameEmailWarning } from "@/lib/projects";
+import { exactEmailPattern } from "@/lib/invite-link";
 import { editProjectSchema, newProjectSchema } from "@/lib/validation";
 import { TABLES } from "@/lib/supabase/tables";
 
@@ -29,12 +30,34 @@ async function nameTaken(supabase: DbClient, ownerId: string, name: string, excl
   return (data ?? []).some((p) => p.id !== excludeId && (p.customer_name ?? "").trim().toLowerCase() === target);
 }
 
+/**
+ * Another active (not archived) project with this client email, any owner (the tool accounts clash
+ * across owners too). Read with the server-side key; only the owner's own project is named.
+ * `excludeId` leaves the project being edited out. Null = no other project uses it.
+ */
+async function emailUsedBy(ownerId: string, email: string, excludeId?: string): Promise<{ name: string | null } | null> {
+  const { data } = await createAdminClient()
+    .from(TABLES.projects)
+    .select("id, owner_id, customer_name")
+    .ilike("customer_email", exactEmailPattern(email.trim()))
+    .is("archived_at", null)
+    .returns<{ id: string; owner_id: string; customer_name: string | null }[]>();
+  const others = (data ?? []).filter((p) => p.id !== excludeId);
+  if (!others.length) return null;
+  const own = others.find((p) => p.owner_id === ownerId);
+  return { name: own ? own.customer_name ?? "another of your projects" : null };
+}
+
 /** The project type columns; a client project keeps no sign-up link. */
 function typeColumns(projectType: "client" | "own_product", signupUrl: string | undefined) {
   return { project_type: projectType, signup_url: projectType === "own_product" ? signupUrl || null : null };
 }
 
-export async function createProject(input: unknown): Promise<{ error: string }> {
+/** `sameEmailOk`: the person saw the "already used" warning and chose "Use it anyway". */
+export async function createProject(
+  input: unknown,
+  sameEmailOk = false
+): Promise<{ error: string } | { warning: string }> {
   const { supabase, user } = await requireUser();
 
   const parsed = newProjectSchema.safeParse(input);
@@ -45,6 +68,10 @@ export async function createProject(input: unknown): Promise<{ error: string }> 
   // does not block reusing its name; a different owner's project never clashes with this one.
   if (await nameTaken(supabase, user.id, clientName)) {
     return { error: `A project named “${clientName}” already exists. Choose a different name.` };
+  }
+  if (!sameEmailOk) {
+    const other = await emailUsedBy(user.id, clientEmail);
+    if (other) return { warning: sameEmailWarning(other.name) };
   }
 
   const { data, error } = await supabase
@@ -98,8 +125,9 @@ export async function createProject(input: unknown): Promise<{ error: string }> 
  */
 export async function updateProject(
   projectId: unknown,
-  input: unknown
-): Promise<{ error: string } | { ok: true }> {
+  input: unknown,
+  sameEmailOk = false
+): Promise<{ error: string } | { warning: string } | { ok: true }> {
   if (typeof projectId !== "string") return { error: "Invalid request." };
   const { supabase, user, project } = await requireProject(projectId);
   if (project.owner_id !== user.id) return { error: "Only the project owner can edit this project." };
@@ -111,6 +139,12 @@ export async function updateProject(
   // Renaming must not collide with another of this owner's active projects (case-insensitive).
   if (await nameTaken(supabase, user.id, clientName, project.id)) {
     return { error: `A project named “${clientName}” already exists. Choose a different name.` };
+  }
+  // Only a changed email warns: re-saving the email the project already has never does.
+  const emailChanged = clientEmail.trim().toLowerCase() !== (project.customer_email ?? "").trim().toLowerCase();
+  if (emailChanged && !sameEmailOk) {
+    const other = await emailUsedBy(user.id, clientEmail, project.id);
+    if (other) return { warning: sameEmailWarning(other.name) };
   }
 
   const { error } = await supabase

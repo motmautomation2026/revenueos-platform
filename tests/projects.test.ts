@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { planningNextStep, type ProjectStatus } from "../lib/projects";
+import { planningNextStep, sameEmailWarning, type ProjectStatus } from "../lib/projects";
 
 test("the overview says what a person has to do next on a project being planned", () => {
   assert.deepEqual(planningNextStep("draft"), { label: "Upload the handover and proposal", path: "upload" });
@@ -24,4 +24,10 @@ test("project type: client by default; an own product needs its sign-up link (ht
   assert.equal(newProjectSchema.safeParse({ ...base, projectType: "own_product", signupUrl: "javascript:alert(1)" }).success, false);
   assert.equal(editProjectSchema.safeParse({ ...base, projectType: "own_product", signupUrl: "https://quickicp.example/s" }).success, true);
   assert.equal(newProjectSchema.safeParse({ ...base, projectType: "agency" }).success, false);
+});
+
+test("a client email already on another project warns, naming only the owner's own project", () => {
+  assert.match(sameEmailWarning("TechNova Solutions"), /already used by “TechNova Solutions”/);
+  assert.match(sameEmailWarning(null), /already used by another person's project/);
+  assert.match(sameEmailWarning(null), /continue if it is the same client/);
 });
