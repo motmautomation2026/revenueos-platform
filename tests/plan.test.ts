@@ -181,6 +181,13 @@ test("the agents' instructions name the customer's own material as a source", ()
   assert.match(diagnosis, /marketing claims are not facts/);
 });
 
+test("diagnosis lists every blocker at once, one short question each", () => {
+  const diagnosis = readFileSync("prompts/diagnose.md", "utf8");
+  assert.match(diagnosis, /List EVERY blocker in this one answer/);
+  assert.match(diagnosis, /Never bundle several questions into one blocker/);
+  assert.match(diagnosis, /changes how blockers are written, not when to block/);
+});
+
 test("strategy and execution do not read the customer's material again", () => {
   const files = [
     { doc_type: "bd_proposal" as const, file_name: "p.pdf", extracted_text: "Proposal text" },

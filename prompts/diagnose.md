@@ -18,6 +18,10 @@ WRITE
 9. conflicts: every material difference between the handover, the proposal, the checklist and the signed scope. Type: "commitment" (formally agreed), "estimate" (believed figure) or "aspiration" (wish). A commitment is never overwritten by an aspiration. Skip anything the CAM notes already decide. `blocking: true` only if it stops the strategy (for example: which package or geographies were signed, or no agreed success measure at all).
 10. data_gaps: checklist items that were left blank or answered vaguely ("varies", "NA") and matter for the strategy.
 11. readiness: can_proceed_to_strategy is false only when a blocking conflict is unresolved. List the blockers and the exact question to resolve each.
+   - List EVERY blocker in this one answer: the customer answers them all at once, and each answer round costs a full re-run. Never hold one back for a later round.
+   - One blocker per missing or conflicting fact, with ONE short, plain question (one sentence, one thing asked). Never bundle several questions into one blocker.
+   - Never ask about anything the checklist answers, the CAM notes or an earlier blocker answer already settles.
+   - Only blocking issues become blockers: everything else stays in conflicts or data_gaps, as before. This rule changes how blockers are written, not when to block.
 
 RULES
 - Every claim must be traceable. Put references in `evidence` / `source_ref`: "checklist:<id>", "handover:<section>", "proposal:<section>", "cam_notes", "scope", or for the customer's own material "profile", "catalogue", "brochure", "presentation:<slide>", "case_study" (add a section or page when you have one).
