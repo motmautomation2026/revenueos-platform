@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import Ajv from "ajv";
 import { SOURCE_RULES, buildFilledChecklistBlock, buildDocumentBlock, laterStepFiles } from "../lib/agents/build-inputs";
-import { DOC_TYPES, TRUST, canGenerateChecklist, guessDocType, hasBriefDoc, trustOf } from "../lib/files/rules";
+import { DOC_TYPES, TRUST, canGenerateChecklist, guessDocType, hasBriefDoc, isSameFile, trustOf } from "../lib/files/rules";
 import { normalize } from "../lib/agents/normalize";
 import { buildPlanDocument, formatRange } from "../lib/plan/document";
 import { renderPlanHtml } from "../lib/plan/render-html";
@@ -218,4 +218,10 @@ test("a cancelled version is a failed one with the Cancelled note; an ordinary f
   assert.equal(isCancelled({ status: "failed", error: "The run stopped unexpectedly." }), false);
   assert.equal(isCancelled({ status: "ready", error: null }), false);
   assert.equal(isCancelled({ status: "strategy_running" }), false);
+});
+
+test("the same document uploaded again is recognised: same name (any case) and same size", () => {
+  assert.ok(isSameFile({ name: "Proposal.pdf", size: 1200 }, { name: " proposal.PDF ", size: 1200 }));
+  assert.ok(!isSameFile({ name: "Proposal.pdf", size: 1200 }, { name: "Proposal.pdf", size: 1300 }), "an edited version is a new file");
+  assert.ok(!isSameFile({ name: "Proposal.pdf", size: 1200 }, { name: "Proposal v2.pdf", size: 1200 }));
 });

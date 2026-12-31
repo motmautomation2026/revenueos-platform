@@ -7,7 +7,9 @@ import {
   DOC_TYPE_VALUES,
   MAX_FILES_PER_PROJECT,
   PROJECT_FILE_COLUMNS,
+  duplicateMessage,
   fileProblem,
+  isSameFile,
   type ProjectFileRow,
 } from "@/lib/files/rules";
 import { STORAGE_BUCKET, TABLES } from "@/lib/supabase/tables";
@@ -48,11 +50,16 @@ export async function registerFile(input: unknown): Promise<Result<{ file: Proje
     return { ok: false, error: problem };
   }
 
-  const { count } = await supabase
+  const { data: existing } = await supabase
     .from(TABLES.projectFiles)
-    .select("id", { count: "exact", head: true })
-    .eq("project_id", project.id);
-  if ((count ?? 0) >= MAX_FILES_PER_PROJECT) {
+    .select("file_name, size_bytes")
+    .eq("project_id", project.id)
+    .returns<{ file_name: string; size_bytes: number | null }[]>();
+  if ((existing ?? []).some((f) => isSameFile({ name: f.file_name, size: f.size_bytes }, { name: fileName, size: sizeBytes }))) {
+    await removeUpload();
+    return { ok: false, error: duplicateMessage(fileName) };
+  }
+  if ((existing?.length ?? 0) >= MAX_FILES_PER_PROJECT) {
     await removeUpload();
     return { ok: false, error: `A project can hold at most ${MAX_FILES_PER_PROJECT} files.` };
   }

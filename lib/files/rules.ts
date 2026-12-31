@@ -69,6 +69,16 @@ export type ProjectFileRow = {
   extraction_status: ExtractionStatus;
   extraction_error: string | null;
 };
+/** The same document uploaded again: same name (case and spaces ignored) and same size. */
+export function isSameFile(
+  a: { name: string; size: number | null },
+  b: { name: string; size: number | null }
+) {
+  return a.name.trim().toLowerCase() === b.name.trim().toLowerCase() && a.size === b.size;
+}
+export const duplicateMessage = (name: string) =>
+  `${name} is already uploaded. To replace it, delete the old copy first.`;
+
 export const PROJECT_FILE_COLUMNS =
   "id, doc_type, file_name, size_bytes, char_count, extraction_status, extraction_error";
 

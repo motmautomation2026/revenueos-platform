@@ -45,7 +45,9 @@ import {
   canGenerateChecklist,
   hasBriefDoc,
   fileExtension,
+  duplicateMessage,
   fileProblem,
+  isSameFile,
   guessDocType,
   TRUST,
   trustOf,
@@ -219,7 +221,20 @@ export function Uploader({
 
   const addFiles = useCallback(
     (fileList: FileList | File[]) => {
-      const files = Array.from(fileList);
+      // The same document twice (already in the list, or twice in this drop) is refused with a warning.
+      const files: File[] = [];
+      for (const file of Array.from(fileList)) {
+        const known = [
+          ...itemsRef.current.map((i) => ({ name: i.fileName, size: i.sizeBytes })),
+          ...files.map((f) => ({ name: f.name, size: f.size })),
+        ];
+        if (known.some((k) => isSameFile(k, { name: file.name, size: file.size }))) {
+          toast.warning(duplicateMessage(file.name));
+          continue;
+        }
+        files.push(file);
+      }
+      if (!files.length) return;
       const room = MAX_FILES_PER_PROJECT - itemsRef.current.length;
       if (files.length > room) {
         toast.error(
