@@ -7,6 +7,7 @@ import { DOC_TYPES, TRUST, canGenerateChecklist, guessDocType, hasBriefDoc, trus
 import { normalize } from "../lib/agents/normalize";
 import { buildPlanDocument, formatRange } from "../lib/plan/document";
 import { renderPlanHtml } from "../lib/plan/render-html";
+import { CANCELLED_ERROR, isCancelled } from "../lib/plan/types";
 
 const schema = (agent: string) => JSON.parse(readFileSync(`schemas/${agent}.schema.json`, "utf8"));
 const ajv = new Ajv({ allErrors: true, strict: false });
@@ -203,4 +204,11 @@ test("the checklist can be written once any document is read; a handover or prop
   assert.equal(canGenerateChecklist([{ extraction_status: "done" }]), true);
   assert.equal(hasBriefDoc([{ doc_type: guessDocType("TechNova.pdf") }]), false);
   assert.equal(hasBriefDoc([{ doc_type: "other" }, { doc_type: "bd_proposal" }]), true);
+});
+
+test("a cancelled version is a failed one with the Cancelled note; an ordinary failure is not cancelled", () => {
+  assert.equal(isCancelled({ status: "failed", error: CANCELLED_ERROR }), true);
+  assert.equal(isCancelled({ status: "failed", error: "The run stopped unexpectedly." }), false);
+  assert.equal(isCancelled({ status: "ready", error: null }), false);
+  assert.equal(isCancelled({ status: "strategy_running" }), false);
 });

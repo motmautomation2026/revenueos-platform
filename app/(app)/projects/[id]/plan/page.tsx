@@ -7,7 +7,7 @@ import { getPlan, getPlanProgress, loadPlanInternal, planFooter } from "@/lib/ag
 import { requireProject } from "@/lib/auth";
 import { loadChannels } from "@/lib/brain/channels-store";
 import { buildPlanDocument } from "@/lib/plan/document";
-import type { PlanStatus } from "@/lib/plan/types";
+import { isCancelled, type PlanStatus } from "@/lib/plan/types";
 import { currentStep, reachedStep } from "@/lib/projects";
 import { TABLES } from "@/lib/supabase/tables";
 
@@ -34,15 +34,17 @@ export default async function PlanPage({
 
   const { data } = await supabase
     .from(TABLES.plans)
-    .select("id, version, status")
+    .select("id, version, status, error")
     .eq("project_id", project.id)
     .order("version", { ascending: false })
-    .returns<{ id: string; version: number; status: PlanStatus }[]>();
+    .returns<{ id: string; version: number; status: PlanStatus; error: string | null }[]>();
   const plans = data ?? [];
   if (!plans.length) return <PlanRunner projectId={project.id} initial={null} />;
 
   const latest = plans[0];
-  const selected = plans.find((p) => String(p.version) === v) ?? latest;
+  // A cancelled newest version is not the one to show: the previous finished plan is still the current plan.
+  const current = isCancelled(latest) ? (plans.find((p) => p.status === "ready") ?? latest) : latest;
+  const selected = plans.find((p) => String(p.version) === v) ?? current;
   const plan = await getPlan(supabase, selected.id);
   if (!plan) redirect(`/projects/${project.id}/plan`);
 
@@ -56,7 +58,7 @@ export default async function PlanPage({
         version={plan.version}
         versions={plans.map((p) => ({
           version: p.version,
-          label: `Version ${p.version}${VERSION_NOTES[p.status] ?? (p.status === "ready" ? "" : " (running)")}`,
+          label: `Version ${p.version}${isCancelled(p) ? " (cancelled)" : (VERSION_NOTES[p.status] ?? (p.status === "ready" ? "" : " (running)"))}`,
         }))}
         doc={buildPlanDocument({
           customerName: project.customer_name,
@@ -67,7 +69,7 @@ export default async function PlanPage({
         })}
         footer={planFooter(plan, model)}
         // Only the latest plan is checked: older versions are history.
-        channelsNote={plan.id === latest.id ? (await loadChannels(project.id)).planNote : null}
+        channelsNote={plan.id === current.id ? (await loadChannels(project.id)).planNote : null}
       />
     );
   }

@@ -293,3 +293,14 @@ repo, no patch sync): edit it directly.
 - The real door is Supabase's "Allow new users to sign up" switch (the public API can be called without our pages):
   it must stay OFF. The landing / pSEO / email tool login pages still show a sign-up form (their code); with the switch
   off it just fails. Their server `admin.createUser` (platform integration) is not affected.
+
+## Cancelling a plan version (2026-12-30)
+
+- **"Cancel this version"** on the plan page while a version is being written, stuck, or blocked (`applyPlanAction`
+  `cancel`). No database value of its own: the version becomes `failed` with error `CANCELLED_ERROR` ("Cancelled. …",
+  `isCancelled`), so the plan status enum is unchanged. The project goes back to `plan_ready` (an earlier ready version
+  exists) or `checklist_submitted`; the page shows the latest ready version and lists the other as "(cancelled)".
+- **Every pipeline write is conditional on the run's own status** (`runPipeline` `write`): a cancelled run stops at its
+  next write (an AI call already started still finishes, nothing more is saved), never becomes ready or blocked, and its
+  error path never overwrites "Cancelled". A cancelled version cannot be resumed; "Start a new version" makes the next.
+

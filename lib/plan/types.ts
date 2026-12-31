@@ -19,6 +19,14 @@ export const RUNNING_STATUSES: PlanStatus[] = [
   "execution_running",
 ];
 
+/**
+ * A version the user cancelled while it was being written (or while blocked). No database value of its own: it is
+ * `failed` with this error text, so the plan status type in the database stays as it is (2026-12-30).
+ */
+export const CANCELLED_ERROR = "Cancelled. The previous plan stays current.";
+export const isCancelled = (plan: { status: PlanStatus; error?: string | null }) =>
+  plan.status === "failed" && (plan.error ?? "").startsWith("Cancelled");
+
 /** A plan "running" with no progress for this long is treated as crashed and can be resumed. */
 export const STALE_RUN_MS = 20 * 60 * 1000;
 

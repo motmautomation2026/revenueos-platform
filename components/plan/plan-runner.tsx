@@ -14,12 +14,22 @@ import {
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import {
   RUNNING_STATUSES,
   STEP_LABELS,
+  isCancelled,
   type PlanProgress,
   type StepProgress,
 } from "@/lib/plan/types";
@@ -36,7 +46,8 @@ type Action =
   | { action: "start" }
   | { action: "resume" }
   | { action: "answer_blockers"; answers: { question: string; answer: string }[] }
-  | { action: "override"; reason: string };
+  | { action: "override"; reason: string }
+  | { action: "cancel" };
 
 export function PlanRunner({
   projectId,
@@ -55,6 +66,11 @@ export function PlanRunner({
 
   const running = !!progress && RUNNING_STATUSES.includes(progress.status) && !progress.stale;
   const planId = progress?.id;
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
+  const cancelled = !!progress && isCancelled(progress);
+  // A version being written (or stuck, or waiting for blocker answers) can be cancelled: the previous plan stays.
+  const cancellable =
+    !!progress && !cancelled && (RUNNING_STATUSES.includes(progress.status) || progress.status === "blocked");
 
   const load = useCallback(
     async (id: string) => {
@@ -95,6 +111,12 @@ export function PlanRunner({
         toast.error(body?.error ?? "Could not start the plan.");
         return;
       }
+      if (action.action === "cancel") {
+        toast.success(`Version ${progress?.version ?? ""} cancelled. The previous plan stays current.`);
+        router.push(`/projects/${projectId}/plan`);
+        router.refresh();
+        return;
+      }
       await load(body.planId);
       router.refresh(); // updates the stepper and project status in the header
     } catch {
@@ -125,18 +147,53 @@ export function PlanRunner({
 
   return (
     <div className="grid max-w-3xl gap-6">
-      <div>
-        <h2 className="text-lg font-semibold">GTM plan · version {progress.version}</h2>
-        <p className="text-sm text-muted-foreground">
-          {running
-            ? "The plan is being written on the server. You can close this page and come back."
-            : progress.status === "blocked"
-              ? "The Diagnosis Agent needs more information before the strategy can be written."
-              : progress.status === "failed" || progress.stale
-                ? "The run stopped before finishing. Finished steps are saved."
-                : "Finishing up…"}
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-72">
+          <h2 className="text-lg font-semibold">GTM plan · version {progress.version}</h2>
+          <p className="text-sm text-muted-foreground">
+            {cancelled
+              ? "This version was cancelled. The previous plan stays current."
+              : running
+                ? "The plan is being written on the server. You can close this page and come back."
+                : progress.status === "blocked"
+                  ? "The Diagnosis Agent needs more information before the strategy can be written."
+                  : progress.status === "failed" || progress.stale
+                    ? "The run stopped before finishing. Finished steps are saved."
+                    : "Finishing up…"}
+          </p>
+        </div>
+        {cancellable && (
+          <Button variant="outline" disabled={sending} onClick={() => setConfirmingCancel(true)}>
+            <XCircle aria-hidden />
+            Cancel this version
+          </Button>
+        )}
       </div>
+
+      <AlertDialog open={confirmingCancel} onOpenChange={setConfirmingCancel}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Cancel version {progress.version}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The new plan stops being written and is not used. Your previous plan stays the current one. A step the AI
+              is writing right now may still finish in the background, but nothing more is saved.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep writing</AlertDialogCancel>
+            <Button
+              variant="destructive"
+              disabled={sending}
+              onClick={() => {
+                setConfirmingCancel(false);
+                void send({ action: "cancel" });
+              }}
+            >
+              Cancel version {progress.version}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <ol className="grid gap-2">
         {progress.steps.map((step, index) => (
@@ -150,7 +207,18 @@ export function PlanRunner({
         ))}
       </ol>
 
-      {(progress.status === "failed" || progress.stale) && (
+      {cancelled && (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border p-4">
+          <p className="min-w-0 flex-1 basis-60 text-sm text-muted-foreground">
+            Nothing from this version is used. Start a new version when you want to regenerate the plan.
+          </p>
+          <Button variant="outline" disabled={sending} onClick={() => send({ action: "start" })}>
+            Start a new version
+          </Button>
+        </div>
+      )}
+
+      {!cancelled && (progress.status === "failed" || progress.stale) && (
         <div className="grid gap-3 rounded-xl border border-destructive/30 bg-destructive/5 p-4">
           <p className="flex items-start gap-2 text-sm">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden />

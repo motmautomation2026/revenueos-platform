@@ -14,7 +14,9 @@ import { scrubSecrets, secretValues } from "@/lib/checklist-secrets";
 import { buildPlanDocument, type PlanInternal } from "@/lib/plan/document";
 import { renderPlanHtml } from "@/lib/plan/render-html";
 import {
+  CANCELLED_ERROR,
   PLAN_STEPS,
+  isCancelled,
   RUNNING_STATUSES,
   STALE_RUN_MS,
   type Blocker,
@@ -76,6 +78,7 @@ export const planActionSchema = z.discriminatedUnion("action", [
     action: z.literal("override"),
     reason: z.string().trim().min(10, "Give a reason of at least 10 characters.").max(2000),
   }),
+  z.object({ action: z.literal("cancel") }),
 ]);
 export type PlanAction = z.infer<typeof planActionSchema>;
 
@@ -160,6 +163,7 @@ export async function applyPlanAction(
       if (!latest || !(latest.status === "failed" || isStale(latest))) {
         return refuse("There is no failed run to resume.");
       }
+      if (isCancelled(latest)) return refuse("This version was cancelled. Start a new version instead.");
       return requeue(latest, {});
     }
 
@@ -200,6 +204,34 @@ export async function applyPlanAction(
     case "override": {
       if (!latest || latest.status !== "blocked") return refuse("This plan is not blocked.");
       return requeue(latest, { override_reason: action.reason });
+    }
+
+    case "cancel": {
+      // Stops the version being written (or waiting for blocker answers). The running pipeline notices at its next
+      // write (they are all conditional on its own running status) and stops without saving anything more.
+      if (!latest || !(isRunning(latest.status) || latest.status === "blocked")) {
+        return refuse("There is no plan being written to cancel.");
+      }
+      const { data, error } = await supabase
+        .from(TABLES.plans)
+        .update({ status: "failed", error: CANCELLED_ERROR, finished_at: new Date().toISOString() })
+        .eq("id", latest.id)
+        .in("status", [...RUNNING_STATUSES, "blocked"])
+        .select("id");
+      if (error || !data?.length) return refuse("This version has just finished or stopped. Reload the page.");
+      // Back to where the project was: its previous finished plan, or no plan yet.
+      const { data: earlier } = await supabase
+        .from(TABLES.plans)
+        .select("id")
+        .eq("project_id", project.id)
+        .eq("status", "ready")
+        .limit(1)
+        .maybeSingle<{ id: string }>();
+      await supabase
+        .from(TABLES.projects)
+        .update({ status: earlier ? "plan_ready" : "checklist_submitted" })
+        .eq("id", project.id);
+      return { ok: true, planId: latest.id };
     }
   }
 }
@@ -376,8 +408,15 @@ function stepMessage(step: PlanStep, inputs: { diagnosis: string; later: string 
  */
 export async function runPipeline(planId: string): Promise<void> {
   const admin = createAdminClient();
-  const update = (changes: Record<string, unknown>) =>
-    admin.from(TABLES.plans).update(changes).eq("id", planId);
+  /**
+   * Every write is conditional on the run still being in the status this worker set, so a version the user cancelled
+   * (now `failed`) is never written to again: false = cancelled (or taken over), stop quietly.
+   */
+  const write = async (from: PlanStatus, changes: Record<string, unknown>) => {
+    const { data, error } = await admin.from(TABLES.plans).update(changes).eq("id", planId).eq("status", from).select("id");
+    if (error) throw new AgentError("Could not save the plan's progress.");
+    return !!data?.length;
+  };
 
   const { data: plan } = await admin
     .from(TABLES.plans)
@@ -404,9 +443,14 @@ export async function runPipeline(planId: string): Promise<void> {
 
     const { project, base, channelsAnswer, secrets } = await loadInputs(admin, plan.project_id);
 
+    // The status this worker holds: the first step it claimed, or still `queued` when every step was already saved.
+    let current: PlanStatus = firstStep ? (`${firstStep}_running` as PlanStatus) : "queued";
     for (const step of PLAN_STEPS) {
       if (plan[step]) continue;
-      if (step !== firstStep) await update({ status: `${step}_running` });
+      if (step !== firstStep) {
+        if (!(await write(current, { status: `${step}_running` }))) return;
+        current = `${step}_running` as PlanStatus;
+      }
 
       const input = { agent: step, projectId: plan.project_id, planId, userMessage: userMessage(step, base, plan, secrets), supabase: admin };
       let { data, raw } = await runAgent<Record<string, unknown>>(input);
@@ -423,18 +467,17 @@ export async function runPipeline(planId: string): Promise<void> {
         }
       }
       plan[step] = data;
-      const { error } = await update({ [step]: data });
-      if (error) throw new AgentError(`Could not save the ${step} result.`);
+      if (!(await write(current, { [step]: data }))) return;
 
       if (step === "diagnosis" && !plan.override_reason) {
         const readiness = (data.readiness ?? {}) as { can_proceed_to_strategy?: boolean; blockers?: Blocker[] };
         if (readiness.can_proceed_to_strategy === false) {
-          await update({
+          const blocked = await write(current, {
             status: "blocked",
             blockers: readiness.blockers ?? [],
             finished_at: new Date().toISOString(),
           });
-          await setProject("plan_blocked");
+          if (blocked) await setProject("plan_blocked");
           return;
         }
       }
@@ -446,19 +489,24 @@ export async function runPipeline(planId: string): Promise<void> {
       buildPlanDocument({ customerName: project.customer_name, ...plan }),
       planFooter({ version: plan.version, finished_at: finishedAt }, OPENAI_MODEL)
     );
-    await update({ status: "ready", html, error: null, finished_at: finishedAt });
-    await setProject("plan_ready");
+    if (await write(current, { status: "ready", html, error: null, finished_at: finishedAt })) await setProject("plan_ready");
   } catch (error) {
     console.error(`[plan ${planId}] pipeline failed:`, error instanceof Error ? error.message : error);
-    await update({
-      status: "failed",
-      error:
-        error instanceof AgentError
-          ? error.message
-          : "Something went wrong while writing the plan. You can resume from the failed step.",
-      finished_at: new Date().toISOString(),
-    });
-    await setProject("failed");
+    // Only a run that is still running fails: a cancelled one keeps its "Cancelled" note and the project its status.
+    const { data: failed } = await admin
+      .from(TABLES.plans)
+      .update({
+        status: "failed",
+        error:
+          error instanceof AgentError
+            ? error.message
+            : "Something went wrong while writing the plan. You can resume from the failed step.",
+        finished_at: new Date().toISOString(),
+      })
+      .eq("id", planId)
+      .in("status", RUNNING_STATUSES)
+      .select("id");
+    if (failed?.length) await setProject("failed");
   }
 }
 
