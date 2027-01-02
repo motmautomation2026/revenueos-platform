@@ -1,4 +1,5 @@
 import "server-only";
+import { toolAccountProblem } from "@/lib/brain/login-owner";
 
 // Live, server-side calls to the Landing Page tool's RevenueOS integration API. The key never
 // reaches the browser: the page and the landing-page server actions call these; the client only
@@ -37,6 +38,8 @@ export type LpAccount = {
   /** null when the tool is unreachable or not configured — i.e. we genuinely don't know. */
   known: boolean;
   email: string | null;
+  /** Why there is no account, in plain words (null when there is one, or the tool did not answer). */
+  problem: string | null;
 };
 
 /**
@@ -44,14 +47,14 @@ export type LpAccount = {
  * the same way Email / Calls / WhatsApp auto-provision. Idempotent. Never throws.
  */
 export async function lpEnsureAccount(clientRef: string, email: string | null, password: string | null): Promise<LpAccount> {
-  const r = await lpFetch<{ exists?: boolean; email?: string | null }>(`/account`, {
+  const r = await lpFetch<{ exists?: boolean; email?: string | null; error?: string }>(`/account`, {
     method: "POST",
     body: JSON.stringify({ client_reference: clientRef, email, password }),
   });
-  if (r.ok) return { exists: Boolean(r.data.exists), known: true, email: r.data.email ?? email ?? null };
+  if (r.ok) return { exists: Boolean(r.data.exists), known: true, email: r.data.email ?? email ?? null, problem: null };
   // 0/503 = tool unreachable or not configured → we don't know. 4xx (e.g. missing creds) = known, not set up.
   const unreachable = r.status === 0 || r.status === 503;
-  return { exists: false, known: !unreachable, email: null };
+  return { exists: false, known: !unreachable, email: null, problem: unreachable ? null : toolAccountProblem(r.status, r.data.error) };
 }
 
 export type LpGenerateResult = {

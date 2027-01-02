@@ -8,6 +8,7 @@ import { loadExecution } from "@/lib/brain/read";
 import { loadRequest } from "@/lib/brain/request-store";
 import { ENGAGEMENT_TYPE, sameEmailWarning } from "@/lib/projects";
 import { exactEmailPattern } from "@/lib/invite-link";
+import { syncLoginAfterEdit } from "@/lib/brain/auth-admin";
 import { editProjectSchema, newProjectSchema } from "@/lib/validation";
 import { TABLES } from "@/lib/supabase/tables";
 
@@ -122,12 +123,13 @@ export async function createProject(
  * the password, are required; the Edit form pre-fills the current password (read back there for the
  * owner) so it is edited in place rather than retyped. The password lives in
  * revenueos_brain_accounts and is written with the server-side key, the same as on creation.
+ * A changed email or password is put on the client's login too; `notice` = saved, but the login is not in step.
  */
 export async function updateProject(
   projectId: unknown,
   input: unknown,
   sameEmailOk = false
-): Promise<{ error: string } | { warning: string } | { ok: true }> {
+): Promise<{ error: string } | { warning: string } | { ok: true; notice: string | null }> {
   if (typeof projectId !== "string") return { error: "Invalid request." };
   const { supabase, user, project } = await requireProject(projectId);
   if (project.owner_id !== user.id) return { error: "Only the project owner can edit this project." };
@@ -166,6 +168,11 @@ export async function updateProject(
     };
   }
 
+  const { data: before } = await createAdminClient()
+    .from("revenueos_brain_accounts")
+    .select("workspace_password")
+    .eq("project_id", project.id)
+    .maybeSingle<{ workspace_password: string | null }>();
   const { error: passwordError } = await createAdminClient()
     .from("revenueos_brain_accounts")
     .upsert(
@@ -180,9 +187,13 @@ export async function updateProject(
     };
   }
 
+  // Only on a real change: renaming a project must not undo a password the client has set on the login since.
+  const passwordChanged = before?.workspace_password !== clientPassword;
+  const notice = emailChanged || passwordChanged ? await syncLoginAfterEdit(clientEmail, clientPassword, user.id) : null;
+
   revalidatePath("/projects");
   revalidatePath(`/projects/${project.id}`, "layout");
-  return { ok: true };
+  return { ok: true, notice };
 }
 
 type ArchiveResult = { ok: true } | { ok: false; error: string };

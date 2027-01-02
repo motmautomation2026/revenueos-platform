@@ -311,3 +311,17 @@ repo, no patch sync): edit it directly.
   next write (an AI call already started still finishes, nothing more is saved), never becomes ready or blocked, and its
   error path never overwrites "Cancelled". A cancelled version cannot be resumed; "Start a new version" makes the next.
 
+
+## The client login and its password (2027-01-02)
+
+- The platform, CRM, Landing Page and pSEO tools share ONE set of logins (Supabase auth), and a project's client email
+  can be anyone's. **A project sets a login's password only through `checkLogin`** (`lib/brain/auth-admin.ts`; rules in
+  `lib/brain/login-owner.ts`, tested): refused when the login is a person's own (owns or is a member of a project,
+  invited, signed up by itself, or is a client / tool account of another owner's project). A check that could not be
+  read = refused. (`crm_profiles` is not used: the platform's service key may not read it.) Before this, any owner could take over an account by using its email.
+- **Change password** checks first and saves nothing when refused; typing the password the login already has is allowed.
+  The owner's own login may be changed there, and the result says so.
+- **Edit project** puts a CHANGED email / password on the client's login too (`syncLoginAfterEdit`), never on the owner's
+  own login; when the two stay out of step the project is saved and a notice says what to do.
+- Landing Page / pSEO "Create account" says why it was refused (`toolAccountProblem`), usually: the email already has a
+  login with a different password.

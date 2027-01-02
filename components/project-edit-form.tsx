@@ -47,7 +47,8 @@ export function ProjectEditForm({
       setError("root", { message: result.error });
       return;
     }
-    toast.success("Project updated.");
+    if (result.notice) toast.warning(`Project saved. ${result.notice}`, { duration: 15000 });
+    else toast.success("Project updated.");
     router.push(`/projects/${projectId}`);
     router.refresh();
   });

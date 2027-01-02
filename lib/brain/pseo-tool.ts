@@ -1,4 +1,5 @@
 import "server-only";
+import { toolAccountProblem } from "@/lib/brain/login-owner";
 
 // Live, server-side calls to the pSEO tool's RevenueOS integration API
 // (the standalone revenueos_pseo app — a SEPARATE tool from the Landing Page one).
@@ -63,6 +64,8 @@ export type PsAccount = {
   /** null when the tool is unreachable or not configured — i.e. we genuinely don't know. */
   known: boolean;
   email: string | null;
+  /** Why there is no account, in plain words (null when there is one, or the tool did not answer). */
+  problem: string | null;
   projects: PsProjectSummary[];
 };
 
@@ -71,15 +74,16 @@ export type PsAccount = {
  * the same way Email / Calls / WhatsApp / Landing Page auto-provision. Idempotent. Never throws.
  */
 export async function psEnsureAccount(clientRef: string, email: string | null, password: string | null): Promise<PsAccount> {
-  const r = await psFetch<{ exists?: boolean; email?: string | null; projects?: unknown }>(`/account`, {
+  const r = await psFetch<{ exists?: boolean; email?: string | null; projects?: unknown; error?: string }>(`/account`, {
     method: "POST",
     body: JSON.stringify({ client_reference: clientRef, email, password }),
   });
   if (r.ok) {
-    return { exists: Boolean(r.data.exists), known: true, email: r.data.email ?? email ?? null, projects: mapProjects(r.data.projects) };
+    return { exists: Boolean(r.data.exists), known: true, email: r.data.email ?? email ?? null, problem: null, projects: mapProjects(r.data.projects) };
   }
   const unreachable = r.status === 0 || r.status === 503;
-  return { exists: false, known: !unreachable, email: null, projects: [] };
+  const problem = unreachable ? null : toolAccountProblem(r.status, r.data.error);
+  return { exists: false, known: !unreachable, email: null, problem, projects: [] };
 }
 
 export type PsCreateProjectResult = {

@@ -39,7 +39,7 @@ export async function ensurePseoAccount(input: unknown): Promise<PsAccountResult
   if (!ctx.ok) return ctx;
   const account = await psEnsureAccount(ctx.ref, ctx.email, ctx.password);
   if (!account.known) return { ok: false, error: UNREACHABLE };
-  if (!account.exists) return { ok: false, error: "The account couldn't be created — check the project's email/password." };
+  if (!account.exists) return { ok: false, error: account.problem ?? "The account couldn't be created. Try again." };
   return { ok: true, account };
 }
 

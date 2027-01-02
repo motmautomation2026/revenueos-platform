@@ -32,7 +32,7 @@ export async function ensureLandingAccount(input: unknown): Promise<LpAccountRes
   if (!account.known) {
     return { ok: false, error: "Couldn't reach the Landing Page tool. Check it's deployed and the key is set, then retry." };
   }
-  if (!account.exists) return { ok: false, error: "The account couldn't be created — check the project's email/password." };
+  if (!account.exists) return { ok: false, error: account.problem ?? "The account couldn't be created. Try again." };
   return { ok: true, account };
 }
 

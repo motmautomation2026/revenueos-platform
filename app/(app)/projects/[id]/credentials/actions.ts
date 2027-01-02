@@ -16,7 +16,8 @@ import {
 import { sendingLimitsSchema } from "@/lib/sending-limits";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { brainCustomerFor } from "@/lib/brain/read";
-import { resetLoginPassword } from "@/lib/brain/auth-admin";
+import { checkLogin, passwordOpens, setLoginPassword } from "@/lib/brain/auth-admin";
+import { LOGIN_NOT_YOURS } from "@/lib/brain/login-owner";
 import { loadLandingCredentials } from "@/lib/brain/landingpage";
 import { lpEnsureAccount } from "@/lib/brain/landingpage-tool";
 import { loadPseoCredentials } from "@/lib/brain/pseo";
@@ -94,6 +95,8 @@ const changeSchema = z.object({
  *  1. workspace_password column (what the Brain and new provisions use).
  *  2. the shared Supabase auth.users login (fixes platform login + Landing + pSEO sign-in in one reset).
  *  3. best-effort re-sync to the external tools (Email, WhatsApp) with the new password.
+ * Refused before anything is saved when the client email is another person's login (`checkLogin`), unless the password
+ * typed is the one that login already has.
  * No secret is ever returned to the browser.
  */
 export async function changeProjectPassword(input: unknown): Promise<Result> {
@@ -103,6 +106,13 @@ export async function changeProjectPassword(input: unknown): Promise<Result> {
   if (!owned) return { ok: false, error: "Only the project owner can change the password." };
   const { user, project } = owned;
   const { newPassword } = parsed.data;
+
+  const login = (project.customer_email ?? "").trim();
+  const check = login ? await checkLogin(login, user.id) : null;
+  if (check?.state === "error") return { ok: false, error: "Could not check the login. Nothing was changed. Try again." };
+  if (check?.state === "someone_else" && !(await passwordOpens(login, newPassword))) {
+    return { ok: false, error: LOGIN_NOT_YOURS };
+  }
 
   const admin = createAdminClient();
 
@@ -119,19 +129,20 @@ export async function changeProjectPassword(input: unknown): Promise<Result> {
     };
   }
 
-  const login = (project.customer_email ?? "").trim();
   const ref = await brainCustomerFor(project.id);
   const steps: string[] = ["Password saved"];
 
   // 2. Shared login reset (platform + Landing + pSEO all sign in against this one auth user).
-  if (login) {
-    const outcome = await resetLoginPassword(login, newPassword);
+  if (check?.state === "none") steps.push("Login: created on first use");
+  else if (check?.state === "someone_else") steps.push("Login: already has this password");
+  else if (check) {
+    const updated = await setLoginPassword(check, newPassword);
     steps.push(
-      outcome === "updated"
-        ? "Login updated (platform, Landing, pSEO)"
-        : outcome === "not_found"
-          ? "Login: created on first use"
-          : "Login: couldn't update — retry"
+      !updated
+        ? "Login: couldn't update — retry"
+        : check.state === "own"
+          ? "Your own login updated (platform, Landing, pSEO)"
+          : "Login updated (platform, Landing, pSEO)"
     );
   }
 
@@ -188,7 +199,7 @@ export async function ensureLandingAccount(input: unknown): Promise<Result> {
   revalidatePath(credentialsHref(owned.project.id));
   if (account.exists) return { ok: true, message: `Landing Page account ready (${account.email ?? email}).` };
   if (!account.known) return { ok: false, error: "The Landing Page tool didn't answer. Try again." };
-  return { ok: false, error: "The account couldn't be created — check the project's email/password (Change password), then retry." };
+  return { ok: false, error: account.problem ?? "The account couldn't be created. Try again." };
 }
 
 /** Create / connect the project's pSEO account from its own email + password. Owner only. */
@@ -205,5 +216,5 @@ export async function ensurePseoAccount(input: unknown): Promise<Result> {
   revalidatePath(credentialsHref(owned.project.id));
   if (account.exists) return { ok: true, message: `pSEO account ready (${account.email ?? email}).` };
   if (!account.known) return { ok: false, error: "The pSEO tool didn't answer. Try again." };
-  return { ok: false, error: "The account couldn't be created — check the project's email/password (Change password), then retry." };
+  return { ok: false, error: account.problem ?? "The account couldn't be created. Try again." };
 }
