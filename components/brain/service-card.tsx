@@ -20,6 +20,7 @@ export function ServiceRow({
   name,
   status,
   line,
+  account,
   startOpen = false,
   children,
 }: {
@@ -29,6 +30,8 @@ export function ServiceRow({
   status?: ChannelReadiness;
   /** For a setting, which has no status: its present value. */
   line?: string;
+  /** The tool account behind the channel; left out when it could not be read. */
+  account?: { made: boolean; text: string };
   startOpen?: boolean;
   children: React.ReactNode;
 }) {
@@ -44,6 +47,12 @@ export function ServiceRow({
         <span className="min-w-0 flex-1">
           <span className="block font-semibold">{name}</span>
           <span className="block text-sm break-words text-muted-foreground">{status?.line ?? line}</span>
+          {account && (
+            <span className={cn("mt-0.5 flex items-center gap-1.5 text-sm", account.made ? "text-emerald-700" : "text-muted-foreground")}>
+              {account.made ? <CircleCheck className="size-4 shrink-0" aria-hidden /> : <CircleDashed className="size-4 shrink-0" aria-hidden />}
+              {account.text}
+            </span>
+          )}
         </span>
         {state && status && (
           <span className={cn("flex shrink-0 items-center gap-1.5 text-sm font-medium", state.tone)}>

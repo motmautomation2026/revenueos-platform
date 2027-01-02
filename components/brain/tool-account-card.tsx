@@ -26,8 +26,9 @@ export function ToolAccountCard({
   linked: boolean;
   accountEmail: string | null;
   login: string | null;
-  builderHref: string;
-  builderLabel: string;
+  /** Left out when there is no page to go to from here. */
+  builderHref?: string;
+  builderLabel?: string;
   run: () => Promise<EnsureResult>;
 }) {
   const router = useRouter();
@@ -56,7 +57,7 @@ export function ToolAccountCard({
         {linked
           ? `The account is ready${accountEmail || login ? ` (${accountEmail || login})` : ""}. Nothing to do here.`
           : login
-            ? `One click, once. The account is made with ${login} and this project's password.`
+            ? `No account yet. Press Create account: it is made with ${login} and this project's password.`
             : "Add the customer's email on the project's Edit page first: it is the login."}
       </p>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -66,9 +67,11 @@ export function ToolAccountCard({
             Create account
           </Button>
         )}
-        <Link href={builderHref} className="inline-flex items-center gap-1.5 font-medium text-primary hover:underline">
-          {builderLabel} <ArrowRight className="size-3.5" aria-hidden />
-        </Link>
+        {builderHref && (
+          <Link href={builderHref} className="inline-flex items-center gap-1.5 font-medium text-primary hover:underline">
+            {builderLabel} <ArrowRight className="size-3.5" aria-hidden />
+          </Link>
+        )}
       </div>
     </div>
   );

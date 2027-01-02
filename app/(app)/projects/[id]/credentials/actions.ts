@@ -6,6 +6,7 @@ import { requireProject } from "@/lib/auth";
 import { credentialsHref, mailboxSchema } from "@/lib/credentials";
 import { SENDER_STYLE } from "@/lib/checklist-sender";
 import {
+  ensureEmailAccount,
   markRealismStale,
   removeMailbox,
   saveEmailStyle,
@@ -23,6 +24,8 @@ import { lpEnsureAccount } from "@/lib/brain/landingpage-tool";
 import { loadPseoCredentials } from "@/lib/brain/pseo";
 import { psEnsureAccount } from "@/lib/brain/pseo-tool";
 import { loadWhatsApp, loadWaCredentials } from "@/lib/brain/whatsapp";
+import { loadChannels } from "@/lib/brain/channels-store";
+import { startToolAccounts, type ToolAccountsResult } from "@/lib/brain/tool-accounts";
 import { waEnsureAccount } from "@/lib/brain/whatsapp-tool";
 
 // The Credentials tab: owner only. Passwords come in here and go only to the encrypted store and the email tool.
@@ -184,6 +187,28 @@ export async function changeProjectPassword(input: unknown): Promise<Result> {
   await markRealismStale(project.id);
   revalidatePath(credentialsHref(project.id));
   return { ok: true, message: steps.join(" · ") };
+}
+
+/** Credentials was opened with an Email / Landing Page / SEO account missing: make them (the page itself does WhatsApp's). Owner only. */
+export async function prepareToolAccounts(input: unknown): Promise<({ ok: true } & ToolAccountsResult) | { ok: false; error: string }> {
+  const parsed = z.object({ projectId: z.uuid() }).safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Invalid request." };
+  const owned = await ownedProject(parsed.data.projectId);
+  if (!owned) return { ok: false, error: "Only the project owner can change credentials." };
+  const { channels } = await loadChannels(owned.project.id);
+  const result = await startToolAccounts(owned.project.id, channels.filter((c) => c !== "WhatsApp"), 20_000);
+  return { ok: true, ...result };
+}
+
+/** Make the project's email-tool account by hand, before any mailbox. Owner only. */
+export async function createEmailAccount(input: unknown): Promise<Result> {
+  const parsed = z.object({ projectId: z.uuid() }).safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Invalid request." };
+  const owned = await ownedProject(parsed.data.projectId);
+  if (!owned) return NOT_OWNER;
+  const { problem } = await ensureEmailAccount(owned.project.id);
+  revalidatePath(credentialsHref(owned.project.id));
+  return problem ? { ok: false, error: problem } : { ok: true, message: "Email account ready. Now add a mailbox." };
 }
 
 /** Create / connect the project's Landing Page account from its own email + password. Owner only. */

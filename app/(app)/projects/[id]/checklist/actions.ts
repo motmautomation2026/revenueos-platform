@@ -4,7 +4,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { generateChecklist, type GenerateChecklistResult } from "@/lib/agents/checklist";
 import { requireProject } from "@/lib/auth";
-import { CHANNELS_CODE, channelsAnswerProblem, formatChannels, pickedChannels } from "@/lib/checklist-channels";
+import { CHANNELS_CODE, channelsAnswerProblem, formatChannels, parseChannels, pickedChannels } from "@/lib/checklist-channels";
+import { startToolAccounts } from "@/lib/brain/tool-accounts";
 import { SECRET_PROVIDED } from "@/lib/checklist-secrets";
 import { ExcelFormatError, parseChecklistWorkbook } from "@/lib/files/excel";
 import { TABLES } from "@/lib/supabase/tables";
@@ -71,7 +72,7 @@ export async function saveAnswer(input: unknown): Promise<Result> {
   return { ok: true };
 }
 
-export async function submitChecklist(projectId: unknown): Promise<Result> {
+export async function submitChecklist(projectId: unknown): Promise<Result<{ accountProblems: string[] }>> {
   const parsed = id.safeParse(projectId);
   if (!parsed.success) return INVALID;
   const { supabase, project } = await requireProject(parsed.data);
@@ -97,7 +98,9 @@ export async function submitChecklist(projectId: unknown): Promise<Result> {
   if (error) return { ok: false, error: "Could not submit the checklist." };
 
   await supabase.from(TABLES.projects).update({ status: "checklist_submitted" }).eq("id", project.id);
-  return { ok: true };
+  // The submit stands whatever the tools say: a problem is only shown, and Credentials tries again.
+  const { problems } = await startToolAccounts(project.id, parseChannels(channels?.answer), 10_000);
+  return { ok: true, accountProblems: problems };
 }
 
 /**

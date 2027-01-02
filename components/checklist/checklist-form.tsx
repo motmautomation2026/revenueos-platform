@@ -181,6 +181,7 @@ export function ChecklistForm({
     setBusy(null);
     if (!result.ok) return void toast.error(result.error);
     toast.success("Checklist submitted.");
+    for (const problem of result.accountProblems) toast.warning(problem, { duration: 15_000 });
     router.refresh();
   };
 

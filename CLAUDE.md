@@ -342,3 +342,19 @@ repo, no patch sync): edit it directly.
 - **A server action called from a button goes through `answered()`** (`lib/answered.ts`): a lost connection becomes a
   message in place, not the error screen. Actions that start paid work say it may have started (`MAYBE_STARTED`).
 - Tests run the real store against a stand-in database and tools: `tests/seo-automation-store.test.ts`.
+
+## When tool accounts are made (2027-01-02)
+
+- **Before anyone is asked to set something up** (`lib/brain/tool-accounts.ts`, tested): Email, WhatsApp, Landing Page
+  and SEO accounts of the TICKED channels are made when the checklist is submitted, when a channel is ticked later, and when
+  Credentials is opened (`ToolAccountsStarter`; the page itself does WhatsApp's). The button stays as the way to retry.
+  A refusal never blocks the submit: it is shown there (waits 10 s at most) and on Credentials.
+- **Landing Page, SEO and Email one after the other, never together**: they create the same shared login.
+- **Email without a mailbox** (`ensureEmailAccount`): the tool fixes the account's login and name at creation (409 for
+  any other), so the name is kept on a store row with address `account`, always `removed_at`, no secret: never a
+  mailbox. Edit project no longer changes `email_user_email` once the account is there (`emailAccountMade`). Not done
+  while the project still sends from its old checklist sender: any store row switches the Brain away from it.
+  `email_client_reference` is not written here: it means "email is set up" (`loadSetupGaps`).
+- **Credentials rows** show "✓ Account created by Brain" (also when made with the button: nothing records who pressed
+  it), "No account yet" + Create account inside the row, or "Uses another project's account".
+- **AI calls cannot be made early**: the calling tool only has `/launch`; the first test call or campaign makes it.

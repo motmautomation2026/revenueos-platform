@@ -13,7 +13,13 @@ const WORDS: Record<AccountStatusValue, string> = {
   created: "Created",
   reused: "Uses an account that already existed",
   error: "Could not be set up",
-  unknown: "Made by itself with the first campaign",
+  unknown: "",
+};
+
+/** When the tool makes it, while there is nothing to report yet. */
+const MADE_WHEN = {
+  email: "No campaign has used it yet",
+  calls: "Made with the first test call or campaign",
 };
 
 const dateTime = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
@@ -46,7 +52,7 @@ export function AccountStatusCard({ projectId, status, only }: { projectId: stri
       <div className="min-w-0">
         <p className="font-medium">Account in the {only === "email" ? "email" : "calling"} tool</p>
         <p className={cn("break-words", account.status === "error" ? "text-destructive" : "text-muted-foreground")}>
-          {[WORDS[account.status], account.account].filter(Boolean).join(": ")}
+          {[WORDS[account.status] || MADE_WHEN[only], account.account].filter(Boolean).join(": ")}
         </p>
         {account.status === "error" && account.detail && <p className="break-words text-muted-foreground">{account.detail}</p>}
         {account.checkedAt && (

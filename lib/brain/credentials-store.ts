@@ -108,6 +108,8 @@ export type CredentialsState = {
   reusedReference: string | null;
   /** The old checklist sender (SENDER-EMAIL) while no mailbox is in this store yet: shown, used by the Brain. */
   legacySender: string | null;
+  /** The project's own email-tool account is there (with or without a mailbox). */
+  accountMade: boolean;
   calls: { passwordSaved: boolean; tokenSaved: boolean };
 };
 
@@ -167,6 +169,7 @@ export const loadCredentials = cache(async (projectId: string): Promise<Credenti
     login: (projectRow?.customer_email ?? "").trim(),
     reusedReference: reference && reference !== (projectRow?.brain_customer_key ?? "").trim() ? reference : null,
     legacySender,
+    accountMade: !!reference || hasAccount(emailRows),
     calls: { passwordSaved: !!callSecrets?.calls_user_password, tokenSaved: !!callSecrets?.calls_vobiz_auth_token },
   };
 });
@@ -198,6 +201,74 @@ async function mailboxStates(ids: string[]): Promise<Map<string, string>> {
     );
   }
   return states;
+}
+
+/** A row (a mailbox, a removed one, or ACCOUNT_ROW) says the email tool has this project's account. */
+const hasAccount = (emailRows: Row[] | null) => !!emailRows?.some((row) => row.public.workspaceId);
+
+/**
+ * The address of the row that remembers an account made before any mailbox. It is never a mailbox (always "removed",
+ * no secret): it only keeps workspaceName, which the tool fixes at creation, where Test & connect and the Brain
+ * (run_for.stored_workspace_name) already look for it.
+ */
+const ACCOUNT_ROW = "account";
+
+/** True when the email tool already has this project's account: its login can then not change any more. */
+export async function emailAccountMade(projectId: string): Promise<boolean> {
+  const [emailRows, { data }] = await Promise.all([
+    rows(projectId, "email"),
+    createAdminClient().from("revenueos_brain_accounts").select("email_client_reference").eq("project_id", projectId).maybeSingle<{ email_client_reference: string | null }>(),
+  ]);
+  return hasAccount(emailRows) || !!data?.email_client_reference?.trim();
+}
+
+/**
+ * The project's email-tool account without a mailbox yet, under the same identity as Test & connect. Returns null when
+ * it is there, else why not. Safe to repeat. `skipped`: a project still sending from its old checklist sender, or from
+ * another project's account; a row here would switch the Brain away from the first, and the second needs none.
+ */
+export async function ensureEmailAccount(projectId: string): Promise<{ skipped?: boolean; problem: string | null }> {
+  const key = credentialsKey();
+  if (!key) return { skipped: true, problem: NOT_CONFIGURED };
+  const state = await loadCredentials(projectId);
+  if (!state.available) return { skipped: true, problem: "The email account could not be checked. Try again." };
+  if (state.accountMade) return { problem: null };
+  if (state.legacySender) return { skipped: true, problem: "Add the mailbox with Test & connect: the account is made with it." };
+
+  const admin = createAdminClient();
+  const [project, account] = await Promise.all([
+    admin.from(TABLES.projects).select("customer_name, customer_email, brain_customer_key").eq("id", projectId).maybeSingle<{
+      customer_name: string;
+      customer_email: string | null;
+      brain_customer_key: string | null;
+    }>(),
+    admin.from("revenueos_brain_accounts").select("email_client_reference, email_user_email, workspace_password").eq("project_id", projectId).maybeSingle<{
+      email_client_reference: string | null;
+      email_user_email: string | null;
+      workspace_password: string | null;
+    }>(),
+  ]);
+  if (project.error || account.error || !project.data) return { problem: "The project could not be read. Try again." };
+  const identity = emailAccountIdentity(project.data, account.data, []);
+  if (!identity.reference) return { problem: "This project has no Brain key yet. Ask the administrator." };
+  if (!identity.email) return { problem: "Add the client's email on the project's Edit page first." };
+  const password = (account.data?.workspace_password ?? "").trim();
+  const { status, reply } = await callEmailTool("POST", "/integrations/revenueos/users", { ...identity, ...(password ? { password } : {}) });
+  if (status < 200 || status >= 300 || !reply.workspace_id) return { problem: toolError(reply) };
+
+  const { error } = await admin.from(TABLE).upsert(
+    {
+      project_id: projectId,
+      channel: "email",
+      address: ACCOUNT_ROW,
+      public: { workspaceId: String(reply.workspace_id), workspaceName: identity.workspace_name },
+      secret: encryptSecret("{}", key),
+      status: "saved",
+      removed_at: new Date().toISOString(),
+    },
+    { onConflict: "project_id,channel,address" }
+  );
+  return { problem: error ? "The account was made, but it could not be saved here. Try again." : null };
 }
 
 /**

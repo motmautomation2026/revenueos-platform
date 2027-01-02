@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireProject, requireUser } from "@/lib/auth";
+import { emailAccountMade } from "@/lib/brain/credentials-store";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { loadExecution } from "@/lib/brain/read";
 import { loadRequest } from "@/lib/brain/request-store";
@@ -173,10 +174,17 @@ export async function updateProject(
     .select("workspace_password")
     .eq("project_id", project.id)
     .maybeSingle<{ workspace_password: string | null }>();
+  // The email tool fixes an account's login when it is made and refuses any other: keep the one it was made with.
+  const loginFixed = await emailAccountMade(project.id);
   const { error: passwordError } = await createAdminClient()
     .from("revenueos_brain_accounts")
     .upsert(
-      { project_id: project.id, updated_by: user.id, workspace_password: clientPassword, email_user_email: clientEmail },
+      {
+        project_id: project.id,
+        updated_by: user.id,
+        workspace_password: clientPassword,
+        ...(loginFixed ? {} : { email_user_email: clientEmail }),
+      },
       { onConflict: "project_id" }
     );
   if (passwordError) {

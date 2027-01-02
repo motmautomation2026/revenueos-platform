@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { z } from "zod";
 import { requireProject } from "@/lib/auth";
 import { MAX_NOTE_LENGTH } from "@/lib/brain/answers";
@@ -21,6 +22,7 @@ import { TABLES } from "@/lib/supabase/tables";
 import { senderSchema } from "@/lib/checklist-sender";
 import { CHANNEL_OPTIONS } from "@/lib/checklist-channels";
 import { saveChannels } from "@/lib/brain/channels-store";
+import { makeToolAccounts } from "@/lib/brain/tool-accounts";
 import { accountsSchema } from "@/lib/brain/accounts";
 import {
   answerRequest,
@@ -232,7 +234,10 @@ export async function saveChannelsAction(input: unknown): Promise<{ ok: true } |
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the form and try again." };
   const { user, project } = await requireProject(parsed.data.projectId);
   const result = await saveChannels(project.id, user.id, parsed.data.channels);
-  if (result.ok) revalidatePath(`/projects/${project.id}`, "layout");
+  if (result.ok) {
+    after(() => makeToolAccounts(project.id, parsed.data.channels));
+    revalidatePath(`/projects/${project.id}`, "layout");
+  }
   return result;
 }
 

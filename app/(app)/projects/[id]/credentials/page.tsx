@@ -12,6 +12,8 @@ import { ServiceRow } from "@/components/brain/service-card";
 import { Notice, ToolHeader } from "@/components/brain/tool-page";
 import { ProjectPasswordCard } from "@/components/brain/project-password-card";
 import { LandingCredentialsCard } from "@/components/brain/landing-credentials-card";
+import { EmailAccountCard } from "@/components/brain/email-account-card";
+import { ToolAccountsStarter } from "@/components/brain/tool-accounts-starter";
 import { PseoCredentialsCard } from "@/components/brain/pseo-credentials-card";
 import { loadCredentials, loadSendingLimits } from "@/lib/brain/credentials-store";
 import { SendingLimitsCard } from "@/components/brain/sending-limits-card";
@@ -73,6 +75,15 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
     landingPseo ? loadLandingPage(project.id) : null,
     landingPseo ? loadPseo(project.id) : null,
   ]);
+  // Only when really read as missing: an unreadable table is not "no account".
+  const missing = (tool: { linked: boolean; readFailed?: boolean } | null) => !!tool && !tool.linked && !tool.readFailed;
+  // Not for a project still on its old checklist sender: there Test & connect makes it (ensureEmailAccount).
+  const usedBy = (tool: "email" | "calls") => ["created", "reused"].includes(accountStatus?.[tool].status ?? "");
+  const emailMade = credentials.accountMade || usedBy("email");
+  const emailMissing = email && !emailMade && !credentials.legacySender && credentials.emailTool;
+  const makeAccounts = !!credentials.login && (missing(lp) || missing(ps) || emailMissing);
+  const account = (made: boolean, notYet = "No account yet") => ({ made, text: made ? "Account created by Brain" : notYet });
+  const shared = { made: true, text: "Uses another project's account" };
   const sending = email || whatsapp ? await loadSendingLimits(project.id, wa?.reference ?? null) : null;
 
   const emailStatus = emailReadiness({
@@ -84,7 +95,7 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
   const callsStatus = caller?.available ? callsReadiness(caller.view, accountStatus?.calls ?? null) : null;
   const waStatus = wa ? whatsappReadiness(!!wa.reference, wa.account) : null;
   const toolStatus = ({ linked, readFailed }: { linked: boolean; readFailed?: boolean }): ChannelReadiness =>
-    readFailed ? { state: "unknown", line: "Could not be read just now. Reload in a minute." } : linked ? { state: "ready", line: "Account made" } : { state: "setup", line: "Make the account with one click" };
+    readFailed ? { state: "unknown", line: "Could not be read just now. Reload in a minute." } : linked ? { state: "ready", line: "Nothing more to set up" } : { state: "setup", line: "Needs its account" };
 
   const shown = [
     email && { name: "Email", ...emailStatus },
@@ -118,6 +129,7 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
             </p>
           )
         )}
+        {makeAccounts && <ToolAccountsStarter projectId={project.id} />}
         {needs && (needs.lines.length > 0 || needs.stale) && (
           <p role="status" className="max-w-[75ch] text-sm">
             {needs.lines.length > 0 && (
@@ -138,7 +150,8 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
         </h3>
         <div className="divide-y overflow-hidden rounded-xl border">
           {email && (
-            <ServiceRow icon={<Mail />} name="Email" status={emailStatus} startOpen={startOpen("Email")}>
+            <ServiceRow icon={<Mail />} name="Email" status={emailStatus} account={credentials.reusedReference ? shared : account(emailMade)} startOpen={startOpen("Email")}>
+              {emailMissing && <EmailAccountCard projectId={project.id} login={credentials.login || null} />}
               <MailboxesCard
                 projectId={project.id}
                 mailboxes={credentials.mailboxes}
@@ -148,7 +161,7 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
                 legacySender={credentials.legacySender}
               />
               {emailStatus.state !== "setup" && <EmailTestCard projectId={project.id} />}
-              {accountStatus?.available && (
+              {accountStatus?.available && accountStatus.email.status !== "unknown" && (
                 <div className="border-t pt-4">
                   <AccountStatusCard projectId={project.id} status={accountStatus} only="email" />
                 </div>
@@ -157,7 +170,13 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
           )}
 
           {caller && callsStatus && (
-            <ServiceRow icon={<Phone />} name="AI calls" status={callsStatus} startOpen={startOpen("AI calls")}>
+            <ServiceRow
+              icon={<Phone />}
+              name="AI calls"
+              status={callsStatus}
+              account={caller.view.mode === "existing" ? shared : account(usedBy("calls"), "Account is created with the first test call or campaign")}
+              startOpen={startOpen("AI calls")}
+            >
               <CallerCard projectId={project.id} view={caller.view} />
               {caller.view.ready && (
                 <div className="grid grid-cols-[minmax(0,1fr)] gap-3 border-t pt-4">
@@ -174,7 +193,7 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
           )}
 
           {wa && waStatus && (
-            <ServiceRow icon={<MessageCircle />} name="WhatsApp" status={waStatus} startOpen={startOpen("WhatsApp")}>
+            <ServiceRow icon={<MessageCircle />} name="WhatsApp" status={waStatus} account={wa.account.known ? account(wa.account.exists) : undefined} startOpen={startOpen("WhatsApp")}>
               {wa.reference ? (
                 <WhatsAppLinkCard projectId={project.id} account={wa.account} toolUrl={WA_TOOL_URL} />
               ) : (
@@ -184,7 +203,7 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
           )}
 
           {lp && (
-            <ServiceRow icon={<Globe />} name="Landing Page" status={toolStatus(lp)} startOpen={startOpen("Landing Page")}>
+            <ServiceRow icon={<Globe />} name="Landing Page" status={toolStatus(lp)} account={lp.readFailed ? undefined : account(lp.linked)} startOpen={startOpen("Landing Page")}>
               <LandingCredentialsCard
                 projectId={project.id}
                 linked={lp.linked}
@@ -195,7 +214,7 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
           )}
 
           {ps && (
-            <ServiceRow icon={<FileSearch />} name="SEO Pages" status={toolStatus(ps)} startOpen={startOpen("SEO Pages")}>
+            <ServiceRow icon={<FileSearch />} name="SEO Pages" status={toolStatus(ps)} account={ps.readFailed ? undefined : account(ps.linked)} startOpen={startOpen("SEO Pages")}>
               <PseoCredentialsCard
                 projectId={project.id}
                 linked={ps.linked}

@@ -133,7 +133,7 @@ export function WhatsAppLinkCard({
           </p>
           <button type="button" onClick={retry} disabled={retrying} className={cn(buttonClass, "w-fit")}>
             {retrying && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
-            Try again
+            Create account
           </button>
         </div>
       ) : null}
