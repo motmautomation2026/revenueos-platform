@@ -1,5 +1,6 @@
 import "server-only";
-import { toolAccountProblem } from "@/lib/brain/login-owner";
+import { plainToolError, toolAccountProblem } from "@/lib/brain/login-owner";
+import { isTimeout, logToolFailure } from "@/lib/brain/tool-log";
 
 // Live, server-side calls to the pSEO tool's RevenueOS integration API
 // (the standalone revenueos_pseo app — a SEPARATE tool from the Landing Page one).
@@ -19,20 +20,34 @@ function key(): string {
 
 type Result<T> = { ok: boolean; status: number; data: T };
 
-async function psFetch<T = Record<string, unknown>>(path: string, init?: RequestInit): Promise<Result<T>> {
+const ANSWER_MS = 60_000;
+/** Reading a website and writing a page list are done by AI while we wait. */
+const AI_ANSWER_MS = 280_000;
+const TOO_SLOW = "The SEO tool did not answer in time. It may still be working: reload the page in a few minutes before you try again.";
+
+async function psFetch<T = Record<string, unknown>>(path: string, init?: RequestInit, answerMs = ANSWER_MS): Promise<Result<T>> {
   if (!key()) return { ok: false, status: 503, data: { error: "pSEO tool key not configured" } as T };
   try {
     const res = await fetch(`${base()}/api/v1/integrations/revenueos${path}`, {
       ...init,
       headers: { "X-RevenueOS-Key": key(), "Content-Type": "application/json", ...(init?.headers ?? {}) },
       cache: "no-store",
+      signal: AbortSignal.timeout(answerMs),
     });
-    const data = (await res.json().catch(() => ({}))) as T;
+    const data = (await res.json().catch((e) => {
+      if (isTimeout(e)) throw e;
+      return {};
+    })) as T & { error?: unknown };
+    if (!res.ok) logToolFailure("pseo", path, res.status, data?.error);
     return { ok: res.ok, status: res.status, data };
-  } catch {
-    return { ok: false, status: 0, data: { error: "pSEO tool unreachable" } as T };
+  } catch (error) {
+    logToolFailure("pseo", path, 0, error);
+    return { ok: false, status: 0, data: { error: isTimeout(error) ? TOO_SLOW : "pSEO tool unreachable" } as T };
   }
 }
+
+/** The tool's own error in plain words; undefined when it gave none. */
+const toolError = (error: unknown) => (typeof error === "string" && error ? plainToolError(error) : undefined);
 
 export type PsProjectSummary = {
   id: string;
@@ -118,13 +133,13 @@ export async function psCreateProject(input: {
       aiProvider: input.aiProvider,
       aiModel: input.aiModel,
     }),
-  });
+  }, AI_ANSWER_MS);
   if (!r.ok || !r.data.project?.id) {
     return {
       ok: false,
       projectId: null,
       warnings: [],
-      error: r.data?.error ?? (r.status === 0 ? "pSEO tool unreachable" : "Couldn't create the project"),
+      error: toolError(r.data?.error) ?? (r.status === 0 ? "pSEO tool unreachable" : "Couldn't create the project"),
     };
   }
   const warnings = Array.isArray(r.data.warnings) ? r.data.warnings.map((w) => String(w)) : [];
@@ -150,9 +165,9 @@ export async function psGeneratePlan(input: {
       password: input.password,
       projectId: input.projectId,
     }),
-  });
+  }, AI_ANSWER_MS);
   if (r.ok) return { ok: true };
-  return { ok: false, error: r.data?.error ?? (r.status === 0 ? "pSEO tool unreachable" : "Couldn't generate the plan") };
+  return { ok: false, error: toolError(r.data?.error) ?? (r.status === 0 ? "pSEO tool unreachable" : "Couldn't generate the plan") };
 }
 
 export type PsTargetVerifyResult =
@@ -185,7 +200,7 @@ export async function psVerifyPublishTarget(input: {
   if (r.ok && r.data.connected) {
     return { ok: true, repository: r.data.repository ?? null, host: r.data.host ?? null, private: r.data.private ?? null };
   }
-  return { ok: false, error: r.data?.error ?? (r.status === 0 ? "pSEO tool unreachable" : "The connection could not be verified") };
+  return { ok: false, error: toolError(r.data?.error) ?? (r.status === 0 ? "pSEO tool unreachable" : "The connection could not be verified") };
 }
 
 /** Connect (verify + save) a publishing target to a pSEO project. Publishing then deploys through it. */
@@ -211,7 +226,7 @@ export async function psConnectPublishTarget(input: {
     }),
   });
   if (r.ok) return { ok: true, status: r.data.status };
-  return { ok: false, error: r.data?.error ?? (r.status === 0 ? "pSEO tool unreachable" : "Couldn't connect the publishing target") };
+  return { ok: false, error: toolError(r.data?.error) ?? (r.status === 0 ? "pSEO tool unreachable" : "Couldn't connect the publishing target") };
 }
 
 export type PsPublishResult = { ok: boolean; error?: string };
@@ -241,5 +256,5 @@ export async function psPublish(input: {
   });
   // 202 Accepted is the success path (the job was queued).
   if (r.ok) return { ok: true };
-  return { ok: false, error: r.data?.error ?? (r.status === 0 ? "pSEO tool unreachable" : "Couldn't publish the page") };
+  return { ok: false, error: toolError(r.data?.error) ?? (r.status === 0 ? "pSEO tool unreachable" : "Couldn't publish the page") };
 }

@@ -28,6 +28,15 @@ export type SeoAutoState = {
   pseoSiteId: string | null;
   /** Last error, surfaced to the owner; a Retry clears it and advances again. */
   error: string | null;
+  /**
+   * A step being performed right now, taken with a compare-and-swap so two open tabs never perform the same (paid)
+   * step. One older than CLAIM_STALE_MS was interrupted: nobody knows if the tool did it, so a person decides.
+   */
+  claim: { step: SeoAutoStep; at: string } | null;
+  /** When publishing the landing was last asked: the tool needs a moment before its "failed" turns to "running". */
+  publishAskedAt: string | null;
+  /** Set by "Try again": the next publish step sends the failed pages once more. */
+  retryPages: boolean;
   updatedAt: string | null;
 };
 
@@ -38,8 +47,62 @@ export const EMPTY_SEO_AUTO_STATE: SeoAutoState = {
   landingPublished: false,
   pseoSiteId: null,
   error: null,
+  claim: null,
+  publishAskedAt: null,
+  retryPages: false,
   updatedAt: null,
 };
+
+export const CLAIM_STALE_MS = 15 * 60_000;
+const PUBLISH_START_MS = 60_000;
+
+/** "busy" = another tab is performing a step; "interrupted" = a step was begun and never reported back. */
+export function claimState(state: SeoAutoState, now: number): "free" | "busy" | "interrupted" {
+  if (!state.claim) return "free";
+  return now - Date.parse(state.claim.at) < CLAIM_STALE_MS ? "busy" : "interrupted";
+}
+
+/** The landing build's failure, not counting the "failed" a publish we just asked for is about to replace. */
+export function landingFailed(
+  gen: { stageStatus: string | null; error: string | null },
+  state: SeoAutoState,
+  now: number
+): boolean {
+  if (state.landingPublished && state.publishAskedAt && now - Date.parse(state.publishAskedAt) < PUBLISH_START_MS) return false;
+  return gen.stageStatus === "failed" || (!!gen.error && gen.stageStatus !== "running");
+}
+
+/**
+ * What "Try again" (or turning auto-build on again) changes, so it really starts again. A failed publish is asked
+ * again for the same page; a failed build is dropped and built anew, and the new page needs its own approval.
+ */
+export function retryPatch(
+  state: SeoAutoState,
+  landing: { failed: boolean; republishable: boolean } | null,
+  now: number
+): Partial<SeoAutoState> {
+  const patch: Partial<SeoAutoState> = { error: null, retryPages: true };
+  if (claimState(state, now) === "interrupted") patch.claim = null;
+  if (landing?.failed && landing.republishable) return { ...patch, landingPublished: false, publishAskedAt: null };
+  if (landing?.failed) {
+    return { ...patch, landingGenerationId: null, landingPublished: false, publishAskedAt: null, approved: false };
+  }
+  return patch;
+}
+
+/** Entry states in the SEO tool: a failed page is never sent again by itself (each try costs AI credit). */
+const PAGE_FAILED = new Set(["failed", "verification_failed"]);
+/** A person stopped or deleted it. */
+const PAGE_SKIPPED = new Set(["stopped", "deleted"]);
+
+export type PageState = "live" | "idle" | "failed" | "skipped" | "in_flight";
+
+export function pageState(e: { status: string | null; generationStatus: string | null }): PageState {
+  if (e.status === "published" || e.generationStatus === "live") return "live";
+  if (!e.generationStatus || e.generationStatus === "idle") return "idle";
+  if (PAGE_FAILED.has(e.generationStatus)) return "failed";
+  return PAGE_SKIPPED.has(e.generationStatus) ? "skipped" : "in_flight";
+}
 
 /** A normalized view of where the two tools really are, built by the server from live reads. */
 export type SeoAutoSnapshot = {
@@ -55,6 +118,8 @@ export type SeoAutoSnapshot = {
     live: boolean;
     /** The build errored. */
     failed: boolean;
+    /** It failed while being published: the page itself is built, so publishing can be asked again. */
+    republishable: boolean;
     /** lpPublish was already called for this build. */
     published: boolean;
   };
@@ -69,6 +134,12 @@ export type SeoAutoSnapshot = {
     hasPlan: boolean;
     /** Unpublished entries not yet queued (idle) — the ones a publish step should fire. */
     readyToPublish: number;
+    /** Entries whose last try failed. */
+    failed: number;
+    /** Entries a person stopped or deleted: never published, and not waited for. */
+    skipped: number;
+    /** "Try again" was clicked: send the failed ones once more. */
+    retryFailed: boolean;
   };
 };
 
@@ -85,6 +156,7 @@ export type SeoAutoStep =
 export type SeoAutoPhase =
   | "off"
   | "error"
+  | "unreadable"
   | "need_landing"
   | "landing_building"
   | "awaiting_approval"
@@ -120,7 +192,10 @@ export function nextSeoAction(s: SeoAutoSnapshot): SeoAutoDecision {
 
   // --- Landing phase: only while no landing is live and no pSEO site exists yet. ---
   if (!l.live && !s.site.exists) {
-    if (l.failed) return stop("error");
+    if (l.failed) {
+      if (l.republishable && s.approved && !l.published) return act("publishing_landing", "publish_landing");
+      return stop("error");
+    }
     if (l.built) {
       if (l.published) return wait("publishing_landing"); // approved + published, waiting to go live
       if (!s.approved) return wait("awaiting_approval"); // THE gate
@@ -138,9 +213,12 @@ export function nextSeoAction(s: SeoAutoSnapshot): SeoAutoDecision {
   if (s.site.entries === 0) {
     return s.site.hasPlan ? wait("planning") : act("need_plan", "generate_plan");
   }
-  if (s.site.published < s.site.entries) {
+  const open = s.site.entries - s.site.published - s.site.skipped;
+  if (open > 0) {
     if (!s.approved) return wait("awaiting_approval");
-    return s.site.readyToPublish > 0 ? act("publishing_pages", "publish_pages") : wait("publishing_pages");
+    if (s.site.readyToPublish > 0 || (s.site.failed > 0 && s.site.retryFailed)) return act("publishing_pages", "publish_pages");
+    // Wait for the ones on their way; then the failed ones are the owner's call.
+    return open > s.site.failed ? wait("publishing_pages") : stop("error");
   }
   return stop("done");
 }
@@ -149,6 +227,7 @@ export function nextSeoAction(s: SeoAutoSnapshot): SeoAutoDecision {
 export const SEO_AUTO_PHASE_LABEL: Record<SeoAutoPhase, string> = {
   off: "Auto-build is off",
   error: "Something needs attention",
+  unreadable: "The tools could not be read just now. Nothing was started; checking again…",
   need_landing: "Starting the landing page build…",
   landing_building: "Building your landing page…",
   awaiting_approval: "Your landing page is ready to review",

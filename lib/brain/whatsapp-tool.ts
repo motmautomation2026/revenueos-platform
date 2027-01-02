@@ -1,4 +1,5 @@
 import "server-only";
+import { isTimeout, logToolFailure } from "@/lib/brain/tool-log";
 
 // Live, server-side calls to the WhatsApp tool's RevenueOS integration API. The key never reaches the
 // browser: the page and the whatsapp server actions call these; the client only ever talks to our own
@@ -12,6 +13,8 @@ function key(): string {
   return process.env.WHATSAPP_TOOL_KEY ?? "";
 }
 
+const ANSWER_MS = 60_000;
+
 type WaResult<T> = { ok: boolean; status: number; data: T };
 
 async function waFetch<T = Record<string, unknown>>(path: string, init?: RequestInit): Promise<WaResult<T>> {
@@ -21,11 +24,19 @@ async function waFetch<T = Record<string, unknown>>(path: string, init?: Request
       ...init,
       headers: { "X-RevenueOS-Key": key(), "Content-Type": "application/json", ...(init?.headers ?? {}) },
       cache: "no-store",
+      signal: AbortSignal.timeout(ANSWER_MS),
     });
-    const data = (await res.json().catch(() => ({}))) as T;
+    const data = (await res.json().catch((e) => {
+      if (isTimeout(e)) throw e;
+      return {};
+    })) as T & { error?: unknown };
+    // 404 = no account yet, a normal answer.
+    if (!res.ok && res.status !== 404) logToolFailure("whatsapp", path, res.status, data?.error);
     return { ok: res.ok, status: res.status, data };
-  } catch {
-    return { ok: false, status: 0, data: { error: "WhatsApp tool unreachable" } as T };
+  } catch (error) {
+    logToolFailure("whatsapp", path, 0, error);
+    const text = isTimeout(error) ? "The WhatsApp tool did not answer in time. Try again in a minute." : "WhatsApp tool unreachable";
+    return { ok: false, status: 0, data: { error: text } as T };
   }
 }
 

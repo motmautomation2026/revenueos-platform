@@ -109,10 +109,11 @@ export async function changeProjectPassword(input: unknown): Promise<Result> {
 
   const login = (project.customer_email ?? "").trim();
   const check = login ? await checkLogin(login, user.id) : null;
-  if (check?.state === "error") return { ok: false, error: "Could not check the login. Nothing was changed. Try again." };
-  if (check?.state === "someone_else" && !(await passwordOpens(login, newPassword))) {
-    return { ok: false, error: LOGIN_NOT_YOURS };
+  const opens = check?.state === "someone_else" ? await passwordOpens(login, newPassword) : null;
+  if (check?.state === "error" || opens === "unknown") {
+    return { ok: false, error: "Could not check the login. Nothing was changed. Try again." };
   }
+  if (opens === "no") return { ok: false, error: LOGIN_NOT_YOURS };
 
   const admin = createAdminClient();
 

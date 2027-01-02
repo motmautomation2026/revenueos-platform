@@ -39,15 +39,18 @@ export const LOGIN_NOT_YOURS =
   "This client email is another person's login, so its password can't be changed from a project. " +
   "Enter the password that login already has, or use a different client email.";
 
+const OTHER_PASSWORD =
+  "This client email already has a login with a different password. The project's owner can fix it in " +
+  "Credentials > Login and password > Change password, then try again.";
+
+/** A tool's own error, with its two "wrong password" refusals said in plain words; anything else is kept as it is. */
+export const plainToolError = (reply: string) =>
+  /this password does not open it|did not authenticate/i.test(reply) ? OTHER_PASSWORD : reply;
+
 /** Why the Landing Page / pSEO tool did not open the account, in plain words. `reply` = the tool's own error. */
 export function toolAccountProblem(status: number, reply: unknown): string {
   const text = typeof reply === "string" ? reply : "";
-  if (status === 403 && /already exists/i.test(text)) {
-    return (
-      "This client email already has a login with a different password. The project's owner can fix it in " +
-      "Credentials > Login and password > Change password, then try again."
-    );
-  }
+  if (status === 403 && /already exists/i.test(text)) return OTHER_PASSWORD;
   if (status === 409) return "This client email's account is already used by another project. Use a different client email.";
   if (status === 400 && /password/i.test(text)) return "The project's client password must have 8 to 200 characters.";
   if (status === 400 && /email/i.test(text)) return "The project's client email is not valid. Correct it on the Edit page.";

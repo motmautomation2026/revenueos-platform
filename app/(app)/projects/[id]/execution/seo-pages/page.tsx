@@ -31,7 +31,9 @@ export default async function SeoPagesPage({ params }: { params: Promise<{ id: s
         find you.
       </ToolHeader>
 
-      {!ps.linked ? (
+      {ps.readFailed ? (
+        <Notice title="Your SEO pages could not be read">Nothing is lost. Reload this page in a minute.</Notice>
+      ) : !ps.linked ? (
         <SetupPseoAccount projectId={project.id} toolUrl={TOOL_URL} />
       ) : ps.projects.length === 0 ? (
         <>

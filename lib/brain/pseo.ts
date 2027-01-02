@@ -78,6 +78,8 @@ export type PseoView = {
   accountEmail: string | null;
   projects: PseoProject[];
   totals: { projects: number; entries: number; published: number };
+  /** The data could not be read: nothing here means "unknown", never "there is none". */
+  readFailed?: boolean;
 };
 
 const EMPTY: PseoView = {
@@ -123,22 +125,24 @@ function mapEntry(e: EntryRow): PseoEntry {
 
 export async function loadPseo(projectId: string): Promise<PseoView> {
   const ref = await brainCustomerFor(projectId);
-  if (!ref) return { ...EMPTY };
+  if (!ref) return { ...EMPTY, readFailed: true }; // every project has a key: none = it could not be read
 
   const db = createAdminClient();
   try {
-    const { data: acct } = await db
+    const { data: acct, error: acctError } = await db
       .from("pseo_accounts")
       .select("user_id, email")
       .eq("client_reference", ref)
       .maybeSingle<{ user_id: string; email: string | null }>();
+    if (acctError) throw acctError;
     if (!acct) return { ...EMPTY, available: true, clientReference: ref };
 
-    const { data: projRows } = await db
+    const { data: projRows, error: projRowsError } = await db
       .from("pseo_projects")
       .select("id, company_name, source_url, live_url, github_repo, created_at")
       .eq("user_id", acct.user_id)
       .order("created_at", { ascending: false });
+    if (projRowsError) throw projRowsError;
 
     const projects: PseoProject[] = [];
     const ids = (projRows ?? []).map((p) => String(p.id));
@@ -147,18 +151,20 @@ export async function loadPseo(projectId: string): Promise<PseoView> {
     const entriesByProject: Record<string, PseoEntry[]> = {};
     const planCount: Record<string, number> = {};
     if (ids.length) {
-      const { data: entryRows } = await db
+      const { data: entryRows, error: entryRowsError } = await db
         .from("pseo_entries")
         .select("id, plan_id, project_id, keyword, topic, page_type, status, generation_status, live_url, page_path, published_at, created_at")
         .in("project_id", ids)
         .order("created_at", { ascending: true });
+      if (entryRowsError) throw entryRowsError;
       for (const e of (entryRows ?? []) as EntryRow[]) {
         (entriesByProject[String(e.project_id)] ??= []).push(mapEntry(e));
       }
-      const { data: planRows } = await db
+      const { data: planRows, error: planRowsError } = await db
         .from("pseo_plans")
         .select("project_id")
         .in("project_id", ids);
+      if (planRowsError) throw planRowsError;
       for (const p of planRows ?? []) {
         const pid = String(p.project_id ?? "");
         if (pid) planCount[pid] = (planCount[pid] ?? 0) + 1;
@@ -168,11 +174,12 @@ export async function loadPseo(projectId: string): Promise<PseoView> {
     // Publishing targets (non-secret columns only — never encrypted_credentials).
     const targetsByProject: Record<string, PseoPublishTarget[]> = {};
     if (ids.length) {
-      const { data: targetRows } = await db
+      const { data: targetRows, error: targetRowsError } = await db
         .from("pseo_publish_targets")
         .select("id, project_id, method, config, status, verified_at")
         .in("project_id", ids)
         .order("created_at", { ascending: true });
+      if (targetRowsError) throw targetRowsError;
       for (const t of targetRows ?? []) {
         const pid = String(t.project_id ?? "");
         if (!pid) continue;
@@ -225,8 +232,9 @@ export async function loadPseo(projectId: string): Promise<PseoView> {
       projects,
       totals: { projects: projects.length, entries: totalEntries, published: totalPublished },
     };
-  } catch {
-    return { ...EMPTY, available: true, clientReference: ref };
+  } catch (error) {
+    console.error("[pseo] could not read the SEO pages:", (error as { message?: string })?.message ?? error);
+    return { ...EMPTY, available: true, clientReference: ref, readFailed: true };
   }
 }
 

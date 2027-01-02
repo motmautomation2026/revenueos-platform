@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isSignUp, loginOwner, toolAccountProblem, type LoginFacts } from "../lib/brain/login-owner";
+import { isSignUp, loginOwner, plainToolError, toolAccountProblem, type LoginFacts } from "../lib/brain/login-owner";
 
 const facts = (over: Partial<LoginFacts> = {}): LoginFacts => ({
   loginId: "login",
@@ -59,4 +59,10 @@ test("the tool's refusal is explained, and never shown raw", () => {
   assert.match(toolAccountProblem(401, "Wrong or missing X-RevenueOS-Key"), /administrator/);
   assert.equal(toolAccountProblem(500, "secret detail"), "The tool could not create the account. Try again in a minute.");
   assert.equal(toolAccountProblem(502, undefined), "The tool could not create the account. Try again in a minute.");
+});
+
+test("a wrong-password refusal is plain on every tool call; other errors keep the tool's words", () => {
+  assert.match(plainToolError("email/password did not authenticate for this account"), /Change password/);
+  assert.match(plainToolError("An account with this email already exists, and this password does not open it"), /Change password/);
+  assert.equal(plainToolError("Not enough credits"), "Not enough credits");
 });

@@ -156,7 +156,7 @@ export function SeoAutomationPanel({ projectId, initial }: { projectId: string; 
             <div className="grid gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3">
               <p className="flex items-start gap-1.5 text-sm text-destructive">
                 <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
-                {state.error ?? "Something went wrong."}
+                {view.label}
               </p>
               <div>
                 <button

@@ -75,21 +75,26 @@ export async function checkLogin(email: string, ownerId: string): Promise<LoginC
       linkedOwners: refs.map((ref) => linked.find((p) => p.brain_customer_key === ref)?.owner_id ?? null),
     });
     return { state, id: login.id };
-  } catch {
+  } catch (error) {
+    console.error("[login] could not check whose login a client email is:", (error as { message?: string })?.message ?? error);
     return { state: "error" };
   }
 }
 
-/** Whether this password already opens the login. Uses a client of its own, and ends the session it made. */
-export async function passwordOpens(email: string, password: string): Promise<boolean> {
+/**
+ * Whether this password already opens the login. "unknown" = the login service did not say (down, busy): never to be
+ * read as a wrong password. Uses a client of its own, and ends the session it made.
+ */
+export async function passwordOpens(email: string, password: string): Promise<"yes" | "no" | "unknown"> {
   try {
     const client = createAdminClient();
     const { data, error } = await client.auth.signInWithPassword({ email: email.trim(), password });
-    if (error || !data.session) return false;
-    await client.auth.signOut({ scope: "local" });
-    return true;
+    if (error?.code === "invalid_credentials") return "no";
+    if (error || !data.session) return "unknown";
+    await client.auth.signOut({ scope: "local" }).catch(() => undefined);
+    return "yes";
   } catch {
-    return false;
+    return "unknown";
   }
 }
 
@@ -98,6 +103,7 @@ export async function setLoginPassword(check: LoginCheck, newPassword: string): 
   if (check.state !== "client" && check.state !== "own") return false;
   try {
     const { error } = await createAdminClient().auth.admin.updateUserById(check.id, { password: newPassword });
+    if (error) console.error("[login] could not set a client login's password:", error.message);
     return !error;
   } catch {
     return false;
@@ -112,7 +118,11 @@ export async function setLoginPassword(check: LoginCheck, newPassword: string): 
 export async function syncLoginAfterEdit(email: string, password: string, ownerId: string): Promise<string | null> {
   const check = await checkLogin(email, ownerId);
   if (check.state === "none") return null; // the tool makes it with this password on first use
-  if (check.state !== "error" && (await passwordOpens(email, password))) return null;
+  const opens = check.state === "error" ? "unknown" : await passwordOpens(email, password);
+  if (opens === "yes") return null;
+  if (check.state !== "client" && opens === "unknown") {
+    return "The client's login could not be checked just now. If Landing Page or SEO Pages can't open it, set the password again in Credentials > Login and password.";
+  }
   if (check.state === "someone_else") {
     return "This client email is another person's login with a different password, so Landing Page and SEO Pages can't open it. Enter that login's password, or use a different client email.";
   }

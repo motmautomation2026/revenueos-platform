@@ -325,3 +325,18 @@ repo, no patch sync): edit it directly.
   own login; when the two stay out of step the project is saved and a notice says what to do.
 - Landing Page / pSEO "Create account" says why it was refused (`toolAccountProblem`), usually: the email already has a
   login with a different password.
+
+## Auto-build and tool errors (2027-01-02)
+
+- Auto-build steps cost money (`lib/brain/seo-automation-store.ts`). **A failed read is never "there is none yet"**:
+  any unreadable table = phase `unreadable`, no step. `loadPseo` says `readFailed`; the SEO Pages page then says so.
+- **A step is claimed first** (`claim` in `seo_automation`, compare-and-swap on its `updatedAt`), so two tabs never do it
+  twice. Every save goes through `patchState` / `swapState`, never a plain write. A claim older than 15 minutes =
+  interrupted: nobody knows if it was done, so the owner is asked; it is never repeated by itself.
+- **A failed SEO page is never sent again by itself** (`pageState`), only by "Try again" (`retryPages`); stopped ones
+  never. Only the site auto-build made is published.
+- **Try again / turning on** (`retryPatch`): a failed publish is asked again for the same page; a failed build is dropped
+  and built anew, and needs a new approval.
+- SEO and WhatsApp tool calls have a time limit, and every refused or unanswered one logs a `[tool …]` line
+  (`lib/brain/tool-log.ts`, never the request body). The Landing Page client does not yet (its files are not ours).
+- Tests run the real store against a stand-in database and tools: `tests/seo-automation-store.test.ts`.
