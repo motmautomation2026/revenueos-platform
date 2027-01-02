@@ -423,29 +423,38 @@ export type SendingProgress = {
   failed: number;
   /** PLANNED + SCHEDULED. */
   toSend: number;
-  /** When the next email was due, if that is more than OVERDUE_AFTER_MS ago and it has still not gone out. */
+  /** When the next email was due, if that is more than OVERDUE_AFTER_MS ago and nothing went out since then either. */
   overdueSince: string | null;
+  /** When the next email goes out, if that is still to come. Null while emails wait their turn (one a minute). */
+  nextAt: string | null;
   /** A mailbox has an ACTIVE safety hold: sending is paused, so late is not "overdue". */
   held: boolean;
   finished: boolean;
 };
 
-/** The email tool sends inside its window; two hours past the due time means it is not sending. */
+/**
+ * The email tool sends inside its window, one email a minute per mailbox, and a waiting email keeps its due time: two
+ * hours past the due time AND two hours without any email sent means it is not sending.
+ */
 export const OVERDUE_AFTER_MS = 2 * 60 * 60 * 1000;
 
 export function sendingProgress(
   stats: { messages: number; sent: number; failed: number; waiting: number; nextDueAt: string | null; status: string },
   now: number,
-  held = false
+  held = false,
+  /** The last email sent by any campaign of this customer: they share the mailboxes. */
+  lastSentAt: string | null = null
 ): SendingProgress {
   const toSend = stats.waiting;
   const due = stats.nextDueAt ? Date.parse(stats.nextDueAt) : NaN;
+  const silentSince = Math.max(due, (lastSentAt && Date.parse(lastSentAt)) || 0);
   return {
     total: stats.messages,
     sent: stats.sent,
     failed: stats.failed,
     toSend,
-    overdueSince: !held && toSend > 0 && Number.isFinite(due) && now - due > OVERDUE_AFTER_MS ? stats.nextDueAt : null,
+    overdueSince: !held && toSend > 0 && Number.isFinite(due) && now - silentSince > OVERDUE_AFTER_MS ? stats.nextDueAt : null,
+    nextAt: toSend > 0 && due > now ? stats.nextDueAt : null,
     held: held && toSend > 0,
     finished: toSend === 0 || /^complet/i.test(stats.status),
   };

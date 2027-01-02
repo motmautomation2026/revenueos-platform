@@ -118,9 +118,10 @@ export default async function EmailPage(props: ExecutionPageProps) {
   const now = Date.now();
   const dashboard = `${base}${query.run ? `?run=${encodeURIComponent(query.run)}` : ""}#decisions`;
   const row = channelThisMonth("email", month?.results ?? null, rows.tasks);
+  const lastSentAt = [...stats.values()].flatMap((s) => s.lastSentAt ?? []).sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
   const progressOf = (c: EmailCampaign) => {
     const s = stats.get(c.campaignId);
-    return s ? sendingProgress(s, now, held) : null;
+    return s ? sendingProgress(s, now, held, lastSentAt) : null;
   };
   // One late campaign or ten, the cause is the same: say it once, with the oldest date.
   const overdue = report.campaigns
@@ -486,9 +487,11 @@ function Sending({ stats, progress, repliesReadable }: { stats: EmailStats; prog
               ? "Paused by a safety hold"
               : progress.overdueSince
                 ? `Late since ${dateTime.format(new Date(progress.overdueSince))}`
-                : progress.toSend > 0 && stats.nextDueAt
-                  ? `next ${dateTime.format(new Date(stats.nextDueAt))}`
-                  : undefined,
+                : progress.nextAt
+                  ? `next ${dateTime.format(new Date(progress.nextAt))}`
+                  : progress.toSend > 0
+                    ? "Waiting for their turn"
+                    : undefined,
           },
           {
             label: "Opened",

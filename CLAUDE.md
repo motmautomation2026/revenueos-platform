@@ -400,3 +400,5 @@ repo, no patch sync): edit it directly.
   (at most an hour old, `asOf`) and says so; Credentials says "Could not be checked", never "Ready". A look (GET) comes first; the
   account is only made when the tool says there is none. Linking and test messages keep their 60 s.
 - Index on `brain_tool_calls.task_row_id`: migration `0030_brain_tool_calls_index.sql`, run by hand.
+- **"Emails are late" needs two hours without any email sent** (`sendingProgress`): the email tool leaves waiting emails
+  untouched until their mailbox's turn (one a minute), so an old due time alone is normal.

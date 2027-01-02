@@ -357,11 +357,16 @@ test("sending: counts the messages that exist; waiting is PLANNED + SCHEDULED; a
     failed: 0,
     toSend: 76,
     overdueSince: "2026-12-09T05:00:00Z",
+    nextAt: null,
     held: false,
     finished: false,
   });
   // Within two hours of the due time it is not overdue yet.
   assert.equal(sendingProgress(stats, Date.parse("2026-12-09T06:00:00Z")).overdueSince, null);
+  // Waiting emails keep their due time: while others still go out they wait their turn, they are not late.
+  assert.equal(sendingProgress(stats, now, false, "2026-12-11T07:30:00Z").overdueSince, null);
+  assert.equal(sendingProgress(stats, now, false, "2026-12-11T05:00:00Z").overdueSince, "2026-12-09T05:00:00Z");
+  assert.equal(sendingProgress(stats, Date.parse("2026-12-09T04:00:00Z")).nextAt, "2026-12-09T05:00:00Z");
   // An ACTIVE safety hold: paused, never "overdue".
   const held = sendingProgress(stats, now, true);
   assert.deepEqual([held.held, held.overdueSince], [true, null]);
