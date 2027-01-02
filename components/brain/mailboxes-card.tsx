@@ -12,7 +12,7 @@ import { FormField } from "@/components/form-field";
 import { SENDER_ITEMS, SENDER_SECURITY_OPTIONS, SENDER_STYLE } from "@/lib/checklist-sender";
 import { mailboxSchema, type EmailStyle, type MailboxInput, type MailboxView } from "@/lib/credentials";
 import { chooseEmailStyle, connectMailbox, disconnectMailbox } from "@/app/(app)/projects/[id]/credentials/actions";
-import { mailboxProblem } from "@/lib/brain/credentials-view";
+import { holdProblem, mailboxProblem } from "@/lib/brain/credentials-view";
 import { cn } from "@/lib/utils";
 
 const FIELDS = SENDER_ITEMS.filter((item) => item.key !== "style");
@@ -24,6 +24,8 @@ const PRESETS = [
   { name: "Gmail", host: "smtp.gmail.com", imapHost: "imap.gmail.com" },
   { name: "Microsoft 365", host: "smtp.office365.com", imapHost: "outlook.office365.com" },
 ];
+
+const dateTime = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
 
 const STATUS: Record<MailboxView["status"], { label: string; tone: string }> = {
   connected: { label: "Works", tone: "bg-emerald-500/15 text-emerald-800" },
@@ -105,9 +107,12 @@ export function MailboxesCard({
                     {!m.imapHost && ". Replies cannot be read: no IMAP server"}
                   </p>
                 </div>
-                <span className={cn("rounded-full px-2.5 py-0.5 text-xs font-semibold", STATUS[m.status].tone)}>
-                  {STATUS[m.status].label}
-                </span>
+                {/* A paused mailbox is connected but sends nothing: never "Works" beside it. */}
+                {!(m.status === "connected" && m.toolState === "Safety hold") && (
+                  <span className={cn("rounded-full px-2.5 py-0.5 text-xs font-semibold", STATUS[m.status].tone)}>
+                    {STATUS[m.status].label}
+                  </span>
+                )}
                 {m.toolState && <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-900">{m.toolState}</span>}
                 <span className="flex items-center">
                   {!blocked && (
@@ -130,6 +135,15 @@ export function MailboxesCard({
                   </Button>
                 </span>
               </div>
+              {m.hold && (
+                <div className="max-w-[75ch] text-sm">
+                  <p>
+                    No email goes out from it since {dateTime.format(new Date(m.hold.since))}. {holdProblem(m.hold)}
+                    {m.hold.resumeAt && ` Expected: ${dateTime.format(new Date(m.hold.resumeAt))}.`}
+                  </p>
+                  <p className="text-xs break-words text-muted-foreground">The email tool said: {m.hold.reason}</p>
+                </div>
+              )}
               {m.status === "failed" && m.lastError && (
                 <div className="max-w-[75ch] text-sm">
                   <p>{mailboxProblem(m.lastError) ?? "The mailbox could not be connected. Press Edit, check the details and test it again."}</p>

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { callsReadiness, emailReadiness, mailboxProblem, whatsappReadiness } from "../lib/brain/credentials-view";
+import { callsReadiness, emailReadiness, holdProblem, mailboxProblem, whatsappReadiness } from "../lib/brain/credentials-view";
 
 const box = (status: "connected" | "saved" | "failed", toolState: string | null = null) => ({ email: "a@x.test", status, toolState });
 const email = (over: Partial<Parameters<typeof emailReadiness>[0]>) =>
@@ -38,4 +38,17 @@ test("mail server refusals in plain words; an unknown one is not guessed at", ()
   assert.match(mailboxProblem("535-5.7.8 Username and Password not accepted")!, /app password/);
   assert.match(mailboxProblem("getaddrinfo ENOTFOUND smtp.x")!, /server names/);
   assert.equal(mailboxProblem("something odd"), null);
+});
+
+test("a paused mailbox: each reason of the email tool says what to do, and when a person is needed", () => {
+  const words = (reason: string, resumeAt: string | null = null) => holdProblem({ reason, resumeAt });
+  const blocked = words("This mailbox has stopped: it looks blocked, many recipient servers refused it at once. No recipient was marked as bad.");
+  assert.match(blocked, /may be blocked.*Release and allow sending/);
+  assert.match(words("Bounce rate 31.0% over the last 7 days (9 of 29 emails bounced or were refused)."), /address is wrong.*Release/);
+  assert.match(words("Your email provider is blocking this mailbox from sending, so it has stopped."), /Log in at the provider.*Release/);
+  const limit = "Your email provider's daily sending limit was reached, so this mailbox has stopped.";
+  assert.doesNotMatch(words(limit, "2026-12-30T00:00:00Z"), /Release/);
+  assert.match(words(limit), /Release/);
+  assert.doesNotMatch(words("Provider checkpoint expired; resync required"), /Release/);
+  assert.match(words("something new"), /reason below.*Release/);
 });

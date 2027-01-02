@@ -17,6 +17,7 @@ import {
   type CallSecrets,
   type CredentialStatus,
   type EmailStyle,
+  type MailboxHold,
   type MailboxInput,
   type MailboxPublic,
   type MailboxView,
@@ -147,6 +148,7 @@ export const loadCredentials = cache(async (projectId: string): Promise<Credenti
 
   const mailboxes = (emailRows ?? []).filter((row) => !row.removed_at);
   const live = await mailboxStates(mailboxes.map((row) => row.public.mailboxId).filter((id): id is string => !!id));
+  const holds = await mailboxHolds([...live].filter(([, state]) => state === "Safety hold").map(([id]) => id));
 
   return {
     configured: !!key,
@@ -165,6 +167,7 @@ export const loadCredentials = cache(async (projectId: string): Promise<Credenti
         lastError: row.last_error,
         testedAt: row.tested_at,
         toolState: (row.public.mailboxId && live.get(row.public.mailboxId)) || null,
+        hold: holds.get(row.public.mailboxId ?? "") ?? null,
       })),
     emailStyle: projectRow?.email_style ?? null,
     login: (projectRow?.customer_email ?? "").trim(),
@@ -202,6 +205,14 @@ async function mailboxStates(ids: string[]): Promise<Map<string, string>> {
     );
   }
   return states;
+}
+
+/** Why each paused mailbox is paused (0029). Unreadable or not applied = nothing: the "Safety hold" mark still shows. */
+async function mailboxHolds(ids: string[]): Promise<Map<string, MailboxHold>> {
+  if (!ids.length) return new Map();
+  const { data } = await createAdminClient().rpc("revenueos_mailbox_holds", { p_mailbox_ids: ids });
+  const rows = (Array.isArray(data) ? data : []) as { mailbox_id: string; reason: string; held_at: string; resume_at: string | null }[];
+  return new Map(rows.map((h) => [h.mailbox_id, { reason: h.reason, since: h.held_at, resumeAt: h.resume_at }]));
 }
 
 /** A row (a mailbox, a removed one, or ACCOUNT_ROW) says the email tool has this project's account. */

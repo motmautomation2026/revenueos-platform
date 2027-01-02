@@ -234,6 +234,9 @@ repo, no patch sync): edit it directly.
   Email, Calls and WhatsApp pages use the same ones inside a `Fold`).
 - **The states are code, tested** (`lib/brain/credentials-view.ts`): one failed mailbox makes Email a Problem even while
   another sends; a tool account "not created yet" is not unfinished setup (the first campaign makes it).
+- **A paused mailbox says why** (2027-01-02): reason, since when and what to do (`holdProblem`), from the database function
+  `revenueos_mailbox_holds` (migration `0029_mailbox_holds.sql`, run by hand; until then only "Safety hold"). It is
+  released in the email tool, not here. Never "Works" beside it.
 - The mailbox form fills the Gmail / Microsoft 365 server names; a mail server refusal is explained (`mailboxProblem`),
   with the server's own words under it.
 

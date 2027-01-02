@@ -73,3 +73,20 @@ export function mailboxProblem(error: string): string | null {
   }
   return null;
 }
+
+/** Why the email tool paused a mailbox and what to do about it. Its own words are shown under this. */
+export function holdProblem(hold: { reason: string; resumeAt: string | null }): string {
+  const release = "open this mailbox in the email tool and press \"Release and allow sending\".";
+  if (hold.resumeAt) return "The mail provider's daily sending limit was reached. Nothing to do: it goes on by itself.";
+  if (/bounce rate/i.test(hold.reason)) {
+    return `Too many emails came back because the address is wrong. Check the list first, then ${release}`;
+  }
+  if (/looks blocked/i.test(hold.reason)) {
+    return `Several companies refused its emails at once, so it may be blocked. Check that it can still send a normal email, then ${release}`;
+  }
+  if (/is blocking this mailbox/i.test(hold.reason)) {
+    return `The mail provider blocks this mailbox. Log in at the provider and look for a warning, then ${release}`;
+  }
+  if (/resync/i.test(hold.reason)) return "The email tool is reading the inbox again. It goes on by itself when that is done.";
+  return `The email tool paused it. When the reason below is solved, ${release}`;
+}

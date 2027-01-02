@@ -38,7 +38,12 @@ export type MailboxView = MailboxPublic & {
   testedAt: string | null;
   /** The email tool's own state when it differs from plain "connected": safety hold, warming up (day N)... */
   toolState: string | null;
+  /** Why the email tool paused it, in its own words (0029); null when it is not paused or that could not be read. */
+  hold: MailboxHold | null;
 };
+
+/** `resumeAt` null = it stays paused until a person releases it in the email tool. */
+export type MailboxHold = { reason: string; since: string; resumeAt: string | null };
 
 export type CallSecrets = { calls_user_password?: string; calls_vobiz_auth_token?: string };
 export const CALL_SECRET_COLUMNS = ["calls_user_password", "calls_vobiz_auth_token"] as const;
