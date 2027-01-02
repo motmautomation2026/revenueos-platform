@@ -53,9 +53,11 @@ export function callsReadiness(
 
 export function whatsappReadiness(
   hasReference: boolean,
-  account: { known: boolean; connected: boolean; devices: { name: string; phone: string | null; status: string }[] }
+  account: { known: boolean; connected: boolean; asOf?: string; devices: { name: string; phone: string | null; status: string }[] }
 ): ChannelReadiness {
   if (!hasReference) return { state: "setup", line: "Can be linked once execution has started" };
+  // Only its last answer is known: not "Ready", nobody knows if the phone is still linked.
+  if (account.asOf) return { state: "unknown", line: "The WhatsApp tool did not answer" };
   if (account.connected) {
     const phones = account.devices.filter((d) => d.status === "connected").map((d) => d.phone || d.name).filter(Boolean);
     return { state: "ready", line: phones.join(", ") || "Phone linked" };

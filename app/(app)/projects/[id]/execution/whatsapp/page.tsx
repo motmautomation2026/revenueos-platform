@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { CheckCheck, MessageCircle } from "lucide-react";
 import { loadWhatsApp, type WaCampaign, type WaInbound } from "@/lib/brain/whatsapp";
 import { projectWaAccount } from "@/lib/brain/whatsapp-account";
+import type { WaAccount } from "@/lib/brain/whatsapp-tool";
 import { loadCustomerTotals } from "@/lib/brain/read";
 import { loadResults } from "@/lib/brain/results-store";
 import { explainFailure } from "@/lib/brain/decision-words";
@@ -28,6 +29,8 @@ export const metadata: Metadata = { title: "WhatsApp" };
 
 const TOOL_URL = process.env.WHATSAPP_TOOL_URL ?? "https://revenueoswhatsapp.forgegrowth.agency";
 
+const NO_ACCOUNT: WaAccount = { exists: false, known: false, email: null, connected: false, devices: [] };
+
 const STATUS: Record<string, string> = { running: "Sending", paused: "Paused", completed: "Finished" };
 const started = (c: WaCampaign) => (c.status ?? "").toLowerCase() in STATUS;
 const plural = (n: number, one: string, many: string) => `${number.format(n)} ${n === 1 ? one : many}`;
@@ -40,7 +43,7 @@ export default async function WhatsAppPage(props: ExecutionPageProps) {
     // Auto-provision the account from the project's own email + password (like Email/Calls), then read status.
     ref
       ? projectWaAccount(project.id, ref)
-      : { exists: false, known: false, email: null, connected: false, devices: [] },
+      : NO_ACCOUNT,
     // The same numbers the sidebar and dashboard use (client_reference is the customer key).
     ref ? loadCustomerTotals(ref) : null,
     ref && data.state === "ok" ? loadResults(project.id, data.customer) : null,
@@ -78,6 +81,11 @@ export default async function WhatsAppPage(props: ExecutionPageProps) {
 
       <div className="grid grid-cols-[minmax(0,1fr)] gap-3 empty:hidden">
         {ok && <NeedsAnswer questions={toolQuestions(ok.view, ["whatsapp"])} href={dashboard} />}
+        {account.asOf && (
+          <Notice title="The WhatsApp tool is not answering right now">
+            What this page says about the sending phone is from {dateTime.format(new Date(account.asOf))}.
+          </Notice>
+        )}
         {ref && !account.connected && (
           <Notice title={account.known ? "No phone is linked yet" : "The WhatsApp tool could not be reached"}>
             {account.known
@@ -153,7 +161,7 @@ export default async function WhatsAppPage(props: ExecutionPageProps) {
         <Fold
           icon={MessageCircle}
           title="Sending phone"
-          hint={account.connected ? phones.join(", ") || "Linked" : account.known ? "Needs setup" : "Not known"}
+          hint={account.asOf ? "Not known" : account.connected ? phones.join(", ") || "Linked" : account.known ? "Needs setup" : "Not known"}
           open={!account.connected}
         >
           <WhatsAppLinkCard projectId={project.id} account={account} toolUrl={TOOL_URL} />

@@ -17,14 +17,14 @@ const ANSWER_MS = 60_000;
 
 type WaResult<T> = { ok: boolean; status: number; data: T };
 
-async function waFetch<T = Record<string, unknown>>(path: string, init?: RequestInit): Promise<WaResult<T>> {
+async function waFetch<T = Record<string, unknown>>(path: string, init?: RequestInit, answerMs = ANSWER_MS): Promise<WaResult<T>> {
   if (!key()) return { ok: false, status: 503, data: { error: "WhatsApp tool key not configured" } as T };
   try {
     const res = await fetch(`${base()}/api/v1/integrations/revenueos${path}`, {
       ...init,
       headers: { "X-RevenueOS-Key": key(), "Content-Type": "application/json", ...(init?.headers ?? {}) },
       cache: "no-store",
-      signal: AbortSignal.timeout(ANSWER_MS),
+      signal: AbortSignal.timeout(answerMs),
     });
     const data = (await res.json().catch((e) => {
       if (isTimeout(e)) throw e;
@@ -50,6 +50,8 @@ export type WaAccount = {
   email: string | null;
   devices: WaDeviceLite[];
   connected: boolean;
+  /** The tool did not answer now: this is its last answer, from this time. */
+  asOf?: string;
   /** Why the tool refused to create the account (shown on the card), when it did. */
   error?: string | null;
 };
@@ -61,9 +63,11 @@ export function waAccountError(status: number, error: unknown): string {
 }
 
 /** Live account + device status for the acknowledgement card. Never throws. */
-export async function waAccount(clientRef: string): Promise<WaAccount> {
+export async function waAccount(clientRef: string, answerMs?: number): Promise<WaAccount> {
   const r = await waFetch<{ exists?: boolean; email?: string | null; devices?: WaDeviceLite[]; connected?: boolean }>(
-    `/account?client_reference=${encodeURIComponent(clientRef)}`
+    `/account?client_reference=${encodeURIComponent(clientRef)}`,
+    undefined,
+    answerMs
   );
   if (r.status === 404) return { exists: false, known: true, email: null, devices: [], connected: false };
   if (!r.ok) return { exists: false, known: false, email: null, devices: [], connected: false };
@@ -80,11 +84,16 @@ export async function waAccount(clientRef: string): Promise<WaAccount> {
  * Ensure the project's account exists in the tool — created from the project's own email + password, the
  * same way Email/Calls auto-provision. Idempotent; returns the account + device status. Never throws.
  */
-export async function waEnsureAccount(clientRef: string, email: string | null, password: string | null): Promise<WaAccount> {
+export async function waEnsureAccount(
+  clientRef: string,
+  email: string | null,
+  password: string | null,
+  answerMs?: number
+): Promise<WaAccount> {
   const r = await waFetch<{ exists?: boolean; email?: string | null; devices?: WaDeviceLite[]; connected?: boolean }>(`/account`, {
     method: "POST",
     body: JSON.stringify({ client_reference: clientRef, email, password }),
-  });
+  }, answerMs);
   if (r.ok) {
     return {
       exists: Boolean(r.data.exists),

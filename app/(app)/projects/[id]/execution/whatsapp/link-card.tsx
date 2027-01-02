@@ -13,10 +13,14 @@ type Account = {
   email: string | null;
   connected: boolean;
   devices: { id: number; name: string; phone: string | null; status: string }[];
+  /** The tool did not answer now: this is its last answer, from this time. */
+  asOf?: string;
   error?: string | null;
   /** The owner detached it: it is only made again with the button. */
   detached?: boolean;
 };
+
+const clock = new Intl.DateTimeFormat("en-IN", { timeStyle: "short", timeZone: "Asia/Kolkata" });
 
 type Phase = "idle" | "starting" | "waiting" | "connected" | "error";
 
@@ -115,6 +119,12 @@ export function WhatsAppLinkCard({
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
+      {account.asOf && (
+        <p className="flex items-center gap-2 text-sm text-amber-800">
+          <TriangleAlert className="size-4 shrink-0" aria-hidden />
+          The WhatsApp tool is not answering right now. This is what it said at {clock.format(new Date(account.asOf))}.
+        </p>
+      )}
       {/* Account acknowledgement */}
       {!account.known ? (
         <p className="flex items-center gap-2 text-sm text-amber-800">

@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Pause, Play } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-const REFRESH_MS = 5000;
+const REFRESH_MS = 15_000;
 const clock = new Intl.DateTimeFormat("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 // Pausing holds for the whole browser tab: every page with live updates, until it is resumed. It used to be kept in
@@ -39,7 +39,7 @@ const setPaused = (paused: boolean) => {
 
 /**
  * Keeps a page current: while the page is visible and not paused it re-reads the Brain's data every few seconds
- * (every 5 on the Execution pages; the Projects overview asks for less), so progress appears without reloading.
+ * (every 15 on the Execution pages; the Projects overview asks for less), so progress appears without reloading.
  * One refresh at a time: a slow page is never asked again before the last answer arrived (they used to pile up, and a
  * refresh asked before "Pause" still changed the page after it). "Updated" is the time of the data on screen.
  */

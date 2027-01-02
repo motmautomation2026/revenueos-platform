@@ -156,26 +156,52 @@ export const loadExecution = cache(async (projectId: string, runKey?: string): P
   }
 });
 
-/**
- * The campaign each email task handed to the email tool: its latest 'request' tool call. Only the
- * Email page reads this (it holds the recipient list), and emailPlanOf keeps only the fields it names.
- */
-export async function loadEmailPlans(taskRowIds: number[]): Promise<Map<number, EmailPlan>> {
-  const result = new Map<number, EmailPlan>();
+// What a page shows out of a stored 'request' call, remembered in this server's memory. The stored output is big and is
+// written once, together with finished_at (brain/state_store.py finish_step), so the same id + finished_at is the same
+// output: the live refresh asks only for the calls it has not read yet.
+const REMEMBERED = 300;
+const emailPlans = new Map<string, EmailPlan | null>();
+const callScripts = new Map<string, CallScript | null>();
+
+/** Per task, what `read` finds in its latest 'request' call to `tool` that has something to show. */
+async function loadRequests<T>(tool: string, taskRowIds: number[], remembered: Map<string, T | null>, read: (output: unknown) => T | null) {
+  const result = new Map<number, T>();
   if (!taskRowIds.length) return result;
   try {
-    const { data } = await createAdminClient()
+    const admin = createAdminClient();
+    const { data: calls } = await admin
       .from("brain_tool_calls")
-      .select("task_row_id, output")
+      .select("id, task_row_id, finished_at")
       .in("task_row_id", taskRowIds)
-      .eq("tool", "email_tool")
+      .eq("tool", tool)
       .eq("step", "request")
+      .not("finished_at", "is", null)
       .order("id", { ascending: false })
-      .returns<{ task_row_id: number; output: unknown }[]>();
-    for (const row of data ?? []) {
-      if (result.has(row.task_row_id)) continue; // newest first: the campaign as it was last sent
-      const plan = emailPlanOf(row.output);
-      if (plan) result.set(row.task_row_id, plan);
+      .returns<{ id: number; task_row_id: number; finished_at: string }[]>();
+    const keyOf = (call: { id: number; finished_at: string }) => `${call.id} ${call.finished_at}`;
+    const found = new Map<string, T | null>();
+    const unread: number[] = [];
+    for (const call of calls ?? []) {
+      const known = remembered.get(keyOf(call));
+      if (known === undefined) unread.push(call.id);
+      else found.set(keyOf(call), known);
+    }
+    if (unread.length) {
+      const { data } = await admin
+        .from("brain_tool_calls")
+        .select("id, finished_at, output")
+        .in("id", unread)
+        .returns<{ id: number; finished_at: string; output: unknown }[]>();
+      if (remembered.size + unread.length > REMEMBERED) remembered.clear();
+      for (const call of data ?? []) {
+        const value = read(call.output);
+        found.set(keyOf(call), value);
+        remembered.set(keyOf(call), value);
+      }
+    }
+    for (const call of calls ?? []) {
+      const value = found.get(keyOf(call));
+      if (value && !result.has(call.task_row_id)) result.set(call.task_row_id, value); // newest first
     }
   } catch {
     // Optional extra detail: without it the page shows what the Brain recorded on the task.
@@ -183,33 +209,14 @@ export async function loadEmailPlans(taskRowIds: number[]): Promise<Map<number, 
   return result;
 }
 
+/** The campaign each email task handed to the email tool. Only the Email page reads this (it holds the recipients). */
+export const loadEmailPlans = (taskRowIds: number[]) => loadRequests("email_tool", taskRowIds, emailPlans, emailPlanOf);
+
 /**
- * The calling agent's script for each call task: its latest quickhowl 'request' tool call (output.agent).
- * The voice equivalent of loadEmailPlans — the Calls page shows it so the person can confirm how the
- * agent talks before approving, the way they review the sample emails.
+ * The calling agent's script for each call task: the Calls page shows it so the person can confirm how the agent talks
+ * before approving, the way they review the sample emails.
  */
-export async function loadCallScripts(taskRowIds: number[]): Promise<Map<number, CallScript>> {
-  const result = new Map<number, CallScript>();
-  if (!taskRowIds.length) return result;
-  try {
-    const { data } = await createAdminClient()
-      .from("brain_tool_calls")
-      .select("task_row_id, output")
-      .in("task_row_id", taskRowIds)
-      .eq("tool", "quickhowl")
-      .eq("step", "request")
-      .order("id", { ascending: false })
-      .returns<{ task_row_id: number; output: unknown }[]>();
-    for (const row of data ?? []) {
-      if (result.has(row.task_row_id)) continue; // newest first: the script as it was last prepared
-      const script = callScriptOf(row.output);
-      if (script) result.set(row.task_row_id, script);
-    }
-  } catch {
-    // Optional extra detail: without it the Calls page shows the campaign without the script preview.
-  }
-  return result;
-}
+export const loadCallScripts = (taskRowIds: number[]) => loadRequests("quickhowl", taskRowIds, callScripts, callScriptOf);
 
 // ---------------------------------------------------------------------------
 // QuickICP records (the companies and contacts found for this customer)

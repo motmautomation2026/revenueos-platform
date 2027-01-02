@@ -389,3 +389,14 @@ repo, no patch sync): edit it directly.
   the same account back only for the same identity. Mailboxes become removed rows.
 - While AI calls is detached, the CRM cannot play that account's old recordings (it asks the tool by reference).
 - Tests against a stand-in database and tools: `tests/detach.test.ts`.
+
+## Page speed (2027-01-02)
+
+- **Live refresh on the Execution pages is every 15 s** (was 5): every refresh runs the whole page again for every open tab.
+- **Big `brain_tool_calls.output` is read once** (`loadRequests` in `lib/brain/read.ts`): what the Email / Calls page shows
+  out of a `request` call is remembered in the server's memory under id + `finished_at`, which the Brain sets each time
+  it writes `output`. Never write `output` without a new `finished_at`.
+- **The WhatsApp tool gets 5 s per question from a page** (`projectWaAccount`), then the page shows its last answer
+  (at most an hour old, `asOf`) and says so; Credentials says "Could not be checked", never "Ready". A look (GET) comes first; the
+  account is only made when the tool says there is none. Linking and test messages keep their 60 s.
+- Index on `brain_tool_calls.task_row_id`: migration `0030_brain_tool_calls_index.sql`, run by hand.
