@@ -4,6 +4,7 @@ import { LANDING_CHANNEL, type Channel } from "@/lib/checklist-channels";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { TABLES } from "@/lib/supabase/tables";
 import { ensureEmailAccount } from "./credentials-store";
+import { loadDetached } from "./detached";
 import { lpEnsureAccount } from "./landingpage-tool";
 import { psEnsureAccount } from "./pseo-tool";
 import { brainCustomerFor } from "./read";
@@ -12,6 +13,7 @@ import { waEnsureAccount } from "./whatsapp-tool";
 // The tool accounts that need nothing but the project's own email + password are made before anybody is asked to set
 // something up: when the checklist is submitted, when a channel is ticked later, and when Credentials is opened.
 // Not here:
+//   an account the owner detached: only the owner makes that one again.
 //   AI calls  the calling tool has no request that only makes an account: the first test call or campaign does.
 
 export type ToolAccountsResult = {
@@ -23,11 +25,14 @@ export type ToolAccountsResult = {
 
 /** Makes the missing accounts of the ticked channels. Safe to repeat. Never throws. */
 export async function makeToolAccounts(projectId: string, channels: readonly Channel[]): Promise<string[]> {
-  const whatsapp = channels.includes("WhatsApp");
-  const landing = channels.includes(LANDING_CHANNEL);
-  const mail = channels.includes("Email");
-  if (!whatsapp && !landing && !mail) return [];
+  if (!channels.some((c) => c !== "AI calls")) return [];
   try {
+    const { tools: detached } = await loadDetached(projectId);
+    const whatsapp = channels.includes("WhatsApp") && !detached.whatsapp;
+    const landing = channels.includes(LANDING_CHANNEL) && !detached.landing;
+    const seo = channels.includes(LANDING_CHANNEL) && !detached.seo;
+    const mail = channels.includes("Email") && !detached.email;
+    if (!whatsapp && !landing && !seo && !mail) return [];
     const [ref, { email, password }] = await Promise.all([brainCustomerFor(projectId), readLogin(projectId)]);
     if (!ref) return ["This project has no Brain key yet. Ask the administrator."];
     if (!email?.trim() || !password) {
@@ -49,6 +54,8 @@ export async function makeToolAccounts(projectId: string, channels: readonly Cha
       if (landing) {
         const lp = await lpEnsureAccount(ref!, email, password);
         lines.push(line("Landing Page", lp, lp.problem));
+      }
+      if (seo) {
         const ps = await psEnsureAccount(ref!, email, password);
         lines.push(line("SEO Pages", ps, ps.problem));
       }

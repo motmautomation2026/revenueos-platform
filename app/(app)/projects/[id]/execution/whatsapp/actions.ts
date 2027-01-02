@@ -2,6 +2,7 @@
 
 import { requireProject } from "@/lib/auth";
 import { brainCustomerFor } from "@/lib/brain/read";
+import { setDetached } from "@/lib/brain/detached";
 import { loadWaCredentials } from "@/lib/brain/whatsapp";
 import { waConnectDevice, waDeviceState, waEnsureAccount, waSendTest, type WaDeviceState } from "@/lib/brain/whatsapp-tool";
 
@@ -18,7 +19,10 @@ export async function ensureWhatsAppAccount(input: unknown): Promise<{ ok: boole
   if (!ref) return { ok: false, error: "This project is not linked to a Brain account yet." };
   const creds = await loadWaCredentials(projectId);
   const account = await waEnsureAccount(ref, creds.email, creds.password);
-  if (account.exists) return { ok: true };
+  if (account.exists) {
+    await setDetached(projectId, "whatsapp", null);
+    return { ok: true };
+  }
   return { ok: false, error: account.error ?? "Can't reach the WhatsApp tool right now." };
 }
 

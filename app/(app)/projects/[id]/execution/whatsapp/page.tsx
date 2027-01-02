@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { CheckCheck, MessageCircle } from "lucide-react";
-import { loadWaCredentials, loadWhatsApp, type WaCampaign, type WaInbound } from "@/lib/brain/whatsapp";
-import { waEnsureAccount } from "@/lib/brain/whatsapp-tool";
+import { loadWhatsApp, type WaCampaign, type WaInbound } from "@/lib/brain/whatsapp";
+import { projectWaAccount } from "@/lib/brain/whatsapp-account";
 import { loadCustomerTotals } from "@/lib/brain/read";
 import { loadResults } from "@/lib/brain/results-store";
 import { explainFailure } from "@/lib/brain/decision-words";
@@ -39,7 +39,7 @@ export default async function WhatsAppPage(props: ExecutionPageProps) {
   const [account, totals, month] = await Promise.all([
     // Auto-provision the account from the project's own email + password (like Email/Calls), then read status.
     ref
-      ? loadWaCredentials(project.id).then((creds) => waEnsureAccount(ref, creds.email, creds.password))
+      ? projectWaAccount(project.id, ref)
       : { exists: false, known: false, email: null, connected: false, devices: [] },
     // The same numbers the sidebar and dashboard use (client_reference is the customer key).
     ref ? loadCustomerTotals(ref) : null,

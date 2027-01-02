@@ -14,6 +14,8 @@ type Account = {
   connected: boolean;
   devices: { id: number; name: string; phone: string | null; status: string }[];
   error?: string | null;
+  /** The owner detached it: it is only made again with the button. */
+  detached?: boolean;
 };
 
 type Phase = "idle" | "starting" | "waiting" | "connected" | "error";
@@ -124,8 +126,9 @@ export function WhatsAppLinkCard({
           <p className="flex items-start gap-2 text-sm text-amber-800">
             <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
             <span>
-              The WhatsApp account for this project could not be made yet. It uses the project&apos;s own email and
-              password. Once it is there, you link the phone here.
+              {account.detached
+                ? "The WhatsApp account was detached from this project. Create it again to send messages; then you link the phone here."
+                : "The WhatsApp account for this project could not be made yet. It uses the project's own email and password. Once it is there, you link the phone here."}
               {(retryError ?? account.error) && (
                 <span className="mt-1 block font-medium">{retryError ?? account.error}</span>
               )}

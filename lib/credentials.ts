@@ -24,6 +24,8 @@ export type MailboxPublic = {
   mailboxId?: string;
   /** The workspace_name the account was provisioned with (the email tool refuses any other for its reference). */
   workspaceName?: string;
+  /** Only on the account's own row: the identity of the account that was detached, to get the same one back. */
+  previous?: { email: string; workspaceName: string };
 };
 
 export type CredentialStatus = "saved" | "connected" | "failed";
@@ -114,10 +116,13 @@ export function emailAccountIdentity(
 ): { reference: string; email: string; workspace_name: string; role: "ADMIN" } {
   const key = (project.brain_customer_key ?? "").trim();
   const reference = (account?.email_client_reference ?? "").trim() || key;
-  const stored = mailboxes.map((m) => (m.public?.workspaceName ?? "").trim()).find(Boolean);
+  const email = ((account?.email_user_email ?? "").trim() || (project.customer_email ?? "").trim()).toLowerCase();
+  const stored =
+    mailboxes.map((m) => (m.public?.workspaceName ?? "").trim()).find(Boolean) ||
+    mailboxes.map((m) => m.public?.previous).find((was) => was?.email === email)?.workspaceName;
   return {
     reference,
-    email: ((account?.email_user_email ?? "").trim() || (project.customer_email ?? "").trim()).toLowerCase(),
+    email,
     workspace_name: stored || (reference && reference === key ? project.customer_name.trim() : ""),
     role: "ADMIN",
   };

@@ -4,6 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { TABLES } from "@/lib/supabase/tables";
 import { SENDER_SECURITY } from "@/lib/checklist-sender";
 import { credentialsKey, decryptSecret, encryptSecret } from "@/lib/credentials-crypto";
+import { setDetached } from "./detached";
 import { emailCeiling, readLimits, whatsappCeiling, type Ceiling, type SendingLimits } from "@/lib/sending-limits";
 import {
   CALL_ADDRESS,
@@ -232,7 +233,10 @@ export async function ensureEmailAccount(projectId: string): Promise<{ skipped?:
   if (!key) return { skipped: true, problem: NOT_CONFIGURED };
   const state = await loadCredentials(projectId);
   if (!state.available) return { skipped: true, problem: "The email account could not be checked. Try again." };
-  if (state.accountMade) return { problem: null };
+  if (state.accountMade) {
+    await setDetached(projectId, "email", null);
+    return { problem: null };
+  }
   if (state.legacySender) return { skipped: true, problem: "Add the mailbox with Test & connect: the account is made with it." };
 
   const admin = createAdminClient();
@@ -249,7 +253,7 @@ export async function ensureEmailAccount(projectId: string): Promise<{ skipped?:
     }>(),
   ]);
   if (project.error || account.error || !project.data) return { problem: "The project could not be read. Try again." };
-  const identity = emailAccountIdentity(project.data, account.data, []);
+  const identity = emailAccountIdentity(project.data, account.data, (await rows(projectId, "email")) ?? []);
   if (!identity.reference) return { problem: "This project has no Brain key yet. Ask the administrator." };
   if (!identity.email) return { problem: "Add the client's email on the project's Edit page first." };
   const password = (account.data?.workspace_password ?? "").trim();
@@ -268,7 +272,70 @@ export async function ensureEmailAccount(projectId: string): Promise<{ skipped?:
     },
     { onConflict: "project_id,channel,address" }
   );
-  return { problem: error ? "The account was made, but it could not be saved here. Try again." : null };
+  if (error) return { problem: "The account was made, but it could not be saved here. Try again." };
+  await setDetached(projectId, "email", null);
+  return { problem: null };
+}
+
+/**
+ * Detach the project's own email-tool account (the caller checked that nothing is running): the tool disconnects its
+ * mailboxes and frees the project's reference; here its mailboxes become removed rows without the account's ids, and
+ * the account's identity stays on ACCOUNT_ROW, because the tool gives the same account back only for the same identity.
+ * Safe to repeat after a part of it failed.
+ */
+export async function detachEmailAccount(projectId: string, userId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const key = credentialsKey();
+  if (!key) return { ok: false, error: NOT_CONFIGURED };
+  const admin = createAdminClient();
+  const [emailRows, project, account] = await Promise.all([
+    rows(projectId, "email"),
+    admin.from(TABLES.projects).select("customer_name, customer_email, brain_customer_key").eq("id", projectId).maybeSingle<{
+      customer_name: string;
+      customer_email: string | null;
+      brain_customer_key: string | null;
+    }>(),
+    admin.from("revenueos_brain_accounts").select("email_client_reference, email_user_email").eq("project_id", projectId).maybeSingle<{
+      email_client_reference: string | null;
+      email_user_email: string | null;
+    }>(),
+  ]);
+  if (!emailRows || project.error || account.error || !project.data) return { ok: false, error: "The project could not be read. Nothing was changed. Try again." };
+  const identity = emailAccountIdentity(project.data, account.data, emailRows);
+  if (!identity.reference || identity.reference !== project.data.brain_customer_key?.trim()) {
+    return { ok: false, error: "This project uses another project's email account. There is nothing of its own to detach." };
+  }
+
+  let workspaceId = emailRows.map((row) => row.public.workspaceId).find(Boolean);
+  if (!workspaceId) {
+    // An older account, made by a campaign: the tool answers the same identity with the account it already has.
+    const { status, reply } = await callEmailTool("POST", "/integrations/revenueos/users", identity);
+    if (status < 200 || status >= 300 || !reply.workspace_id) return { ok: false, error: toolError(reply) };
+    workspaceId = String(reply.workspace_id);
+  }
+  const { status, reply } = await callEmailTool("POST", `/workspaces/${encodeURIComponent(workspaceId)}/integrations/revenueos/detach`);
+  if (status < 200 || status >= 300) return { ok: false, error: toolError(reply) };
+
+  const now = new Date().toISOString();
+  const gone = { secret: encryptSecret("{}", key), status: "saved", updated_by: userId };
+  const previous = { email: identity.email, workspaceName: identity.workspace_name };
+  const saves = [
+    () => admin.from(TABLE).upsert(
+      { project_id: projectId, channel: "email", address: ACCOUNT_ROW, public: { previous }, removed_at: now, ...gone },
+      { onConflict: "project_id,channel,address" }
+    ),
+    ...emailRows.filter((row) => row.address !== ACCOUNT_ROW).map((row) => () => {
+      const pub = { ...row.public };
+      delete pub.workspaceId;
+      delete pub.mailboxId;
+      delete pub.workspaceName;
+      return admin.from(TABLE).update({ public: pub, removed_at: row.removed_at ?? now, ...gone }).eq("id", row.id).eq("project_id", projectId);
+    }),
+    () => admin.from("revenueos_brain_accounts").update({ email_client_reference: null, email_user_email: null }).eq("project_id", projectId),
+  ];
+  for (const save of saves) {
+    if ((await save()).error) return { ok: false, error: "The tool detached it, but it could not be saved here. Press Detach account again." };
+  }
+  return { ok: true };
 }
 
 /**
@@ -351,6 +418,7 @@ export async function testAndConnectMailbox(projectId: string, userId: string, i
   if (link) {
     await admin.from("revenueos_brain_accounts").upsert({ project_id: projectId, updated_by: userId, ...link }, { onConflict: "project_id" });
   }
+  await setDetached(projectId, "email", null);
   await markRealismStale(projectId);
   return { ok: true, message: `${address} is connected.` };
 }

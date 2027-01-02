@@ -282,6 +282,20 @@ async function savedOrError(projectId: string): Promise<{ state: SeoAutoState } 
   return { error: saved.kind === "not_applied" ? NOT_AVAILABLE : UNREADABLE };
 }
 
+/** Whether auto-build is on or in the middle of a step. null = could not be read. */
+export async function autoBuildWorking(projectId: string): Promise<boolean | null> {
+  const saved = await readState(projectId);
+  if (saved.kind === "not_applied") return false;
+  if (saved.kind === "unreadable") return null;
+  return saved.state.enabled || claimState(saved.state, Date.now()) === "busy";
+}
+
+/** The page or site auto-build made belongs to an account that is being detached: it starts from nothing next time. */
+export async function forgetAutoBuild(projectId: string, tool: "landing" | "seo"): Promise<boolean> {
+  if ((await readState(projectId)).kind === "not_applied") return true;
+  return !!(await patchState(projectId, () => (tool === "landing" ? { ...EMPTY_SEO_AUTO_STATE } : { pseoSiteId: null, error: null, claim: null })));
+}
+
 /** Clears what stopped the flow, so that it really starts again (see retryPatch). */
 async function startAgain(projectId: string, extra: Partial<SeoAutoState>): Promise<SeoAutomationResult> {
   const saved = await savedOrError(projectId);

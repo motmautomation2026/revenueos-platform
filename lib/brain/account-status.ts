@@ -1,5 +1,7 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isBeforeDetach, type Detached } from "./detach";
+import { loadDetached } from "./detached";
 import { brainCustomerFor } from "./read";
 
 // Account-making acknowledgement. Reads whether each of a customer's tool accounts (email, calls)
@@ -55,6 +57,10 @@ function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+/** What was seen of an account before the owner detached it says nothing about now. */
+const sinceDetach = (status: ToolAccountStatus, detachedAt: string | undefined) =>
+  isBeforeDetach(status.checkedAt, detachedAt) ? none() : status;
+
 type Ledger = { email: ToolAccountStatus; calls: ToolAccountStatus };
 
 /** Parse one email-tool `launch` response into a status. Pure; exported for tests. */
@@ -94,7 +100,12 @@ export function callsStatusFrom(response: Record<string, unknown>, failed: boole
  * Derive the latest account outcome for both tools from the Brain's ledger: the most recent
  * email-tool `launch` step and QuickHowl `store`/`start` step across this customer's recent runs.
  */
-async function deriveFromLedger(customer: string): Promise<Ledger> {
+async function deriveFromLedger(customer: string, detached: Detached): Promise<Ledger> {
+  const ledger = await readLedger(customer);
+  return { email: sinceDetach(ledger.email, detached.email), calls: sinceDetach(ledger.calls, detached.calls) };
+}
+
+async function readLedger(customer: string): Promise<Ledger> {
   const result: Ledger = { email: none(), calls: none() };
   const admin = createAdminClient();
 
@@ -146,10 +157,11 @@ function storedStatus(
   status: string | null,
   detail: string | null,
   checkedAt: string | null,
-  account: string
+  account: string,
+  detachedAt: string | undefined
 ): ToolAccountStatus | null {
   const value = asValue(status);
-  if (!value) return null;
+  if (!value || isBeforeDetach(checkedAt, detachedAt)) return null;
   return { status: value, detail: detail ?? "", account, checkedAt, source: "stored" };
 }
 
@@ -168,15 +180,17 @@ export async function loadAccountStatus(projectId: string): Promise<AccountStatu
       .maybeSingle<StoredRow>();
     if (error) return { available: false, email: none(), calls: none() };
 
+    const { tools: detached } = await loadDetached(projectId);
+
     const emailAccount = text(row?.email_user_email);
     const callsAccount = text(row?.calls_user_email) || text(row?.calls_client_reference);
 
-    const emailStored = storedStatus(row?.email_account_status ?? null, row?.email_account_detail ?? null, row?.email_account_checked_at ?? null, emailAccount);
-    const callsStored = storedStatus(row?.calls_account_status ?? null, row?.calls_account_detail ?? null, row?.calls_account_checked_at ?? null, callsAccount);
+    const emailStored = storedStatus(row?.email_account_status ?? null, row?.email_account_detail ?? null, row?.email_account_checked_at ?? null, emailAccount, detached.email);
+    const callsStored = storedStatus(row?.calls_account_status ?? null, row?.calls_account_detail ?? null, row?.calls_account_checked_at ?? null, callsAccount, detached.calls);
 
     // Derive from the ledger only for the tools without a stored status, to keep the read light.
     const needLedger = !emailStored || !callsStored;
-    const ledger = needLedger && customer ? await deriveFromLedger(customer) : { email: none(), calls: none() };
+    const ledger = needLedger && customer ? await deriveFromLedger(customer, detached) : { email: none(), calls: none() };
 
     const fill = (stored: ToolAccountStatus | null, derived: ToolAccountStatus, account: string): ToolAccountStatus => {
       if (stored) return stored;
@@ -205,7 +219,9 @@ export async function refreshAccountStatus(
   const customer = await brainCustomerFor(projectId);
   if (!customer) return { ok: false, error: "This project has no Brain key yet, so there is no account activity to read." };
 
-  const ledger = await deriveFromLedger(customer);
+  const detached = await loadDetached(projectId).catch(() => null);
+  if (!detached) return { ok: false, error: "The status could not be read. Try again." };
+  const ledger = await deriveFromLedger(customer, detached.tools);
   const now = new Date().toISOString();
   const update: Record<string, string | null> = { project_id: projectId, updated_by: userId };
   if (ledger.email.source !== "none") {

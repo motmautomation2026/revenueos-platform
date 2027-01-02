@@ -25,6 +25,9 @@ import { loadPseoCredentials } from "@/lib/brain/pseo";
 import { psEnsureAccount } from "@/lib/brain/pseo-tool";
 import { loadWhatsApp, loadWaCredentials } from "@/lib/brain/whatsapp";
 import { loadChannels } from "@/lib/brain/channels-store";
+import { DETACH_TOOLS } from "@/lib/brain/detach";
+import { detachAccount } from "@/lib/brain/detach-store";
+import { loadDetached } from "@/lib/brain/detached";
 import { startToolAccounts, type ToolAccountsResult } from "@/lib/brain/tool-accounts";
 import { waEnsureAccount } from "@/lib/brain/whatsapp-tool";
 
@@ -150,21 +153,26 @@ export async function changeProjectPassword(input: unknown): Promise<Result> {
     );
   }
 
-  // 3. Best-effort external re-sync. Each is independent; a failure never blocks the change.
+  // 3. Best-effort external re-sync. Each is independent; a failure never blocks the change. Every one of them would
+  // make a missing account, so not for a detached one.
+  const detached = (await loadDetached(project.id).catch(() => null))?.tools;
+  if (!detached) steps.push("Tools: couldn't check — change the password again");
   try {
-    const email = await syncEmailAccountPassword(project.id, newPassword);
+    const email = !detached || detached.email ? "skipped" : await syncEmailAccountPassword(project.id, newPassword);
     if (email !== "skipped") steps.push(`Email tool: ${email === "updated" ? "ok" : email}`);
   } catch {
     steps.push("Email tool: couldn't update");
   }
 
-  if (ref && login) {
+  if (ref && login && detached && !detached.landing) {
     try {
       const lp = await lpEnsureAccount(ref, login, newPassword);
       steps.push(`Landing: ${lp.exists ? "ok" : lp.known ? "not set up" : "unreachable"}`);
     } catch {
       steps.push("Landing: couldn't update");
     }
+  }
+  if (ref && login && detached && !detached.seo) {
     try {
       const ps = await psEnsureAccount(ref, login, newPassword);
       steps.push(`pSEO: ${ps.exists ? "ok" : ps.known ? "not set up" : "unreachable"}`);
@@ -174,7 +182,7 @@ export async function changeProjectPassword(input: unknown): Promise<Result> {
   }
 
   try {
-    const wa = await loadWhatsApp(project.id);
+    const wa = detached && !detached.whatsapp ? await loadWhatsApp(project.id) : null;
     if (wa?.clientReference) {
       const creds = await loadWaCredentials(project.id);
       const account = await waEnsureAccount(wa.clientReference, creds.email ?? login, newPassword);
@@ -198,6 +206,17 @@ export async function prepareToolAccounts(input: unknown): Promise<({ ok: true }
   const { channels } = await loadChannels(owned.project.id);
   const result = await startToolAccounts(owned.project.id, channels.filter((c) => c !== "WhatsApp"), 20_000);
   return { ok: true, ...result };
+}
+
+/** End the link between the project and its own account in one tool. Owner only. */
+export async function detachToolAccount(input: unknown): Promise<Result> {
+  const parsed = z.object({ projectId: z.uuid(), tool: z.enum(DETACH_TOOLS) }).safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Invalid request." };
+  const owned = await ownedProject(parsed.data.projectId);
+  if (!owned) return NOT_OWNER;
+  const result = await detachAccount(owned.project.id, owned.user.id, parsed.data.tool);
+  revalidatePath(`/projects/${owned.project.id}`, "layout");
+  return result;
 }
 
 /** Make the project's email-tool account by hand, before any mailbox. Owner only. */

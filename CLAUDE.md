@@ -367,3 +367,22 @@ repo, no patch sync): edit it directly.
 - A project whose email was changed before this rule may only go **back** to the accounts' email ("Use the accounts'
   email"). Do not build "move the account to a new email". Sending from another address = another mailbox.
 - The first test call saves `calls_account_status`: it makes the calling account and is not in the Brain's ledger.
+
+## Detach account (2027-01-02, owner's request)
+
+- **Credentials: "Detach account"** next to "✓ Account created by Brain" (owner only, asked once more). It ends the link
+  between the project and its OWN account in one tool; nothing is deleted in the tool, published pages stay online. Once
+  ALL accounts are detached the client email is free again (`loadEmailLock`): detach -> correct email -> create again.
+  The same email gets the same account back, another email a new empty one.
+- **`revenueos_brain_accounts.detached_accounts`** (migration `0028_detached_accounts.sql`, run by hand; until then no
+  buttons): tool -> time. **Whatever makes an account by itself must ask `loadDetached` first** (`makeToolAccounts`,
+  `projectWaAccount`, Change password do). Only the owner makes it again (Create account, Test & connect). AI calls: the next
+  test call or campaign. An account status seen before the time no longer counts (`account-status.ts`).
+- **Refused** (`detach-store.ts`): execution in progress, auto-build on or a page being built, another project uses the
+  account, the account is another project's, anything unreadable, or the tool refuses (a campaign still running there).
+- **Email, WhatsApp and AI calls need the tool's own detach request** (`…/detach`). `supportsDetach` asks the running
+  tool with a request that changes nothing; an older tool gets no button. Landing Page / SEO: their link row is deleted.
+- Email: the detached account's login + workspace name stay on the `account` row (`previous`), because the tool gives
+  the same account back only for the same identity. Mailboxes become removed rows.
+- While AI calls is detached, the CRM cannot play that account's old recordings (it asks the tool by reference).
+- Tests against a stand-in database and tools: `tests/detach.test.ts`.
