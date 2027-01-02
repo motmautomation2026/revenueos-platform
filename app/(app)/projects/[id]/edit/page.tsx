@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { ProjectEditForm } from "@/components/project-edit-form";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { loadEmailLock } from "@/lib/brain/client-email-store";
 import { requireProject } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 
@@ -14,11 +15,14 @@ export default async function EditProjectPage({ params }: { params: Promise<{ id
 
   // The password is read back here (owner only) so the admin can see and edit it, rather than
   // retype a secret they can't see. Read with the server-side key; this never reaches a non-owner.
-  const { data: account } = await createAdminClient()
-    .from("revenueos_brain_accounts")
-    .select("workspace_password")
-    .eq("project_id", project.id)
-    .maybeSingle<{ workspace_password: string | null }>();
+  const [{ data: account }, lock] = await Promise.all([
+    createAdminClient()
+      .from("revenueos_brain_accounts")
+      .select("workspace_password")
+      .eq("project_id", project.id)
+      .maybeSingle<{ workspace_password: string | null }>(),
+    loadEmailLock(project.id),
+  ]);
 
   return (
     <div className="mx-auto grid w-full max-w-xl gap-4">
@@ -37,6 +41,8 @@ export default async function EditProjectPage({ params }: { params: Promise<{ id
         <CardContent>
           <ProjectEditForm
             projectId={project.id}
+            emailFixed={!!project.customer_email && !!lock?.tools.length}
+            goBackTo={lock?.goBackTo ?? null}
             defaults={{
               clientName: project.customer_name,
               clientEmail: project.customer_email ?? "",

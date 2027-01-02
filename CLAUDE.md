@@ -358,3 +358,12 @@ repo, no patch sync): edit it directly.
 - **Credentials rows** show "✓ Account created by Brain" (also when made with the button: nothing records who pressed
   it), "No account yet" + Create account inside the row, or "Uses another project's account".
 - **AI calls cannot be made early**: the calling tool only has `/launch`; the first test call or campaign makes it.
+
+## The client email is fixed once an account exists (2027-01-02, owner's decision)
+
+- A tool account is made once, with the client email of that moment, and no tool can move it. So Edit project **locks
+  the client email** as soon as one OWN account exists (`lib/brain/client-email.ts` rule, tested;
+  `client-email-store.ts` facts; a shared account does not count). Unreadable = refused, never "no account".
+- A project whose email was changed before this rule may only go **back** to the accounts' email ("Use the accounts'
+  email"). Do not build "move the account to a new email". Sending from another address = another mailbox.
+- The first test call saves `calls_account_status`: it makes the calling account and is not in the Brain's ledger.

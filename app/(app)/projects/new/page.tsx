@@ -55,7 +55,7 @@ export default function NewProjectPage() {
               id="clientEmail"
               label="Client email"
               error={errors.clientEmail?.message}
-              hint="Opens the client's email and calling workspaces. Avoid changing it once execution has started: the tool accounts are made with it, and running campaigns stay in the old ones."
+              hint="The login of the client's tool accounts, not the address emails are sent from. Check it well: it can't be changed once the accounts are made."
             >
               <Input
                 id="clientEmail"

@@ -17,9 +17,15 @@ import { editProjectSchema, type EditProjectInput } from "@/lib/validation";
 
 export function ProjectEditForm({
   projectId,
+  emailFixed,
+  goBackTo,
   defaults,
 }: {
   projectId: string;
+  /** Tool accounts are made with the client email: it can no longer be changed. */
+  emailFixed: boolean;
+  /** The email those accounts were made with, when the project has another one now. */
+  goBackTo: string | null;
   defaults: EditProjectInput;
 }) {
   const router = useRouter();
@@ -30,6 +36,7 @@ export function ProjectEditForm({
     register,
     handleSubmit,
     setError,
+    setValue,
     watch,
     formState: { errors, isSubmitting },
   } = useForm<EditProjectInput>({
@@ -63,15 +70,42 @@ export function ProjectEditForm({
         id="clientEmail"
         label="Client email"
         error={errors.clientEmail?.message}
-        hint="Opens the client's email and calling workspaces. Avoid changing it once execution has started: the tool accounts are made with it, and running campaigns stay in the old ones."
+        hint={
+          emailFixed
+            ? "Fixed: the tool accounts are made with it. To send from another address, add a mailbox in Credentials."
+            : "The login of the client's tool accounts. It can't be changed once they are made."
+        }
       >
         <Input
           id="clientEmail"
           type="email"
           autoComplete="off"
+          readOnly={emailFixed}
+          className={emailFixed ? "bg-muted text-muted-foreground" : undefined}
           {...register("clientEmail", { onChange: () => setWarning(null) })}
         />
       </FormField>
+
+      {goBackTo && watch("clientEmail").trim().toLowerCase() !== goBackTo && (
+        <div role="status" className="grid gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          <p className="break-words">
+            This client&apos;s tool accounts were made with {goBackTo}. Until the project has that email again, Landing Page,
+            SEO Pages or calls can be refused.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="w-fit max-w-full"
+            onClick={() => {
+              setWarning(null);
+              setValue("clientEmail", goBackTo, { shouldDirty: true, shouldValidate: true });
+            }}
+          >
+            Use the accounts&apos; email
+          </Button>
+        </div>
+      )}
 
       <FormField
         id="clientPassword"

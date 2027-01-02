@@ -3,6 +3,7 @@ import nodemailer from "nodemailer";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { TABLES } from "@/lib/supabase/tables";
 import { loadSenderSmtp } from "@/lib/brain/sender-store";
+import { callsStatusFrom } from "@/lib/brain/account-status";
 import { withCallSecrets } from "@/lib/brain/credentials-store";
 import { brainCustomerFor } from "@/lib/brain/read";
 import { callScriptOf, type CallScript } from "@/lib/brain/tools";
@@ -221,6 +222,15 @@ export async function placeTestCall(
     if (!res.ok) {
       const detail = typeof data?.detail === "string" ? data.detail : `HTTP ${res.status}`;
       return { ok: false, detail: `The call tool refused the test: ${detail}` };
+    }
+    // The first test call makes the calling account: remember it, so Credentials shows it and the client email stays.
+    const made = callsStatusFrom(data, false, "");
+    if (!borrowedRef && made.source !== "none") {
+      const { error } = await createAdminClient()
+        .from("revenueos_brain_accounts")
+        .update({ calls_account_status: made.status, calls_account_detail: made.detail, calls_account_checked_at: new Date().toISOString() })
+        .eq("project_id", projectId);
+      if (error) console.error("[test call] the calling account's status could not be saved:", error.message);
     }
     const startStatus = String(data?.start_status ?? "");
     const reason = typeof data?.start_reason === "string" ? data.start_reason : null;

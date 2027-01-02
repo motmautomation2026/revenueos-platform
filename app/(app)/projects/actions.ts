@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireProject, requireUser } from "@/lib/auth";
+import { emailChangeProblem } from "@/lib/brain/client-email";
+import { loadEmailLock } from "@/lib/brain/client-email-store";
 import { emailAccountMade } from "@/lib/brain/credentials-store";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { loadExecution } from "@/lib/brain/read";
@@ -145,6 +147,12 @@ export async function updateProject(
   }
   // Only a changed email warns: re-saving the email the project already has never does.
   const emailChanged = clientEmail.trim().toLowerCase() !== (project.customer_email ?? "").trim().toLowerCase();
+  if (emailChanged) {
+    const lock = await loadEmailLock(project.id, true);
+    if (!lock) return { error: "Could not check whether the client email may be changed. Nothing was saved. Try again." };
+    const problem = emailChangeProblem(project.customer_email, clientEmail, lock);
+    if (problem) return { error: problem };
+  }
   if (emailChanged && !sameEmailOk) {
     const other = await emailUsedBy(user.id, clientEmail, project.id);
     if (other) return { warning: sameEmailWarning(other.name) };
