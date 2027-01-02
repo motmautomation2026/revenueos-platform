@@ -337,6 +337,8 @@ repo, no patch sync): edit it directly.
   never. Only the site auto-build made is published.
 - **Try again / turning on** (`retryPatch`): a failed publish is asked again for the same page; a failed build is dropped
   and built anew, and needs a new approval.
-- SEO and WhatsApp tool calls have a time limit, and every refused or unanswered one logs a `[tool …]` line
-  (`lib/brain/tool-log.ts`, never the request body). The Landing Page client does not yet (its files are not ours).
+- Landing Page, SEO and WhatsApp tool calls have a time limit, and every refused or unanswered one logs a `[tool …]`
+  line (`lib/brain/tool-log.ts`, never the request body).
+- **A server action called from a button goes through `answered()`** (`lib/answered.ts`): a lost connection becomes a
+  message in place, not the error screen. Actions that start paid work say it may have started (`MAYBE_STARTED`).
 - Tests run the real store against a stand-in database and tools: `tests/seo-automation-store.test.ts`.

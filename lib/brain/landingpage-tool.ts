@@ -1,5 +1,6 @@
 import "server-only";
-import { toolAccountProblem } from "@/lib/brain/login-owner";
+import { plainToolError, toolAccountProblem } from "@/lib/brain/login-owner";
+import { isTimeout, logToolFailure } from "@/lib/brain/tool-log";
 
 // Live, server-side calls to the Landing Page tool's RevenueOS integration API. The key never
 // reaches the browser: the page and the landing-page server actions call these; the client only
@@ -17,20 +18,36 @@ function key(): string {
 
 type Result<T> = { ok: boolean; status: number; data: T };
 
-async function lpFetch<T = Record<string, unknown>>(path: string, init?: RequestInit): Promise<Result<T>> {
+const ANSWER_MS = 60_000;
+/** The page waits for a preview's address before it shows anything. */
+const PREVIEW_MS = 15_000;
+/** Starting a build or a publish can read a website or fetch the page's files first. */
+const START_MS = 280_000;
+const TOO_SLOW = "The Landing Page tool did not answer in time. It may still be working: reload the page in a few minutes before you try again.";
+
+async function lpFetch<T = Record<string, unknown>>(path: string, init?: RequestInit, answerMs = ANSWER_MS): Promise<Result<T>> {
   if (!key()) return { ok: false, status: 503, data: { error: "Landing Page tool key not configured" } as T };
   try {
     const res = await fetch(`${base()}/api/v1/integrations/revenueos${path}`, {
       ...init,
       headers: { "X-RevenueOS-Key": key(), "Content-Type": "application/json", ...(init?.headers ?? {}) },
       cache: "no-store",
+      signal: AbortSignal.timeout(answerMs),
     });
-    const data = (await res.json().catch(() => ({}))) as T;
+    const data = (await res.json().catch((e) => {
+      if (isTimeout(e)) throw e;
+      return {};
+    })) as T & { error?: unknown };
+    if (!res.ok) logToolFailure("landing", path, res.status, data?.error);
     return { ok: res.ok, status: res.status, data };
-  } catch {
-    return { ok: false, status: 0, data: { error: "Landing Page tool unreachable" } as T };
+  } catch (error) {
+    logToolFailure("landing", path, 0, error);
+    return { ok: false, status: 0, data: { error: isTimeout(error) ? TOO_SLOW : "Landing Page tool unreachable" } as T };
   }
 }
+
+/** The tool's own error in plain words; undefined when it gave none. */
+const toolError = (error: unknown) => (typeof error === "string" && error ? plainToolError(error) : undefined);
 
 export type LpAccount = {
   /** The tool has an account for this project (created from the project's own credentials). */
@@ -96,13 +113,13 @@ export async function lpGenerate(input: {
       theme: input.theme,
       leadEmail: input.leadEmail,
     }),
-  });
+  }, START_MS);
   if (!r.ok) {
     return {
       ok: false,
       generationId: null,
       projectId: null,
-      error: r.data?.error ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't start the build"),
+      error: toolError(r.data?.error) ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't start the build"),
     };
   }
   // The tool returns status:"error" (HTTP 200) when the build couldn't be kicked off downstream.
@@ -130,7 +147,9 @@ export type LpPreviewResult = {
  */
 export async function lpPreview(clientRef: string, projectId: string): Promise<LpPreviewResult> {
   const r = await lpFetch<{ path?: string; available?: boolean; error?: string }>(
-    `/projects/${encodeURIComponent(projectId)}/preview?client_reference=${encodeURIComponent(clientRef)}`
+    `/projects/${encodeURIComponent(projectId)}/preview?client_reference=${encodeURIComponent(clientRef)}`,
+    undefined,
+    PREVIEW_MS
   );
   if (r.ok && r.data.path) {
     return { ok: true, url: `${base()}${r.data.path}`, available: r.data.available !== false };
@@ -139,7 +158,7 @@ export async function lpPreview(clientRef: string, projectId: string): Promise<L
     ok: false,
     url: null,
     available: false,
-    error: r.data?.error ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't open a preview"),
+    error: toolError(r.data?.error) ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't open a preview"),
   };
 }
 
@@ -161,7 +180,7 @@ export async function lpAddDomain(
     body: JSON.stringify({ client_reference: clientRef, email, password, projectId, domain }),
   });
   if (r.ok) return { ok: true, instructions: r.data.instructions ?? null };
-  return { ok: false, error: r.data?.error ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't connect the domain") };
+  return { ok: false, error: toolError(r.data?.error) ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't connect the domain") };
 }
 
 /** Run an immediate DNS check for one domain; on success the tool activates HTTPS. */
@@ -176,7 +195,7 @@ export async function lpVerifyDomain(
     { method: "POST", body: JSON.stringify({ client_reference: clientRef, email, password }) }
   );
   if (r.ok) return { ok: true, status: r.data.domain?.status };
-  return { ok: false, error: r.data?.error ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't verify the domain") };
+  return { ok: false, error: toolError(r.data?.error) ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't verify the domain") };
 }
 
 /** Disconnect a custom domain. */
@@ -191,7 +210,7 @@ export async function lpDeleteDomain(
     body: JSON.stringify({ client_reference: clientRef, email, password }),
   });
   if (r.ok) return { ok: true };
-  return { ok: false, error: r.data?.error ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't remove the domain") };
+  return { ok: false, error: toolError(r.data?.error) ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't remove the domain") };
 }
 
 export type LpPublishResult = { ok: boolean; error?: string };
@@ -209,10 +228,10 @@ export async function lpPublish(
   const r = await lpFetch<{ error?: string }>(`/generations/${encodeURIComponent(generationId)}/publish`, {
     method: "POST",
     body: JSON.stringify({ client_reference: clientRef, email, password }),
-  });
+  }, START_MS);
   if (r.ok) return { ok: true };
   return {
     ok: false,
-    error: r.data?.error ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't publish the page"),
+    error: toolError(r.data?.error) ?? (r.status === 0 ? "Landing Page tool unreachable" : "Couldn't publish the page"),
   };
 }

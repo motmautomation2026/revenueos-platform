@@ -77,6 +77,8 @@ export type LandingPageView = {
   /** Custom domains keyed by the landing-page project (page) id. */
   domainsByProject: Record<string, LpDomain[]>;
   totals: { pages: number; live: number; leads: number };
+  /** The data could not be read: nothing here means "unknown", never "there is none". */
+  readFailed?: boolean;
 };
 
 const EMPTY: LandingPageView = {
@@ -92,31 +94,34 @@ const EMPTY: LandingPageView = {
 
 export async function loadLandingPage(projectId: string): Promise<LandingPageView> {
   const ref = await brainCustomerFor(projectId);
-  if (!ref) return { ...EMPTY };
+  if (!ref) return { ...EMPTY, readFailed: true }; // every project has a key: none = it could not be read
 
   const db = createAdminClient();
   try {
-    const { data: acct } = await db
+    const { data: acct, error: acctError } = await db
       .from("landingpage_accounts")
       .select("user_id, email")
       .eq("client_reference", ref)
       .maybeSingle<{ user_id: string; email: string | null }>();
+    if (acctError) throw acctError;
     if (!acct) return { ...EMPTY, available: true, clientReference: ref };
 
-    const { data: projRows } = await db
+    const { data: projRows, error: projRowsError } = await db
       .from("landingpage_projects")
       .select("id, company_name, live_url, github_repo, created_at")
       .eq("user_id", acct.user_id)
       .order("created_at", { ascending: false });
+    if (projRowsError) throw projRowsError;
 
     const projects: LpProject[] = [];
     for (const p of projRows ?? []) {
-      const { data: gens } = await db
+      const { data: gens, error: gensError } = await db
         .from("landingpage_generations")
         .select("id, stage, stage_status, error_message, created_at, updated_at")
         .eq("project_id", p.id)
         .order("created_at", { ascending: false })
         .limit(1);
+      if (gensError) throw gensError;
       const g = gens?.[0] as
         | { id: string; stage: string | null; stage_status: string | null; error_message: string | null; updated_at: string | null }
         | undefined;
@@ -138,12 +143,13 @@ export async function loadLandingPage(projectId: string): Promise<LandingPageVie
     const ids = (projRows ?? []).map((p) => p.id);
     let leads: LpLead[] = [];
     if (ids.length) {
-      const { data: leadRows } = await db
+      const { data: leadRows, error: leadRowsError } = await db
         .from("landingpage_leads")
         .select("id, name, email, phone, company, message, created_at")
         .in("project_id", ids)
         .order("created_at", { ascending: false })
         .limit(100);
+      if (leadRowsError) throw leadRowsError;
       leads = (leadRows ?? []).map((l) => ({
         id: String(l.id),
         name: (l.name as string) ?? null,
@@ -157,11 +163,12 @@ export async function loadLandingPage(projectId: string): Promise<LandingPageVie
 
     // Custom domains for the account, grouped by the page they belong to.
     const domainsByProject: Record<string, LpDomain[]> = {};
-    const { data: domainRows } = await db
+    const { data: domainRows, error: domainRowsError } = await db
       .from("landingpage_custom_domains")
       .select("id, project_id, domain, status, is_apex, dns_target, verified_at, last_checked_at, created_at")
       .eq("user_id", acct.user_id)
       .order("created_at", { ascending: false });
+    if (domainRowsError) throw domainRowsError;
     for (const d of domainRows ?? []) {
       const pid = String(d.project_id ?? "");
       if (!pid) continue;
@@ -188,8 +195,9 @@ export async function loadLandingPage(projectId: string): Promise<LandingPageVie
       domainsByProject,
       totals: { pages: projects.length, live: projects.filter((p) => !!p.liveUrl).length, leads: leads.length },
     };
-  } catch {
-    return { ...EMPTY, available: true, clientReference: ref };
+  } catch (error) {
+    console.error("[landing] could not read the landing pages:", (error as { message?: string })?.message ?? error);
+    return { ...EMPTY, available: true, clientReference: ref, readFailed: true };
   }
 }
 

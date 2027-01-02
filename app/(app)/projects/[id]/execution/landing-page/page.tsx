@@ -5,7 +5,7 @@ import { loadLandingPage, LP_STAGES, type LandingPageView } from "@/lib/brain/la
 import { loadBuilderPrefill } from "@/lib/brain/builder-prefill";
 import { lpPreview } from "@/lib/brain/landingpage-tool";
 import { Pill, dateTime, number } from "@/components/brain/parts";
-import { Fold, FoldList, More, ToolHeader } from "@/components/brain/tool-page";
+import { Fold, FoldList, More, Notice, ToolHeader } from "@/components/brain/tool-page";
 import { LandingBuilder } from "./builder";
 import { PublishButton } from "./publish-button";
 import { PreviewButton } from "./preview-button";
@@ -58,7 +58,9 @@ export default async function LandingPage({ params }: { params: Promise<{ id: st
         form is listed here.
       </ToolHeader>
 
-      {!main ? (
+      {lp.readFailed ? (
+        <Notice title="Your landing page could not be read">Nothing is lost. Reload this page in a minute.</Notice>
+      ) : !main ? (
         builder
       ) : (
         <>

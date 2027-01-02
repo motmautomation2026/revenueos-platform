@@ -1,13 +1,16 @@
 "use client";
 
-import { useCallback, useRef, useState, useTransition } from "react";
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Rocket, XCircle } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { answered, MAYBE_STARTED } from "@/lib/answered";
 import { publishLandingPage, pollLandingGeneration } from "./actions";
 
 const buttonClass =
   "inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground outline-none hover:bg-primary/90 focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-60";
+
+/** Checks in a row (one every 4 seconds) without an answer before we stop showing progress. */
+const MAX_MISSES = 15;
 
 /** Publish a built (preview_ready) page live, then poll the deploy chain to completion. */
 export function PublishButton({ projectId, generationId }: { projectId: string; generationId: string }) {
@@ -18,6 +21,8 @@ export function PublishButton({ projectId, generationId }: { projectId: string; 
   const [error, setError] = useState<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  const missesRef = useRef(0);
+
   const stopPolling = useCallback(() => {
     if (pollRef.current) {
       clearInterval(pollRef.current);
@@ -25,9 +30,19 @@ export function PublishButton({ projectId, generationId }: { projectId: string; 
     }
   }, []);
 
+  useEffect(() => () => stopPolling(), [stopPolling]);
+
   const poll = useCallback(async () => {
-    const r = await pollLandingGeneration({ projectId, generationId });
-    if (!r.ok || !r.status.found) return;
+    const r = await answered(pollLandingGeneration({ projectId, generationId }));
+    if (!r.ok || !r.status.found) {
+      missesRef.current += 1;
+      if (missesRef.current < MAX_MISSES) return;
+      stopPolling();
+      setPhase("error");
+      setError("The progress could not be read for a minute. It may still be publishing: reload the page before you try again.");
+      return;
+    }
+    missesRef.current = 0;
     setStage(r.status.stage);
     if (r.status.liveUrl || (r.status.stage === "live" && r.status.stageStatus === "done")) {
       stopPolling();
@@ -43,13 +58,14 @@ export function PublishButton({ projectId, generationId }: { projectId: string; 
     setError(null);
     setPhase("publishing");
     startTransition(async () => {
-      const r = await publishLandingPage({ projectId, generationId });
+      const r = await answered(publishLandingPage({ projectId, generationId }), MAYBE_STARTED);
       if (!r.ok) {
         setPhase("error");
         setError(r.error);
         return;
       }
       stopPolling();
+      missesRef.current = 0;
       await poll();
       pollRef.current = setInterval(poll, 4000);
     });

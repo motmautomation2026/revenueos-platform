@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { Eye, Loader2, XCircle } from "lucide-react";
+import { answered } from "@/lib/answered";
 import { previewLandingPage } from "./actions";
 
 /**
@@ -17,7 +18,7 @@ export function PreviewButton({ projectId, targetProjectId }: { projectId: strin
     setError(null);
     const tab = window.open("about:blank", "_blank");
     startTransition(async () => {
-      const r = await previewLandingPage({ projectId, targetProjectId });
+      const r = await answered(previewLandingPage({ projectId, targetProjectId }));
       if (!r.ok) {
         tab?.close();
         setError(r.error);

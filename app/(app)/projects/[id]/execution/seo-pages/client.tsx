@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, ExternalLink, Loader2, Plug, RefreshCw, Rocket, ShieldCheck, Sparkles, TriangleAlert, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { answered, MAYBE_STARTED } from "@/lib/answered";
 import {
   connectLandingTarget,
   connectPublishTarget,
@@ -33,7 +34,7 @@ export function SetupPseoAccount({ projectId, toolUrl }: { projectId: string; to
   const setup = () => {
     setError(null);
     startTransition(async () => {
-      const r = await ensurePseoAccount({ projectId });
+      const r = await answered(ensurePseoAccount({ projectId }));
       if (r.ok) router.refresh();
       else setError(r.error);
     });
@@ -97,8 +98,8 @@ export function CreatePseoProject({
     startTransition(async () => {
       const r =
         mode === "landing"
-          ? await createPseoOnLanding({ projectId, landingId, aiProvider })
-          : await createPseoProject({ projectId, websiteUrl, companyName, aiProvider });
+          ? await answered(createPseoOnLanding({ projectId, landingId, aiProvider }), MAYBE_STARTED)
+          : await answered(createPseoProject({ projectId, websiteUrl, companyName, aiProvider }), MAYBE_STARTED);
       if (!r.ok) {
         setError(r.error);
         return;
@@ -239,7 +240,7 @@ export function GeneratePlanButton({
   const run = () => {
     setError(null);
     startTransition(async () => {
-      const r = await generatePseoPlan({ projectId, targetProjectId });
+      const r = await answered(generatePseoPlan({ projectId, targetProjectId }), MAYBE_STARTED);
       if (r.ok) router.refresh();
       else setError(r.error);
     });
@@ -367,7 +368,7 @@ export function ConnectPublishTarget({
     setError(null);
     setOk(null);
     startTransition(async () => {
-      const r = await connectLandingTarget({ projectId, targetProjectId, landingId });
+      const r = await answered(connectLandingTarget({ projectId, targetProjectId, landingId }));
       if (r.ok) {
         setOpen(false);
         router.refresh();
@@ -394,7 +395,7 @@ export function ConnectPublishTarget({
     setOk(null);
     const { config, token } = build();
     startTransition(async () => {
-      const r = await verifyPublishTarget({ projectId, targetProjectId, method, config, token });
+      const r = await answered(verifyPublishTarget({ projectId, targetProjectId, method, config, token }));
       if (r.ok) setOk(r.repository || r.host ? `Reachable — ${r.repository || r.host}` : "Connection looks good.");
       else setError(r.error);
     });
@@ -405,7 +406,7 @@ export function ConnectPublishTarget({
     setOk(null);
     const { config, token } = build();
     startTransition(async () => {
-      const r = await connectPublishTarget({ projectId, targetProjectId, method, config, token });
+      const r = await answered(connectPublishTarget({ projectId, targetProjectId, method, config, token }));
       if (r.ok) {
         setValues({});
         setOpen(false);
@@ -669,7 +670,7 @@ export function SitePublishing({
       return;
     }
     const results = await Promise.all(
-      busyIds.map(async (id) => ({ id, r: await pollPseoEntry({ projectId, entryId: id }) }))
+      busyIds.map(async (id) => ({ id, r: await answered(pollPseoEntry({ projectId, entryId: id })) }))
     );
     setLive((prev) => {
       const next = { ...prev };
@@ -702,7 +703,7 @@ export function SitePublishing({
       return n;
     });
     void (async () => {
-      const r = await publishPseoEntry({ projectId, targetProjectId, entryId: id });
+      const r = await answered(publishPseoEntry({ projectId, targetProjectId, entryId: id }), MAYBE_STARTED);
       if (!r.ok) {
         setErrors((e) => ({ ...e, [id]: r.error }));
         return;
@@ -730,7 +731,7 @@ export function SitePublishing({
     setBulk(true);
     void (async () => {
       for (const row of pending) {
-        const r = await publishPseoEntry({ projectId, targetProjectId, entryId: row.id });
+        const r = await answered(publishPseoEntry({ projectId, targetProjectId, entryId: row.id }), MAYBE_STARTED);
         if (r.ok) mark(row.id, { gen: "queued", liveUrl: liveRef.current[row.id]?.liveUrl ?? null });
         else setErrors((e) => ({ ...e, [row.id]: r.error }));
       }

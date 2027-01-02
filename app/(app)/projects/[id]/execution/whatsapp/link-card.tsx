@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, QrCode, Send, TriangleAlert, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { answered, MAYBE_STARTED } from "@/lib/answered";
 import { ensureWhatsAppAccount, pollWhatsAppDevice, sendTestWhatsApp, startWhatsAppLink } from "./actions";
 
 type Account = {
@@ -46,15 +47,16 @@ export function WhatsAppLinkCard({
     const id = deviceRef.current;
     if (!id) return;
     triesRef.current += 1;
-    const r = await pollWhatsAppDevice({ projectId, deviceId: id });
-    if (!r.ok) {
+    // One lost check is not the end: the next one asks again, up to the same limit.
+    const r = await pollWhatsAppDevice({ projectId, deviceId: id }).catch(() => null);
+    if (r && !r.ok) {
       setError(r.error);
       setPhase("error");
       stopPolling();
       return;
     }
-    if (r.state.qr) setQr(r.state.qr);
-    if (r.state.status === "connected") {
+    if (r?.state.qr) setQr(r.state.qr);
+    if (r?.state.status === "connected") {
       stopPolling();
       setQr(null);
       setPhase("connected");
@@ -73,7 +75,7 @@ export function WhatsAppLinkCard({
     setQr(null);
     setPhase("starting");
     triesRef.current = 0;
-    const r = await startWhatsAppLink({ projectId });
+    const r = await answered(startWhatsAppLink({ projectId }));
     if (!r.ok || !r.state.deviceId) {
       setError(r.ok ? "Couldn't start linking." : r.error);
       setPhase("error");
@@ -90,7 +92,7 @@ export function WhatsAppLinkCard({
   const [retryError, setRetryError] = useState<string | null>(null);
   const retry = () =>
     startRetry(async () => {
-      const r = await ensureWhatsAppAccount({ projectId });
+      const r = await answered(ensureWhatsAppAccount({ projectId }));
       setRetryError(r.ok ? null : r.error ?? null);
       router.refresh();
     });
@@ -245,7 +247,7 @@ function TestMessage({ projectId, deviceId }: { projectId: string; deviceId: num
   const send = () => {
     setResult(null);
     startTransition(async () => {
-      setResult(await sendTestWhatsApp({ projectId, deviceId, phone, message }));
+      setResult(await answered(sendTestWhatsApp({ projectId, deviceId, phone, message }), MAYBE_STARTED));
     });
   };
 

@@ -83,15 +83,15 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
   });
   const callsStatus = caller?.available ? callsReadiness(caller.view, accountStatus?.calls ?? null) : null;
   const waStatus = wa ? whatsappReadiness(!!wa.reference, wa.account) : null;
-  const toolStatus = (linked: boolean): ChannelReadiness =>
-    linked ? { state: "ready", line: "Account made" } : { state: "setup", line: "Make the account with one click" };
+  const toolStatus = ({ linked, readFailed }: { linked: boolean; readFailed?: boolean }): ChannelReadiness =>
+    readFailed ? { state: "unknown", line: "Could not be read just now. Reload in a minute." } : linked ? { state: "ready", line: "Account made" } : { state: "setup", line: "Make the account with one click" };
 
   const shown = [
     email && { name: "Email", ...emailStatus },
     callsStatus && { name: "AI calls", ...callsStatus },
     waStatus && { name: "WhatsApp", ...waStatus },
-    lp && { name: "Landing Page", ...toolStatus(lp.linked) },
-    ps && { name: "SEO Pages", ...toolStatus(ps.linked) },
+    lp && { name: "Landing Page", ...toolStatus(lp) },
+    ps && { name: "SEO Pages", ...toolStatus(ps) },
   ].filter((c) => !!c);
   const open = shown.filter((c) => c.state === "setup" || c.state === "problem");
 
@@ -184,7 +184,7 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
           )}
 
           {lp && (
-            <ServiceRow icon={<Globe />} name="Landing Page" status={toolStatus(lp.linked)} startOpen={startOpen("Landing Page")}>
+            <ServiceRow icon={<Globe />} name="Landing Page" status={toolStatus(lp)} startOpen={startOpen("Landing Page")}>
               <LandingCredentialsCard
                 projectId={project.id}
                 linked={lp.linked}
@@ -195,7 +195,7 @@ export default async function CredentialsPage({ params }: { params: Promise<{ id
           )}
 
           {ps && (
-            <ServiceRow icon={<FileSearch />} name="SEO Pages" status={toolStatus(ps.linked)} startOpen={startOpen("SEO Pages")}>
+            <ServiceRow icon={<FileSearch />} name="SEO Pages" status={toolStatus(ps)} startOpen={startOpen("SEO Pages")}>
               <PseoCredentialsCard
                 projectId={project.id}
                 linked={ps.linked}

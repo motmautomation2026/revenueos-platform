@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { CheckCircle2, ExternalLink, Loader2, Plus, RefreshCw, Trash2, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { LpDomain } from "@/lib/brain/landingpage";
+import { answered } from "@/lib/answered";
 import { addCustomDomain, verifyCustomDomain, deleteCustomDomain } from "./actions";
 
 const smallButton =
@@ -56,7 +57,7 @@ export function CustomDomains({
     setError(null);
     setJustAdded(null);
     startAdd(async () => {
-      const r = await addCustomDomain({ projectId, targetProjectId, domain: value });
+      const r = await answered(addCustomDomain({ projectId, targetProjectId, domain: value }));
       if (!r.ok) {
         setError(r.error);
         return;
@@ -71,7 +72,7 @@ export function CustomDomains({
     setError(null);
     setBusyId(domainId);
     startAdd(async () => {
-      const r = await verifyCustomDomain({ projectId, domainId });
+      const r = await answered(verifyCustomDomain({ projectId, domainId }));
       setBusyId(null);
       if (!r.ok) setError(r.error);
       else router.refresh();
@@ -82,7 +83,7 @@ export function CustomDomains({
     setError(null);
     setBusyId(domainId);
     startAdd(async () => {
-      const r = await deleteCustomDomain({ projectId, domainId });
+      const r = await answered(deleteCustomDomain({ projectId, domainId }));
       setBusyId(null);
       if (!r.ok) setError(r.error);
       else router.refresh();

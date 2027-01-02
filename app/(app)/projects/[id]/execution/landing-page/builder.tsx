@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, Circle, ExternalLink, Loader2, Rocket, TriangleAlert, XCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { answered, MAYBE_STARTED } from "@/lib/answered";
 import { ensureLandingAccount, generateLandingPage, pollLandingGeneration } from "./actions";
 
 type ProjectOption = { id: string; companyName: string | null };
@@ -68,7 +69,7 @@ function SetupAccount({ projectId, toolUrl }: { projectId: string; toolUrl: stri
   const setup = () => {
     setError(null);
     startTransition(async () => {
-      const r = await ensureLandingAccount({ projectId });
+      const r = await answered(ensureLandingAccount({ projectId }));
       if (r.ok) router.refresh();
       else setError(r.error);
     });
@@ -99,6 +100,10 @@ function SetupAccount({ projectId, toolUrl }: { projectId: string; toolUrl: stri
   );
 }
 
+/** Checks in a row (one every 4 seconds) without an answer before we stop showing progress. */
+const MAX_MISSES = 15;
+const LOST_TRACK = "The progress could not be read for a minute. The build may still be running: reload the page to see it.";
+
 type Progress = { stage: string | null; subStage: string | null; stageStatus: string | null; error: string | null; liveUrl: string | null };
 
 function BuildForm({
@@ -127,6 +132,8 @@ function BuildForm({
   const [progress, setProgress] = useState<Progress | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  const missesRef = useRef(0);
+
   const stopPolling = useCallback(() => {
     if (pollRef.current) {
       clearInterval(pollRef.current);
@@ -137,8 +144,16 @@ function BuildForm({
 
   const poll = useCallback(
     async (id: string) => {
-      const r = await pollLandingGeneration({ projectId, generationId: id });
-      if (!r.ok || !r.status.found) return;
+      const r = await answered(pollLandingGeneration({ projectId, generationId: id }));
+      if (!r.ok || !r.status.found) {
+        missesRef.current += 1;
+        if (missesRef.current < MAX_MISSES) return;
+        stopPolling();
+        setProgress(null);
+        setError(LOST_TRACK);
+        return;
+      }
+      missesRef.current = 0;
       const s = r.status;
       setProgress({ stage: s.stage, subStage: s.subStage, stageStatus: s.stageStatus, error: s.error, liveUrl: s.liveUrl });
       // The server/gen pipeline ends at preview_ready/done (publish is a later,
@@ -159,7 +174,7 @@ function BuildForm({
     setProgress(null);
     setGenerationId(null);
     startTransition(async () => {
-      const r = await generateLandingPage({ projectId, prompt, companyName, websiteUrl, theme, mode, targetProjectId });
+      const r = await answered(generateLandingPage({ projectId, prompt, companyName, websiteUrl, theme, mode, targetProjectId }), MAYBE_STARTED);
       if (!r.ok) {
         setError(r.error);
         return;
@@ -168,6 +183,7 @@ function BuildForm({
       if (r.generationId) {
         setProgress({ stage: stages[0], subStage: null, stageStatus: "running", error: null, liveUrl: null });
         stopPolling();
+        missesRef.current = 0;
         await poll(r.generationId);
         pollRef.current = setInterval(() => poll(r.generationId!), 4000);
       } else {
